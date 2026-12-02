@@ -19,6 +19,24 @@ Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/rel
 
 Every push to `main` also uploads build artifacts under **Actions**.
 
+## Desktop UI
+
+The desktop app is a single window:
+
+- A local connection/setup screen, then the farm Assistant framed below a slim toolbar.
+- Toolbar: **Chat** and **Theme**. The menu holds Connection settings, Reload farm,
+  Open in browser, and Log out (plus standard Edit/View/Window menus and shortcuts).
+- **Theme** opens the farm's own Settings → Theme panel, so every farm theme, light/dark
+  variant, background, ribbon/glow/opacity setting, animation option, and the custom
+  theme builder is available from the companion.
+- The window remembers its size/position; loading, offline, and error states are handled
+  in the shell.
+
+Security/framing: the farm runs in a sandboxed `WebContentsView` with no Node/preload
+access; the API key is attached to farm requests as a Bearer header (never written into
+the page DOM), permissions are origin-scoped, external links open in your browser, and
+certificate errors are never bypassed.
+
 ## Connect
 
 1. Make sure the farm is reachable on the same LAN/VPN (e.g. Tailscale `100.x.y.z`).

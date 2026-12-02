@@ -18,6 +18,7 @@ function arg(name, fallback) {
 const FARM = new URL(arg("farm", process.env.FARM_URL || "http://127.0.0.1:8199"));
 const PORT = Number(arg("port", process.env.PORT || 8200));
 const HOST = arg("host", process.env.HOST || "0.0.0.0");
+const ANDROID = process.argv.includes("--android") || process.env.ANDROID === "1";
 
 const SWITCH_SCRIPT = `
 <script>
@@ -29,9 +30,104 @@ const SWITCH_SCRIPT = `
 })();
 </script>`;
 
+const ANDROID_CSS = `
+<style>
+  body { padding-top:48px !important; box-sizing:border-box !important; }
+  main, #tab-assistant.active { height:calc(100vh - 48px) !important; }
+  #android-chrome {
+    position:fixed; inset:0 0 auto 0; height:48px; z-index:2147483647;
+    display:flex; align-items:stretch; gap:0; padding:0;
+    background:#11151c; border-bottom:1px solid #2a3342;
+    font:13px/1.2 system-ui, sans-serif;
+  }
+  #android-chrome .ac-pill {
+    display:flex; flex:1; height:100%; padding:0; border:0;
+    border-radius:0; background:#1a202b;
+  }
+  #android-chrome button {
+    flex:1; height:100%; padding:0 14px; border:1px solid transparent;
+    border-radius:0; background:transparent; color:#7b87a3;
+    font:inherit; font-weight:600;
+  }
+  #android-chrome button.active {
+    color:#e2e8f3; background:#23324a; border-color:#82aaff;
+  }
+  .companion-actions {
+    display:flex; gap:6px; padding:8px 10px;
+    border-top:1px solid var(--border-soft); flex:0 0 auto;
+  }
+  .companion-actions button {
+    flex:1; background:var(--inset); border:1px solid var(--border-soft);
+    border-radius:8px; color:var(--muted); padding:7px 4px;
+    font:inherit; font-size:11px;
+  }
+  .companion-actions button.danger { color:var(--bad); }
+</style>`;
+
+const ANDROID_JS = `
+<script>
+(function(){
+  if (window.__llamaAndroidPreview) return;
+  window.__llamaAndroidPreview = true;
+  function start() {
+  var bar = document.createElement('div');
+  bar.id = 'android-chrome';
+  bar.innerHTML = '<div class="ac-pill">'
+    + '<button type="button" data-ac="chat" class="active">Chat</button>'
+    + '<button type="button" data-ac="theme">Theme</button></div>';
+  document.body.insertBefore(bar, document.body.firstChild);
+  function setActive(theme){
+    bar.querySelector('[data-ac=chat]').classList.toggle('active', !theme);
+    bar.querySelector('[data-ac=theme]').classList.toggle('active', theme);
+  }
+  bar.querySelector('[data-ac=chat]').onclick = function(){
+    try { switchToTab('assistant'); } catch(e) {}
+    setActive(false);
+  };
+  bar.querySelector('[data-ac=theme]').onclick = function(){
+    try { switchToTab('settings'); } catch(e) {}
+    setTimeout(function(){
+      var el = document.getElementById('theme-grid');
+      if (el) el.scrollIntoView({ block:'start' });
+    }, 350);
+    setActive(true);
+  };
+  function addActions(){
+    var side = document.getElementById('asst-side-window');
+    if (!side) { setTimeout(addActions, 300); return; }
+    if (document.getElementById('companion-actions')) return;
+    var box = document.createElement('div');
+    box.id = 'companion-actions';
+    box.className = 'companion-actions';
+    box.innerHTML = '<button type="button" data-ca="setup">Connection</button>'
+      + '<button type="button" data-ca="reload">Reload</button>'
+      + '<button type="button" class="danger" data-ca="logout">Log out</button>';
+    box.onclick = function(e){
+      var b = e.target.closest('[data-ca]'); if (!b) return;
+      var a = b.getAttribute('data-ca');
+      if (a === 'reload') location.reload();
+      else if (a === 'logout') {
+        try { localStorage.clear(); sessionStorage.clear(); } catch (_) {}
+        location.reload();
+      } else {
+        alert('Native connection settings are available in the installed app.');
+      }
+    };
+    side.appendChild(box);
+  }
+  addActions();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else { start(); }
+})();
+</script>`;
+
 function inject(html) {
   const safe = COMPANION_JS.replace(/<\/script>/gi, "<\\/script>");
-  return html.replace(/<\/body>/i, `<script>${safe}</script>${SWITCH_SCRIPT}</body>`);
+  const chrome = ANDROID ? ANDROID_CSS + ANDROID_JS : "";
+  return html.replace(/<\/head>/i, chrome + "</head>")
+             .replace(/<\/body>/i, `<script>${safe}</script>${SWITCH_SCRIPT}</body>`);
 }
 
 const server = http.createServer(async (req, res) => {

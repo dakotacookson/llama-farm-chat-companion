@@ -101,6 +101,8 @@ shell:
 ```bash
 cd desktop
 npm run preview -- --farm http://127.0.0.1:8199 --port 8200
+# simulate the Android native top bar/pill and drawer actions:
+npm run preview -- --android --farm http://127.0.0.1:8199 --port 8200
 ```
 
 Open `http://<this-machine>:8200` (the preview binds `0.0.0.0` by default so
@@ -108,6 +110,20 @@ other LAN machines can reach it; pass `--host 127.0.0.1` to keep it local).
 Log in, then use the browser device toolbar or Playwright. The preview server proxies the farm and injects the same framing
 CSS/JS as the desktop shell, so phone/tablet layouts (for example a Galaxy S24
 at `360x780`) behave like the companion instead of the raw farm dashboard.
+
+## Android UI
+
+- A native **Chat | Theme** pill sits above the WebView, matching the desktop
+  toolbar. Theme opens the farm's Settings → Theme panel.
+- There is no visible **⋮** menu. **Connection settings**, **Reload**, and
+  **Log out** live in the Assistant drawer footer.
+- Android **Back** from Theme returns to Chat; Back in Chat follows WebView
+  history and then exits.
+- The Assistant's Chats/Tools/Artifacts/Agents panel is a modal drawer:
+  hamburger, scrim, edge swipe, and hardware Back all work.
+- Artifact/blob downloads stream through a native bridge into Android
+  **Downloads** (MediaStore on Android 10+) instead of being dropped by the
+  WebView.
 
 ## Native terminal harness (desktop)
 

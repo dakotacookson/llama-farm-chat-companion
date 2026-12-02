@@ -333,6 +333,10 @@ async function runFsJob(job) {
     case 'worktree_create': result = await vcs.worktreeCreate(root, a); break;
     case 'worktree_remove': result = await vcs.worktreeRemove(root, a); break;
     case 'plugin_catalog': result = pluginHost ? pluginHost.catalog() : { tools: [], commands: [], agents: [] }; break;
+    case 'plugin_transform':
+      if (!pluginHost) result = Object.assign({ allow: true }, a.payload || {});
+      else result = await pluginHost.runTransform(a.stage, a.payload || {});
+      break;
     case 'plugin_tool':
       if (!pluginHost) throw new Error('plugin host is not loaded');
       result = await pluginHost.runTool(a.plugin, a.tool, a.args || {}, {

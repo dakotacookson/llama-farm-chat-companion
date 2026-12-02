@@ -53,6 +53,12 @@ the farm.
   Assistant active; the Theme action opens the farm's Settings → Theme panel.
 - Desktop `main.js` injects the framing CSS into the farm view
   (`COMPANION_JS`). Android `MainActivity.companionJs` must stay in sync with it.
+- Android has a native top bar: a Chat/Theme pill plus a ⋮ menu for
+  Connection settings, Reload, and Log out. Do not put Theme back in the
+  overflow; keep the pill and the desktop toolbar in sync.
+- Android downloads use `DownloadBridge` + `downloadJs`: blob/same-origin
+  `a[download]` clicks are fetched in JS and streamed in base64 chunks to
+  Downloads. Keep the bridge and JS in sync.
 - Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
   Windows/Linux native menu bar is hidden.
 

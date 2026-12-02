@@ -18,7 +18,9 @@ the farm.
   ordinary app can run only UID-sandboxed commands; system management needs
   root, ADB/Shizuku, device-owner, or an OEM API).
 - `tools/preview-server.js` — proxies the farm and injects the companion
-  framing for local/Playwright testing (see README).
+  framing for local/Playwright testing (see README). `--android` also
+  simulates the native top bar and drawer footer; keep `ANDROID_CSS` /
+  `ANDROID_JS` in sync with `activity_main.xml` and `MainActivity.kt`.
   - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
     menu, session handling.
   - `SetupActivity.kt` — URL + API key or web login, secure prefs.

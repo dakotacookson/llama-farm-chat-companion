@@ -101,6 +101,8 @@ shell:
 ```bash
 cd desktop
 npm run preview -- --farm http://127.0.0.1:8199 --port 8200
+# simulate the Android native top bar/pill and drawer actions:
+npm run preview -- --android --farm http://127.0.0.1:8199 --port 8200
 ```
 
 Open `http://<this-machine>:8200` (the preview binds `0.0.0.0` by default so

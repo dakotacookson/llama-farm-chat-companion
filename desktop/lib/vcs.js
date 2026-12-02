@@ -7,7 +7,10 @@ const run = promisify(execFile);
 
 function canonicalPath(p) {
   let r = path.resolve(String(p || ""));
-  try { r = fs.realpathSync(r); } catch (_) {}
+  try {
+    r = (process.platform === "win32" && fs.realpathSync.native)
+      ? fs.realpathSync.native(r) : fs.realpathSync(r);
+  } catch (_) {}
   return process.platform === "win32"
     ? r.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
     : r.replace(/\/+$/, "");

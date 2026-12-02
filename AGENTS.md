@@ -14,7 +14,9 @@ the farm.
     error/offline states.
   - `preload.js` — narrow `contextBridge` API for the local shell only.
   - `lib/companion.js` — shared companion framing CSS/JS (desktop + preview).
-- `android/` — Kotlin WebView app (universal APK; no native shell harness).
+- `android/` — Kotlin WebView app (universal APK; no native shell harness — an
+  ordinary app can run only UID-sandboxed commands; system management needs
+  root, ADB/Shizuku, device-owner, or an OEM API).
 - `tools/preview-server.js` — proxies the farm and injects the companion
   framing for local/Playwright testing (see README).
   - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,

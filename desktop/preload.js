@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('companion', {
   openSetup: () => ipcRenderer.invoke('app:open-setup'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openTheme: () => ipcRenderer.invoke('app:open-theme'),
+  openChat: () => ipcRenderer.invoke('app:open-chat'),
   logout: () => ipcRenderer.invoke('app:logout'),
   onState: (cb) => {
     const handler = (_e, state) => { try { cb(state); } catch (_) {} };

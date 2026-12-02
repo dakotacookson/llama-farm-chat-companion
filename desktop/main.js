@@ -13,6 +13,28 @@ let currentState = { mode: 'setup' };
 let accentTimer = null;
 let stateSaveTimer = null;
 
+const COMPANION_JS = `(function(){
+  try {
+    if (!document.getElementById('llama-companion-style')) {
+      var st = document.createElement('style');
+      st.id = 'llama-companion-style';
+      st.textContent = '#sidebar,#sidebar-toggle{display:none!important}'
+        + 'body{display:block!important;overflow:hidden!important;height:100vh!important}'
+        + 'main{height:100vh!important;padding:0!important;margin:0!important;overflow:hidden!important}'
+        + '#tab-assistant.active{display:flex!important;flex-direction:column!important;height:100vh!important;padding:0!important}'
+        + '#tab-settings.active{height:100vh!important;overflow:auto!important;padding:18px 20px!important}'
+        + '.asst-header{flex:0 0 auto!important;padding:10px 16px!important;margin:0!important;border-bottom:1px solid var(--border-soft)!important;background:color-mix(in srgb,var(--surface) 78%,transparent)!important;backdrop-filter:blur(8px)}'
+        + '.asst-wrap{flex:1 1 auto!important;min-height:0!important;display:flex!important}'
+        + '.asst-shell{flex:1 1 auto!important;height:100%!important;min-height:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
+        + '.asst-log{padding:16px 18px!important}'
+        + '.asst-composer{padding:12px 16px 14px!important}';
+      document.head.appendChild(st);
+    }
+  } catch (e) {}
+  try { switchToTab('assistant'); } catch (e) {}
+})();`;
+
+
 // ---------- config / secret storage ----------
 function userPath(name) { return path.join(app.getPath('userData'), name); }
 function readConfig() {
@@ -192,6 +214,9 @@ function wireFarm(wc) {
   };
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
+  wc.on('did-finish-load', () => {
+    wc.executeJavaScript(COMPANION_JS).catch(() => {});
+  });
   wc.on('did-start-loading', () => sendState({ loading: true }));
   wc.on('did-stop-loading', () => {
     sendState({ loading: false });
@@ -366,6 +391,10 @@ async function openTheme() {
   } catch (_) {}
   setTimeout(readAccent, 900);
 }
+async function openChat() {
+  if (!farmView) return;
+  try { await farmView.webContents.executeJavaScript("try{switchToTab('assistant');}catch(e){}"); } catch (_) {}
+}
 function reload() {
   if (farmView) { farmView.webContents.reload(); return; }
   const cfg = readConfig();
@@ -426,6 +455,7 @@ ipcMain.handle('app:open-external', (_e, url) => {
   return true;
 });
 ipcMain.handle('app:open-theme', () => openTheme());
+ipcMain.handle('app:open-chat', () => openChat());
 ipcMain.handle('app:logout', () => logout());
 
 // ---------- lifecycle ----------

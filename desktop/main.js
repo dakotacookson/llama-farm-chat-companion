@@ -457,10 +457,11 @@ function stopHarness(baseOverride) {
   }
 }
 async function runFsJob(job) {
-  const root = job.workspace || readConfig().workspace || '';
-  if (!root) throw new Error('desktop workspace is not configured');
-  if (!fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
   const op = String(job.op || '');
+  const root = job.workspace || readConfig().workspace || '';
+  const pluginOnly = op === 'plugin_catalog' || op === 'plugin_transform';
+  if (!root && !pluginOnly) throw new Error('desktop workspace is not configured');
+  if (root && !fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
   const a = job.args || {};
   const snapRoot = path.join(app.getPath('userData'), 'snapshots');
   const changeOps = new Set(['write', 'edit', 'patch', 'worktree_create',

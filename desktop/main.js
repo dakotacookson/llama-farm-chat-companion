@@ -87,6 +87,7 @@ function setupState() {
     authMode: cfg.authMode || 'none',
     hasKey: !!key,
     harness: cfg.harness !== false,
+    workspace: cfg.workspace || '',
     secure: secureStoreAvailable(),
   };
 }
@@ -325,7 +326,10 @@ async function startHarness(base) {
         const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 32000);
-        const r = await fetch(base + '/api/assistant/companion/harness/poll?timeout=20', {
+        const workspace = readConfig().workspace || '';
+        const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
+          + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '');
+        const r = await fetch(pollUrl, {
           method: 'POST', headers, body: '{}', signal: ctrl.signal,
         });
         clearTimeout(timer);

@@ -70,9 +70,10 @@ function hooksTool(def, pluginId) {
   }, pluginId);
 }
 
-function toOpenCodeMessages(messages) {
+function toOpenCodeMessages(messages, sessionId) {
+  const sid = String(sessionId || "farm");
   return (Array.isArray(messages) ? messages : []).map((m) => ({
-    info: { role: m.role || "user", sessionID: m.session_id || "farm" },
+    info: { role: m.role || "user", sessionID: m.session_id || sid },
     parts: [{ type: "text", text: String(m.content || "") }],
   }));
 }
@@ -200,6 +201,7 @@ async function load(base, manifest, mod, pluginId) {
     },
   };
   const plugin = (mod && (mod.default || mod.Plugin)) || mod;
+  const pluginCommands = [];
   if (plugin && typeof plugin.setup === "function") {
     await plugin.setup(ctx);
   } else if (typeof plugin === "function") {
@@ -220,14 +222,24 @@ async function load(base, manifest, mod, pluginId) {
     if (typeof msgTransform === "function") {
       hooks.modelRequest = async (event) => {
         const e = Object.assign({}, event);
-        const output = { messages: toOpenCodeMessages(e.messages) };
+        const output = { messages: toOpenCodeMessages(e.messages, e.session_id) };
         await msgTransform({}, output);
         e.messages = fromOpenCodeMessages(output.messages);
         return e;
       };
     }
     if (typeof out.config === "function") {
-      try { await out.config({}); } catch (_) {}
+      const cfgOut = { command: {} };
+      try { await out.config(cfgOut); } catch (_) {}
+      for (const [name, def] of Object.entries(cfgOut.command || {})) {
+        if (!def || typeof def !== "object" || !def.template) continue;
+        pluginCommands.push({
+          name: "plugin-" + pluginId + "-" + safe(name),
+          description: String(def.description || name).slice(0, 300),
+          template: String(def.template).slice(0, 8000),
+          plugin: pluginId,
+        });
+      }
     }
   } else if (plugin && typeof plugin === "object") {
     for (const [name, def] of Object.entries(plugin.tool || {})) {
@@ -251,7 +263,7 @@ async function load(base, manifest, mod, pluginId) {
       description: d.description, inputSchema: d.input_schema, run: d.run,
     }])),
     definitions,
-    commands: [],
+    commands: pluginCommands,
     agents: [...agents.values()],
     providers: [...providers.values()],
     dir: base,

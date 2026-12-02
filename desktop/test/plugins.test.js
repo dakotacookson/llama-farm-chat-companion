@@ -149,6 +149,9 @@ test("loads function-style OpenCode plugins", async () => {
             async execute(args) { return { content: "found:" + (args.q || "") }; },
           },
         },
+        config: async (cfg) => {
+          cfg.command = { hello: { description: "Hello", template: "Say hello $ARGUMENTS" } };
+        },
         "experimental.chat.messages.transform": async (_i, out) => out,
       };
     };
@@ -156,6 +159,7 @@ test("loads function-style OpenCode plugins", async () => {
   const host = await plugins.load(dir);
   assert.equal(host.catalog().tools[0].tool, "lookup");
   assert.equal((await host.runTool("ocfn", "lookup", { q: "x" }, {})).content, "found:x");
+  assert.equal(host.catalog().commands[0].name, "plugin-ocfn-hello");
 });
 
 test("effective workspace defaults to home", () => {

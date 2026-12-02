@@ -217,6 +217,8 @@ async function load(base, manifest, mod, pluginId, options = {}) {
   const plugin = (mod && (mod.default || mod.Plugin)) || mod;
   const pluginCommands = [];
   const eventHandlers = [];
+  const toolBefore = [];
+  const toolAfter = [];
   const notify = typeof options.notify === "function" ? options.notify : () => {};
   if (plugin && typeof plugin.setup === "function") {
     await plugin.setup(ctx);
@@ -258,6 +260,8 @@ async function load(base, manifest, mod, pluginId, options = {}) {
       }
     }
     if (typeof out.event === "function") eventHandlers.push(out.event);
+    if (typeof out["tool.execute.before"] === "function") toolBefore.push(out["tool.execute.before"]);
+    if (typeof out["tool.execute.after"] === "function") toolAfter.push(out["tool.execute.after"]);
   } else if (plugin && typeof plugin === "object") {
     for (const [name, def] of Object.entries(plugin.tool || {})) {
       const n = hooksTool(Object.assign({ name }, def), pluginId);
@@ -282,6 +286,14 @@ async function load(base, manifest, mod, pluginId, options = {}) {
     definitions,
     commands: pluginCommands,
     agents: [...agents.values()],
+    async runToolHook(kind, input, output) {
+      const fns = kind === "before" ? toolBefore : toolAfter;
+      for (const fn of fns) {
+        try { await fn(input, output); } catch (e) {
+          console.error("[plugin]", pluginId, "tool hook failed:", e.message);
+        }
+      }
+    },
     async emitEvent(event) {
       for (const fn of eventHandlers) {
         try { await fn({ event }); } catch (e) {

@@ -588,6 +588,13 @@ async function runHarnessJob(base, job, sendFn = null) {
       ? { command: job.command } : {}),
   };
   await emitPluginEvent({ type: 'tool.execute.before', properties: eventBase });
+  if (pluginHost) {
+    try {
+      await pluginHost.runToolHook('before',
+        { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+        { args: eventBase.args });
+    } catch (_) {}
+  }
   let exitCode = 0;
   let output = '';
   let data = null;
@@ -602,6 +609,13 @@ async function runHarnessJob(base, job, sendFn = null) {
     }
     await emitPluginEvent({ type: 'tool.execute.after',
       properties: Object.assign({}, eventBase, { exitCode, output: String(output).slice(0, 2000) }) });
+    if (pluginHost) {
+      try {
+        await pluginHost.runToolHook('after',
+          { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+          { args: eventBase.args, output: String(output).slice(0, 2000) });
+      } catch (_) {}
+    }
     if (job.op === 'worktree_create' && exitCode === 0) {
       await emitPluginEvent({ type: 'worktree.created',
         properties: { path: (data || {}).path || '' } });
@@ -650,6 +664,13 @@ async function runHarnessJob(base, job, sendFn = null) {
   await emitPluginEvent({ type: 'tool.execute.after',
     properties: Object.assign({}, eventBase, { exitCode,
       output: String(output).slice(0, 2000) }) });
+  if (pluginHost) {
+    try {
+      await pluginHost.runToolHook('after',
+        { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+        { args: eventBase.args, output: String(output).slice(0, 2000) });
+    } catch (_) {}
+  }
   await reply(job, exitCode, output, data);
   notifyJob(job, exitCode, output);
 }
@@ -696,6 +717,10 @@ async function runHarnessWs(base, token) {
       try { msg = JSON.parse(String(raw)); } catch (_) { return; }
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'ping') { send({ type: 'ping' }); return; }
+      if (msg.type === 'event' && msg.event) {
+        if (pluginHost) pluginHost.emitEvent(msg.event).catch(() => {});
+        return;
+      }
       if (msg.type === 'job' && msg.job && msg.job.id) {
         chain = chain.then(() => runHarnessJob(base, msg.job,
           (j, code, out, data) => send({

@@ -51,7 +51,13 @@ async function worktreeList(workspace) {
   const rows = [];
   let cur = null;
   for (const line of out.split(/\r?\n/)) {
-    if (line.startsWith("worktree ")) { if (cur) rows.push(cur); cur = { path: line.slice(9), branch: "", head: "" }; }
+    if (line.startsWith("worktree ")) {
+      if (cur) rows.push(cur);
+      const raw = line.slice(9).trim();
+      let resolved = raw;
+      try { resolved = fs.realpathSync(raw); } catch (_) {}
+      cur = { path: resolved, branch: "", head: "" };
+    }
     else if (cur && line.startsWith("HEAD ")) cur.head = line.slice(5);
     else if (cur && line.startsWith("branch ")) cur.branch = line.slice(7).replace(/^refs\/heads\//, "");
     else if (cur && line === "bare") cur.bare = true;

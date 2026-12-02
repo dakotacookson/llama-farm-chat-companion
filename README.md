@@ -151,6 +151,12 @@ folder per plugin with `plugin.json` and `index.js`. A plugin can add tools
 permission policy. Plugins run as local Node code with the companion's
 privileges — install only trusted plugins. Disable one by removing its folder.
 
+### Companion polish
+
+The desktop menu can open the selected workspace folder, and completed desktop
+writes/edits/plugin jobs raise a native notification when the window is not
+focused.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

@@ -37,7 +37,10 @@ function sessionCookieFrom(res) {
 }
 
 function effectiveWorkspace(workspace, home) {
-  return String(workspace || "").trim() || String(home || "");
+  const raw = String(workspace || "").trim();
+  const base = String(home || "");
+  if (!raw) return base;
+  return require("path").isAbsolute(raw) ? raw : require("path").resolve(base, raw);
 }
 
 module.exports = { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace };

@@ -136,6 +136,12 @@ enabled, the Assistant gets gated file tools (`read`, `glob`, `grep`, `edit`,
 `write`, `patch`) that operate only inside that folder. Web and Android clients
 never receive these tools. Leave the workspace blank for chat-only use.
 
+### Agent profiles and commands
+
+Desktop-agent sessions include an agent-profile picker (Build, Plan, Explore,
+Review, or custom) and a `/command` menu. Profiles can change the system
+prompt, model, step budget, and permissions.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

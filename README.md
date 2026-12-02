@@ -149,6 +149,11 @@ Plugins store; connected companions sync that catalog and execute the code
 locally. A plugin can add tools (namespaced `plugin_<id>_<tool>`), commands,
 agents, providers, and `beforeChange` / `afterChange` / `beforeCommand` /
 `afterCommand` hooks. Plugin tools go through the desktop permission policy.
+Plugin zips may also be **OpenCode-style packages** (`package.json` +
+`main` exporting `setup(ctx)`). The companion provides a compatibility subset:
+`ctx.tool.transform`, `ctx.agent.transform`, `ctx.provider.transform`,
+`ctx.session.hook("context"|"prompt")`, and `ctx.storage`. OpenCode commands,
+event streams, and packages with uninstalled npm dependencies are not supported.
 Plugins run as local Node code with the companion's privileges — only install
 trusted plugins from the farm. `plugins_disabled` in the companion config can
 disable IDs; plugin tools time out after `timeout_ms` (default 60s).

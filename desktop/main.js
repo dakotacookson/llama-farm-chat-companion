@@ -364,15 +364,22 @@ async function syncFarmPlugins(base) {
       fs.writeFileSync(path.join(pd, 'plugin.json'), JSON.stringify({
         id: pid, name: p.name || pid, version: p.version || '',
         enabled: p.enabled !== false, timeout_ms: p.timeout_ms || 60000,
+        format: p.format || 'farm', main: p.main || 'index.js',
       }, null, 2));
       fs.writeFileSync(path.join(pd, 'index.js'), String(p.code || ''));
+      if (p.format === 'opencode' && p.type) {
+        fs.writeFileSync(path.join(pd, 'package.json'), JSON.stringify({
+          name: pid, type: p.type, main: 'index.js',
+          keywords: ['opencode-plugin'],
+        }, null, 2));
+      }
     }
     for (const name of fs.readdirSync(dir)) {
       if (!live.has(name)) {
         try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch (_) {}
       }
     }
-    pluginHost = plugins.load(dir, readConfig().plugins_disabled || []);
+    pluginHost = await plugins.load(dir, readConfig().plugins_disabled || []);
   } catch (e) {
     console.error('[plugin] farm sync failed:', e.message);
   }
@@ -834,7 +841,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
     farmSession = session.fromPartition('persist:farm');
-    pluginHost = plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || []);
+    pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || []);
     setupPermissions();
     buildMenu();
     createWindow();

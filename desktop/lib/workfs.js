@@ -161,6 +161,32 @@ function splitPath(raw) {
   return p;
 }
 
+function projectContext(root, opts = {}) {
+  const base = fs.realpathSync(path.resolve(root));
+  const maxDepth = Math.max(0, Math.min(8, Number(opts.max_depth) || 4));
+  const files = [];
+  const visit = (dir, rel, depth) => {
+    let names;
+    try { names = fs.readdirSync(dir); } catch (_) { return; }
+    const agents = path.join(dir, "AGENTS.md");
+    if (fs.existsSync(agents) && fs.statSync(agents).isFile()) {
+      const text = fs.readFileSync(agents, "utf8").slice(0, 100000);
+      files.push({ path: rel ? rel + "/AGENTS.md" : "AGENTS.md", text });
+    }
+    if (depth >= maxDepth) return;
+    for (const name of names) {
+      if (SKIP_DIRS.has(name)) continue;
+      const full = path.join(dir, name);
+      let st;
+      try { st = fs.lstatSync(full); } catch (_) { continue; }
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      visit(full, rel ? rel + "/" + name : name, depth + 1);
+    }
+  };
+  visit(base, "", 0);
+  return { workspace: base, files };
+}
+
 function pathsInPatch(patchText) {
   const out = [];
   for (const line of String(patchText || "").split(/\r?\n/)) {
@@ -218,5 +244,5 @@ function applyPatch(root, patchText) {
 
 module.exports = {
   safePath, listDir, readFile, globFiles, grepFiles, writeFile, editFile,
-  applyPatch, pathsInPatch,
+  applyPatch, pathsInPatch, projectContext,
 };

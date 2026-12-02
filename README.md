@@ -163,9 +163,10 @@ exporting `setup(ctx)`). The companion ships compatibility shims for
 `@opencode-ai/plugin` and `@opencode-ai/sdk`, so OpenCode itself is not
 installed or required. The companion provides a compatibility subset:
 `ctx.tool.transform`, `ctx.agent.transform`, `ctx.provider.transform`,
-`ctx.session.hook("context"|"prompt")`, and `ctx.storage`. OpenCode commands,
-event streams, full TUI/runtime features, and packages with uninstalled npm
-dependencies are not supported. Installing OpenCode separately does not extend
+`ctx.session.hook("context"|"prompt")`, `ctx.storage`, plugin commands,
+function-style `event` hooks, `tool.execute.before/after` events, worktree
+events, and native toasts from `client.tui.showToast`. Full TUI/runtime features
+and packages with uninstalled npm dependencies are not supported. Installing OpenCode separately does not extend
 this adapter.
 Plugins run as local Node code with the companion's privileges — only install
 trusted plugins from the farm. `plugins_disabled` in the companion config can

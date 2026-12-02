@@ -167,3 +167,24 @@ test("effective workspace defaults to home", () => {
   assert.equal(effectiveWorkspace("", "/home/me"), "/home/me");
   assert.equal(effectiveWorkspace("  /work ", "/home/me"), "/work");
 });
+
+test("plugin events and toast notifications", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocev-"));
+  fs.mkdirSync(path.join(dir, "ev"));
+  fs.writeFileSync(path.join(dir, "ev", "plugin.json"), JSON.stringify({
+    id: "ev", name: "Events", format: "opencode",
+  }));
+  fs.writeFileSync(path.join(dir, "ev", "index.js"), `
+    module.exports = async function plugin(input) {
+      await input.client.tui.showToast({ title: "Hello", message: "World" });
+      return {
+        event: async ({ event }) => { globalThis.__pluginEvents = [event.type]; },
+      };
+    };
+  `);
+  const toasts = [];
+  const host = await plugins.load(dir, [], { notify: (t) => toasts.push(t) });
+  await host.emitEvent({ type: "worktree.created", properties: { path: "/w" } });
+  assert.equal(toasts[0].title, "Hello");
+  assert.equal(globalThis.__pluginEvents[0], "worktree.created");
+});

@@ -44,7 +44,7 @@ module.exports = { OpencodeClient, createOpencodeClient, default: { OpencodeClie
 
 function safe(s) { return String(s || "").replace(/[^A-Za-z0-9_-]+/g, "_"); }
 
-async function load(dir, disabled = []) {
+async function load(dir, disabled = [], options = {}) {
   const out = [];
   const off = new Set((disabled || []).map((x) => safe(x)));
   try {
@@ -76,7 +76,7 @@ async function load(dir, disabled = []) {
       }
       if (isOpenCode) {
         try {
-          out.push(await opencode.load(base, Object.assign({}, pkg, manifest), mod, id));
+          out.push(await opencode.load(base, Object.assign({}, pkg, manifest), mod, id, options));
         } catch (e) {
           console.error("[plugin]", name, "opencode setup failed:", e.message);
         }
@@ -191,6 +191,12 @@ async function load(dir, disabled = []) {
         }
       }
       return Object.assign({ allow: true }, cur);
+    },
+    async emitEvent(event) {
+      for (const p of out) {
+        if (typeof p.emitEvent !== "function") continue;
+        try { await p.emitEvent(event); } catch (_) {}
+      }
     },
     async runTool(pluginId, toolName, args, ctx) {
       const p = out.find((x) => x.id === safe(pluginId));

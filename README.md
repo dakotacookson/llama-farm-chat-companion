@@ -63,6 +63,8 @@ The desktop companion also ships a **64-bit Linux ARM64** build for Raspberry Pi
 - A Pi is a GUI companion only (Electron's Chromium). On a headless Pi, use the farm
   web UI or an Android device instead. Tailscale on the Pi works the same way.
 - An Android phone/tablet (ARM) uses the same universal APK — it has no native libs.
+- Android menu (⋮): Back to chat, Farm theme settings, Connection settings, Reload,
+  Log out. Framing and theme access match the desktop companion.
 
 The main farm app's own ARM/Pi notes (engine RPC peers, arm64 prebuilts, glibc rules)
 are separate; this repo only needs the 64-bit Electron runtime.

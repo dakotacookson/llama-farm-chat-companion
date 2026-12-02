@@ -46,7 +46,16 @@ class MainActivity : AppCompatActivity() {
     }
     var st = document.createElement('style');
     st.id = 'llama-companion-style';
-    st.textContent = '#sidebar,.sidebar,#sidebar-toggle,header.app-header,.topbar,.app-header{display:none!important} main{margin-left:0!important;padding:0!important;max-width:none!important} #tab-assistant{padding:0!important} .asst-shell{border:0!important;border-radius:0!important;max-width:none!important} body{overflow:hidden}';
+    st.textContent = '#sidebar,#sidebar-toggle{display:none!important}'
+      + 'body{display:block!important;overflow:hidden!important;height:100vh!important}'
+      + 'main{height:100vh!important;padding:0!important;margin:0!important;overflow:hidden!important}'
+      + '#tab-assistant.active{display:flex!important;flex-direction:column!important;height:100vh!important;padding:0!important}'
+      + '#tab-settings.active{height:100vh!important;overflow:auto!important;padding:18px 20px!important}'
+      + '.asst-header{flex:0 0 auto!important;padding:10px 16px!important;margin:0!important;border-bottom:1px solid var(--border-soft)!important;background:color-mix(in srgb,var(--surface) 78%,transparent)!important;backdrop-filter:blur(8px)}'
+      + '.asst-wrap{flex:1 1 auto!important;min-height:0!important;display:flex!important}'
+      + '.asst-shell{flex:1 1 auto!important;height:100%!important;min-height:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
+      + '.asst-log{padding:16px 18px!important}'
+      + '.asst-composer{padding:12px 16px 14px!important}';
     document.head.appendChild(st);
   } catch(e) {}
   try { switchToTab('assistant'); } catch(e) {}
@@ -78,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.menuBtn).setOnClickListener { showMenu() }
 
+        WebView.setWebContentsDebuggingEnabled(false)
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -90,7 +100,7 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
             allowContentAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = userAgentString + " LlamaFarmCompanion/1.0"
         }
 
@@ -124,6 +134,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val target = request?.url ?: return false
+                if (target.scheme != "http" && target.scheme != "https") return true
                 val baseHost = Uri.parse(Prefs.serverUrl).host
                 if (baseHost != null && target.host != null && target.host != baseHost) {
                     startActivity(Intent(Intent.ACTION_VIEW, target))
@@ -209,17 +220,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMenu() {
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Reload", "Settings", "Log out")) { _, which ->
+            .setItems(arrayOf("Back to chat", "Farm theme settings",
+                "Connection settings", "Reload", "Log out")) { _, which ->
                 when (which) {
-                    0 -> webView.reload()
-                    1 -> {
+                    0 -> openFarmTab("assistant")
+                    1 -> openFarmTab("settings")
+                    2 -> {
                         startActivity(Intent(this, SetupActivity::class.java))
                         finish()
                     }
-                    2 -> logOut()
+                    3 -> webView.reload()
+                    4 -> logOut()
                 }
             }
             .show()
+    }
+
+    private fun openFarmTab(tab: String) {
+        val js = if (tab == "assistant") {
+            "try{switchToTab('assistant');}catch(e){}"
+        } else {
+            "(function(){try{switchToTab('settings');}catch(e){}" +
+                "setTimeout(function(){var el=document.getElementById('theme-grid');" +
+                "if(el) el.scrollIntoView({block:'start'});},350);})();"
+        }
+        webView.evaluateJavascript(js, null)
     }
 
     private fun logOut() {

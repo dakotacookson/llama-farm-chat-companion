@@ -12,14 +12,53 @@ The companions are deliberately thin: they connect to your farm over LAN or
 Tailscale, load the Assistant, and hide the rest of the dashboard. Models,
 tools, memory, agents, files, and access control stay on the farm.
 
+## Assistant
+
+The companion is a window into the same per-key Assistant as the farm web UI:
+chat, vision, audio dictation, document memory, Skills, MCP tools, artifacts,
+todos, and sub-agents.
+
 <p align="center">
-  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="90%">
+  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tool traces, memory, and sub-agents" width="90%">
 </p>
+
+### Tools and MCP
+
+Choose exactly which Skills and MCP servers are offered to the model for this
+conversation. The tool list and descriptions come from the farm; nothing is
+bundled or executed in the companion.
+
 <p align="center">
-  <img src="docs/img/assistant-panels.png" alt="Assistant Tools & Skills panel and Agents cards" width="75%">
+  <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="320">
 </p>
+
+### Skills
+
+Agent Skills are scoped per access key. Enable only the ones this chat should
+see; the model gets the selected names and descriptions in its system prompt.
+
 <p align="center">
-  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="60%">
+  <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="320">
+</p>
+
+### Sub-agents
+
+Independent subtasks can run as background sub-agents on the farm, with their
+own context and tool loop. The Agents panel shows live status, slots, context
+usage, and completed reports.
+
+<p align="center">
+  <img src="docs/img/assistant-agents.png" alt="Assistant Agents panel with sub-agent cards" width="320">
+</p>
+
+### Optional Ollama Cloud
+
+The Assistant can use local farm models or an admin-configured Ollama Cloud
+provider. Cloud models are granted per access key, grouped under **Cloud** in
+the pickers, and the key stays in the farm's secrets vault.
+
+<p align="center">
+  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="65%">
 </p>
 
 ## Download
@@ -39,21 +78,6 @@ Every merge to `main` publishes an immutable `release-<version>` plus a moving
 The Android APK uses a committed public debug-grade keystore so sideloaded
 updates install over each other. It is not intended for Play Store
 distribution.
-
-## What you get
-
-- **One Assistant everywhere** — the same per-key chat, skills, MCP tools,
-  memory, artifacts, todos, and sub-agents as the farm web UI.
-- **Local or cloud models** — the companion follows the farm Assistant's
-  provider choice, including the optional Ollama Cloud provider.
-- **Desktop terminal harness** — optionally let Assistant `run_terminal`
-  commands execute on the companion machine instead of the farm sandbox.
-- **Native framing** — the companion loads only the Assistant, with a slim
-  Chat/Theme toolbar and the farm's own Settings → Theme panel.
-- **Session and key handling** — use a farm API key, a web login, or both.
-  The key is attached by the native shell and never injected into the page.
-- **ARM64 support** — Linux arm64 builds mirror the farm's Raspberry Pi
-  support; Android runs the same universal APK on phones and tablets.
 
 ## Desktop UI
 

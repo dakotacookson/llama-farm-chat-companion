@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
+const WebSocket = require('ws');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
@@ -28,6 +29,7 @@ let accentTimer = null;
 let stateSaveTimer = null;
 let harnessToken = 0;
 let harnessRunning = false;
+let harnessSocket = null;
 let pendingPair = null;
 
 const { COMPANION_JS } = require("./lib/companion");
@@ -450,6 +452,10 @@ function sendHarnessDisconnect(base) {
 function stopHarness(baseOverride) {
   harnessRunning = false;
   harnessToken++;
+  if (harnessSocket) {
+    try { harnessSocket.close(); } catch (_) {}
+    harnessSocket = null;
+  }
   const base = normalizeUrl(baseOverride || readConfig().url);
   if (base) {
     sendHarnessDisconnect(base);
@@ -543,7 +549,9 @@ async function sendHarnessResult(base, job, exitCode, output, data) {
   } catch (_) {}
 }
 
-async function runHarnessJob(base, job) {
+async function runHarnessJob(base, job, sendFn = null) {
+  const reply = sendFn || ((j, code, out, data) =>
+    sendHarnessResult(base, j, code, out, data));
   let exitCode = 0;
   let output = '';
   let data = null;
@@ -556,7 +564,7 @@ async function runHarnessJob(base, job) {
       data = { error: (e && e.message) || String(e) };
       output = '[error] ' + data.error;
     }
-    await sendHarnessResult(base, job, exitCode, output, data);
+    await reply(job, exitCode, output, data);
     if (job.kind === 'fs' && ['write', 'edit', 'patch', 'plugin_tool'].includes(job.op)) {
       notifyJob(job, exitCode, output);
     }
@@ -572,7 +580,7 @@ async function runHarnessJob(base, job) {
     });
     if (h && h.allow === false) {
       exitCode = 1; output = '[blocked by plugin] ' + (h.reason || '');
-      return sendHarnessResult(base, job, exitCode, output, data);
+      return reply(job, exitCode, output, data);
     }
   }
   try {
@@ -592,9 +600,96 @@ async function runHarnessJob(base, job) {
       command: String(job.command || ''), cwd, exitCode, output,
     });
   }
-  await sendHarnessResult(base, job, exitCode, output, data);
+  await reply(job, exitCode, output, data);
   notifyJob(job, exitCode, output);
 }
+function harnessWsUrl(base, ident, workspace) {
+  const wsBase = base.replace(/^http/i, 'ws');
+  const q = new URLSearchParams({
+    harness_id: ident.id,
+    harness_name: ident.name,
+  });
+  if (workspace) q.set('workspace', workspace);
+  return wsBase + '/api/assistant/companion/harness/ws?' + q.toString();
+}
+
+async function runHarnessWs(base, token) {
+  const ident = harnessIdentity();
+  const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
+  const headers = await harnessHeaders(base);
+  return new Promise((resolve) => {
+    let settled = false;
+    let opened = false;
+    let chain = Promise.resolve();
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (harnessSocket === ws) harnessSocket = null;
+      resolve(opened);
+    };
+    let ws;
+    try {
+      ws = new WebSocket(harnessWsUrl(base, ident, workspace), { headers });
+      harnessSocket = ws;
+    } catch (_) { finish(); return; }
+    const send = (obj) => {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+      } catch (_) {}
+    };
+    ws.on('open', () => {
+      opened = true;
+      if (!harnessRunning || token !== harnessToken) { try { ws.close(); } catch (_) {} }
+    });
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ping') { send({ type: 'ping' }); return; }
+      if (msg.type === 'job' && msg.job && msg.job.id) {
+        chain = chain.then(() => runHarnessJob(base, msg.job,
+          (j, code, out, data) => send({
+            type: 'result', id: j.id, exit_code: code, output: out, data,
+          }))).catch(() => {});
+      }
+    });
+    ws.on('close', finish);
+    ws.on('error', () => { try { ws.terminate(); } catch (_) {} finish(); });
+  });
+}
+
+async function runHarnessHttpLoop(base, token) {
+  let lastPluginSync = Date.now();
+  while (harnessRunning && token === harnessToken) {
+    try {
+      if (Date.now() - lastPluginSync > 60000) {
+        lastPluginSync = Date.now();
+        syncFarmPlugins(base);
+      }
+      const headers = Object.assign({ 'Content-Type': 'application/json' },
+        await harnessHeaders(base));
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 32000);
+      const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
+      const ident = harnessIdentity();
+      const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
+        + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
+        + '&harness_id=' + encodeURIComponent(ident.id)
+        + '&harness_name=' + encodeURIComponent(ident.name);
+      const r = await fetch(pollUrl, {
+        method: 'POST', headers, body: '{}', signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!r.ok) throw new Error('poll HTTP ' + r.status);
+      const data = await r.json().catch(() => ({}));
+      const job = data && data.job;
+      if (job && job.id) await runHarnessJob(base, job);
+    } catch (_) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+}
+
 async function startHarness(base) {
   stopHarness(base);
   await setCompanionCookie(base, true);
@@ -602,31 +697,20 @@ async function startHarness(base) {
   harnessRunning = true;
   const token = harnessToken;
   (async () => {
-    let lastPluginSync = Date.now();
+    let failures = 0;
     while (harnessRunning && token === harnessToken) {
       try {
-        if (Date.now() - lastPluginSync > 60000) {
-          lastPluginSync = Date.now();
-          syncFarmPlugins(base);
-        }
-        const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 32000);
-        const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
-        const ident = harnessIdentity();
-        const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
-          + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
-          + '&harness_id=' + encodeURIComponent(ident.id)
-          + '&harness_name=' + encodeURIComponent(ident.name);
-        const r = await fetch(pollUrl, {
-          method: 'POST', headers, body: '{}', signal: ctrl.signal,
-        });
-        clearTimeout(timer);
-        if (!r.ok) throw new Error('poll HTTP ' + r.status);
-        const data = await r.json().catch(() => ({}));
-        const job = data && data.job;
-        if (job && job.id) await runHarnessJob(base, job);
+        const ok = await runHarnessWs(base, token);
+        failures = ok ? 0 : failures + 1;
       } catch (_) {
+        failures += 1;
+      }
+      if (failures >= 3 && harnessRunning && token === harnessToken) {
+        await runHarnessHttpLoop(base, token);
+        failures = 0;
+        continue;
+      }
+      if (harnessRunning && token === harnessToken) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     }

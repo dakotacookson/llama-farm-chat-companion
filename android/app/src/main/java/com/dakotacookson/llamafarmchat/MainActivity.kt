@@ -3,6 +3,9 @@ package com.dakotacookson.llamafarmchat
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.File
@@ -46,6 +50,11 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
     private var keyInjected = false
+    private var notificationId = 7000
+    companion object {
+        private const val DOWNLOAD_CHANNEL = "companion-downloads"
+        private const val REQ_NOTIFY = 44
+    }
 
     private val companionJs = """
 (function(){
@@ -178,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         private fun publish(file: File, filename: String, type: String) {
+            var savedUri: Uri? = null
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
@@ -196,6 +206,7 @@ class MainActivity : AppCompatActivity() {
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     contentResolver.update(uri, values, null, null)
+                    savedUri = uri
                 } catch (e: Exception) {
                     contentResolver.delete(uri, null, null)
                     throw e
@@ -213,8 +224,46 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 Toast.makeText(this@MainActivity,
                     "Saved to Downloads: ${filename}", Toast.LENGTH_LONG).show()
+                notifySaved(filename, type, savedUri)
             }
         }
+    }
+
+    private fun createDownloadChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val mgr = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            DOWNLOAD_CHANNEL, "Companion downloads",
+            NotificationManager.IMPORTANCE_DEFAULT)
+        mgr.createNotificationChannel(channel)
+    }
+
+    private fun notifySaved(filename: String, type: String, uri: Uri?) {
+        val open = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val openPending = PendingIntent.getActivity(
+            this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = NotificationCompat.Builder(this, DOWNLOAD_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Saved to Downloads")
+            .setContentText(filename)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+        if (uri != null) {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                this.type = type
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val sharePending = PendingIntent.getActivity(
+                this, 1, Intent.createChooser(share, "Share $filename"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(0, "Share", sharePending)
+        }
+        try {
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr.notify(notificationId++, builder.build())
+        } catch (_: Exception) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -227,6 +276,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         setContentView(R.layout.activity_main)
+        createDownloadChannel()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
         webView = findViewById(R.id.webview)
         progress = findViewById(R.id.progress)
         errorPanel = findViewById(R.id.errorPanel)

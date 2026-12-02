@@ -11,13 +11,15 @@ memory, agents, and files all stay on your farm.
 
 Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)**:
 
-- **Android**: `llama-farm-chat-companion-android.apk` — sideload it.
-- **Windows**: `...-win-x64.exe` (installer) or portable `.exe`
+- **Android**: `llama-farm-chat-companion-<version>-android.apk` — sideload it.
+- **Windows**: `...-win-x64-setup.exe` (installer) or `...-portable.exe`
 - **Linux**: `.AppImage` or `.deb`
 - **macOS**: `.dmg` or `.zip` (unsigned; right-click → Open the first time)
 - **Raspberry Pi / ARM64 Linux**: `...-linux-arm64.AppImage` or `.deb` (64-bit OS)
 
-Every push to `main` also uploads build artifacts under **Actions**.
+Every push to `main` publishes a new immutable `release-<version>` plus a
+moving `main-latest` pointer. Download from **Releases**; `SHA256SUMS.txt`
+is attached to each release.
 
 ## Desktop UI
 
@@ -108,10 +110,13 @@ Android tests cover the shared URL normalizer. CI runs both before packaging.
 
 ## Build
 
-CI builds everything:
+CI builds and publishes everything from `.github/workflows/release.yml`:
 
-- `.github/workflows/android.yml` — Java 17 + Gradle 8.7, `assembleRelease`, APK on tags.
-- `.github/workflows/desktop.yml` — Node 20 + electron-builder on Ubuntu/Windows/macOS.
+- **Android** — Java 17 + Gradle 8.7, `testReleaseUnitTest`, `assembleRelease`
+- **Desktop** — Node 20 + electron-builder on Ubuntu, Windows, macOS, plus Linux ARM64
+
+Pull requests run tests only via `.github/workflows/ci.yml`. See
+[`docs/release.md`](docs/release.md) for versioning and release details.
 
 Local:
 
@@ -123,11 +128,9 @@ cd android && gradle assembleRelease
 cd desktop && npm ci && npm run dist
 ```
 
-Create a tag to publish all assets to a GitHub Release:
-
-```bash
-git tag v1.0.0 && git push origin v1.0.0
-```
+Releases are rolling and versioned from the root `VERSION` file; no manual
+tag or upload is needed. Merge to `main` (or run the release workflow
+manually) and the next `release-<version>` is built and published.
 
 ## License
 

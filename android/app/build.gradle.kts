@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val companionVersionName =
+    (findProperty("companionVersionName") as String?) ?: "1.0.0"
+val companionVersionCode =
+    (findProperty("companionVersionCode") as String?)?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.dakotacookson.llamafarmchat"
     compileSdk = 34
@@ -11,8 +16,8 @@ android {
         applicationId = "com.dakotacookson.llamafarmchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = companionVersionCode
+        versionName = companionVersionName
     }
 
     signingConfigs {

@@ -173,9 +173,10 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [android, desktop, linux-arm64]
+    needs: [prepare, android, desktop, linux-arm64]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist

@@ -114,6 +114,47 @@ $('noauth').addEventListener('click', noauth);
 $('key').addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
 $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 
+async function refreshNode() {
+  const el = $('nodeStatus');
+  const btn = $('installNode');
+  if (!el) return;
+  try {
+    const st = await window.companion.nodeStatus();
+    if (st.ok) {
+      el.textContent = st.bundled
+        ? 'Bundled Node.js ' + st.version + ' installed.'
+        : 'System Node.js + npm found.';
+      el.className = 'hint';
+      if (btn) btn.style.display = 'none';
+    } else if (st.android) {
+      el.textContent = 'Android uses the companion app; Node.js is not required here.';
+      el.className = 'hint';
+      if (btn) btn.style.display = 'none';
+    } else {
+      el.textContent = 'Node.js and npm are required for plugins. Not found on this machine.';
+      el.className = 'hint status-warn';
+      if (btn) btn.style.display = '';
+    }
+  } catch (e) {
+    el.textContent = 'Could not check Node.js: ' + (e.message || e);
+  }
+}
+$('installNode')?.addEventListener('click', async () => {
+  const el = $('nodeStatus');
+  const btn = $('installNode');
+  if (btn) { btn.disabled = true; btn.textContent = 'Installing…'; }
+  if (el) { el.textContent = 'Downloading Node.js…'; el.className = 'hint'; }
+  try {
+    const st = await window.companion.installNode();
+    if (el) el.textContent = st.ok ? 'Node.js ' + st.version + ' installed.' : 'Install completed, but npm was not found.';
+    await refreshNode();
+  } catch (e) {
+    if (el) el.textContent = 'Install failed: ' + (e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Install Node.js'; }
+  }
+});
+
 function renderState() {
   const m = state.mode || 'setup';
   document.body.classList.toggle('connected', m === 'connected');
@@ -150,6 +191,7 @@ window.companion.onState((s) => {
   renderState();
 });
 
+refreshNode();
 window.companion.current().then((s) => {
   state = Object.assign({}, state, s || {});
   if (s && s.url) $('url').value = s.url;

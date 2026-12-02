@@ -14,6 +14,7 @@ const workfs = require('./lib/workfs');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
+const nodeRuntime = require('./lib/node_runtime');
 let pluginHost = null;
 const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
 
@@ -763,6 +764,8 @@ ipcMain.handle('setup:test', async (_e, { url, key }) => {
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   return testConnection(base, key);
 });
+ipcMain.handle('node:status', () => nodeRuntime.status(app.getPath('userData')));
+ipcMain.handle('node:install', () => nodeRuntime.install(app.getPath('userData')));
 ipcMain.handle('workspace:pick', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Choose desktop agent workspace',
@@ -851,6 +854,7 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
+    nodeRuntime.applyPath(app.getPath('userData'));
     farmSession = session.fromPartition('persist:farm');
     pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || []);
     setupPermissions();

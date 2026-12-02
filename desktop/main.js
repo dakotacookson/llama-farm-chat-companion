@@ -594,7 +594,10 @@ function createWindow() {
   win.on('move', saveWindowStateSoon);
   win.on('maximize', () => { layoutFarm(); saveWindowStateSoon(); });
   win.on('unmaximize', () => { layoutFarm(); saveWindowStateSoon(); });
-  win.on('close', saveWindowState);
+  win.on('close', () => {
+    sendHarnessDisconnect(readConfig().url);
+    saveWindowState();
+  });
   win.on('closed', () => { win = null; farmView = null; });
   win.webContents.on('did-finish-load', () => {
     if (win && !win.isDestroyed()) win.webContents.send('app:state', currentState);

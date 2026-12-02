@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -33,7 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorPanel: LinearLayout
     private lateinit var errorText: TextView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingPermission: WebChromeClient.PermissionRequest? = null
+    private var pendingPermission: PermissionRequest? = null
     private var keyInjected = false
 
     private val companionJs = """
@@ -138,7 +139,7 @@ class MainActivity : AppCompatActivity() {
                 if (newProgress >= 100) progress.visibility = View.GONE
             }
 
-            override fun onPermissionRequest(request: WebChromeClient.PermissionRequest?) {
+            override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
                 val perms = req.resources.mapNotNull { permFor(it) }
                 val missing = perms.filter {
@@ -177,8 +178,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun permFor(resource: String): String? = when (resource) {
-        WebChromeClient.PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
-        WebChromeClient.PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
         else -> null
     }
 

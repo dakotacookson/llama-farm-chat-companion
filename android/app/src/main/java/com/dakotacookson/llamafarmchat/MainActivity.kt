@@ -3,12 +3,19 @@ package com.dakotacookson.llamafarmchat
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -21,11 +28,15 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,6 +72,151 @@ class MainActivity : AppCompatActivity() {
   try { switchToTab('assistant'); } catch(e) {}
 })();
 """
+
+    // Blob/anchor downloads do not reach WebView's DownloadListener. Fetch the
+    // blob/page URL, stream it to the native bridge in base64 chunks, and save
+    // it through MediaStore (Downloads) on Android 10+.
+    private val downloadJs = """
+(function(){
+  if (window.__llamaArtifactDownload) return;
+  window.__llamaArtifactDownload = true;
+  function sameOrigin(href){
+    try { return new URL(href, location.href).origin === location.origin; }
+    catch(e) { return false; }
+  }
+  document.addEventListener('click', function(ev){
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+    if (!a || !window.LlamaDownload) return;
+    var href = a.href || '';
+    var blob = /^blob:/i.test(href);
+    if (!blob && !sameOrigin(href)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    var name = a.getAttribute('download') || 'download';
+    fetch(href, {credentials:'include'}).then(function(r){
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var type = r.headers.get('content-type') || 'application/octet-stream';
+      return r.arrayBuffer().then(function(buf){ return {buf:buf, type:type}; });
+    }).then(function(res){
+      var bytes = new Uint8Array(res.buf);
+      window.LlamaDownload.begin(name, res.type);
+      var CH = 256 * 1024;
+      for (var i = 0; i < bytes.length; i += CH) {
+        var slice = bytes.subarray(i, Math.min(i + CH, bytes.length));
+        var s = '';
+        for (var j = 0; j < slice.length; j += 0x8000) {
+          s += String.fromCharCode.apply(null,
+            slice.subarray(j, Math.min(j + 0x8000, slice.length)));
+        }
+        window.LlamaDownload.append(btoa(s));
+      }
+      window.LlamaDownload.finish();
+      try { toast('Saved to Downloads: ' + name, 'ok'); } catch(e) {}
+    }).catch(function(e){
+      try { window.LlamaDownload.abort(); } catch(_) {}
+      try { toast('Download failed: ' + e.message, 'bad'); } catch(_) {}
+    });
+  }, true);
+})();
+"""
+
+    inner class DownloadBridge {
+        private var stream: FileOutputStream? = null
+        private var tmp: File? = null
+        private var name = "download"
+        private var mime = "application/octet-stream"
+
+        @JavascriptInterface
+        @Synchronized
+        fun begin(filename: String, type: String) {
+            abort()
+            name = safeName(filename)
+            mime = type.ifBlank { "application/octet-stream" }
+            tmp = File(cacheDir, "companion-dl-" + UUID.randomUUID().toString())
+            stream = FileOutputStream(tmp!!)
+        }
+
+        @JavascriptInterface
+        @Synchronized
+        fun append(chunk: String) {
+            stream?.write(Base64.decode(chunk, Base64.DEFAULT))
+        }
+
+        @JavascriptInterface
+        @Synchronized
+        fun finish() {
+            val out = stream
+            val file = tmp
+            stream = null
+            tmp = null
+            try { out?.flush(); out?.close() } catch (_: Exception) {}
+            if (file == null || !file.exists()) return
+            try {
+                publish(file, name, mime)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity,
+                        "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                file.delete()
+            }
+        }
+
+        @JavascriptInterface
+        @Synchronized
+        fun abort() {
+            try { stream?.close() } catch (_: Exception) {}
+            stream = null
+            try { tmp?.delete() } catch (_: Exception) {}
+            tmp = null
+        }
+
+        private fun safeName(raw: String): String {
+            var n = raw.substringAfterLast('/').substringAfterLast('\\')
+            n = n.replace(Regex("[\\r\\n\\u0000]"), "").trim()
+            if (n.isEmpty()) n = "download"
+            return n.take(120)
+        }
+
+        private fun publish(file: File, filename: String, type: String) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                    put(MediaStore.MediaColumns.MIME_TYPE, type)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not create Downloads entry")
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    contentResolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    contentResolver.delete(uri, null, null)
+                    throw e
+                }
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, filename)
+                file.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    this@MainActivity, arrayOf(dest.absolutePath),
+                    arrayOf(type), null)
+            }
+            runOnUiThread {
+                Toast.makeText(this@MainActivity,
+                    "Saved to Downloads: ${filename}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -119,7 +275,10 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(js) { view?.reload() }
                     return
                 }
-                view?.postDelayed({ view?.evaluateJavascript(companionJs, null) }, 250)
+                view?.postDelayed({
+                    view?.evaluateJavascript(downloadJs, null)
+                    view?.evaluateJavascript(companionJs, null)
+                }, 250)
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?,
@@ -181,6 +340,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        webView.addJavascriptInterface(DownloadBridge(), "LlamaDownload")
         webView.setDownloadListener { url, _, _, _, _ ->
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }

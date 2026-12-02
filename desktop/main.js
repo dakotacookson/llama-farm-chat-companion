@@ -476,7 +476,8 @@ function stopHarness(baseOverride) {
 }
 async function runFsJob(job) {
   const op = String(job.op || '');
-  const root = job.workspace || readConfig().workspace || '';
+  let root = job.workspace || readConfig().workspace || '';
+  if (root && !path.isAbsolute(root)) root = path.resolve(os.homedir(), root);
   const pluginOnly = op === 'plugin_catalog' || op === 'plugin_transform' ||
     op === 'set_workspace';
   if (!root && !pluginOnly) throw new Error('desktop workspace is not configured');
@@ -512,12 +513,16 @@ async function runFsJob(job) {
     case 'snapshot_restore': result = snapshots.restore(root, a.id, snapRoot, a.paths); break;
     case 'project_context': result = workfs.projectContext(root, a); break;
     case 'set_workspace': {
-      const next = String(a.path || '').trim();
-      if (next && !fs.existsSync(next)) throw new Error('workspace does not exist: ' + next);
+      const raw = String(a.path || '').trim();
+      const base = os.homedir();
+      const next = raw
+        ? (path.isAbsolute(raw) ? raw : path.resolve(base, raw))
+        : os.homedir();
+      if (!fs.existsSync(next)) throw new Error('workspace does not exist: ' + next);
       const cfg = readConfig();
       writeConfig({ ...cfg, workspace: next });
       artifactsCache = { root: null, ts: 0, data: null };
-      result = { workspace: next || os.homedir() };
+      result = { workspace: next };
       break;
     }
     case 'artifacts_list': {

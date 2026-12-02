@@ -191,6 +191,12 @@ Open Terminal sandbox.
   (`/system/bin/sh`, app-private storage). Managing the Android system itself
   needs root, ADB/Shizuku, device-owner, or an OEM API — not a normal app.
 
+### Pairing QR
+
+The farm User tab can show a single-use QR/deep link. Scanning it opens the
+companion with the farm URL and API key already filled in; if the app is not
+installed, the pairing page offers the download.
+
 ## Connect
 
 1. Make sure the farm is reachable on the LAN/VPN, for example Tailscale

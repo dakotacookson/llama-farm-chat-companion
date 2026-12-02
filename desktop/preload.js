@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('companion', {
   login: (url, username, password, harness, workspace) =>
     ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace }),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
+  nodeStatus: () => ipcRenderer.invoke('node:status'),
+  installNode: () => ipcRenderer.invoke('node:install'),
   pairLink: (data) => {
     const q = new URLSearchParams({
       url: String(data?.url || ''),

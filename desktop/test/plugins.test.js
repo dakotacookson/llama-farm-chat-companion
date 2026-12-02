@@ -115,3 +115,12 @@ test("shims @opencode-ai/plugin for package-style plugins", async () => {
   const host = await plugins.load(dir);
   assert.equal(host.catalog().tools[0].tool, "shimmed");
 });
+
+test("node runtime asset mapping covers desktop platforms", () => {
+  const nr = require("../lib/node_runtime");
+  assert.equal(nr.assetFor("linux", "x64").name, "node-v" + nr.VERSION + "-linux-x64");
+  assert.equal(nr.assetFor("linux", "arm64").ext, "tar.gz");
+  assert.equal(nr.assetFor("darwin", "arm64").name, "node-v" + nr.VERSION + "-darwin-arm64");
+  assert.equal(nr.assetFor("win32", "x64").ext, "zip");
+  assert.throws(() => nr.assetFor("android", "arm64"));
+});

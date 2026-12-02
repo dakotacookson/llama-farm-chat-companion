@@ -149,6 +149,11 @@ Plugins store; connected companions sync that catalog and execute the code
 locally. A plugin can add tools (namespaced `plugin_<id>_<tool>`), commands,
 agents, providers, and `beforeChange` / `afterChange` / `beforeCommand` /
 `afterCommand` hooks. Plugin tools go through the desktop permission policy.
+The companion checks for Node.js + npm on startup. If they are missing, the
+setup screen shows **Install Node.js**; the button downloads the official Node
+runtime for this OS/CPU into the app data folder (no admin rights). Android only
+uses the companion app and does not need a local Node runtime.
+
 Farm admins can also install npm packages from the OpenCode catalog; the farm
 bundles the package and dependencies for companions. Plugin zips may also be
 **OpenCode-style packages** (`package.json` +

@@ -94,7 +94,7 @@
   .btn.ghost { background: transparent; color: var(--text-2); }
   .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
   .status { margin-top: 14px; min-height: 20px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
-  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); } .status.warn { color: var(--warn); }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); } .status.warn, .status-warn { color: var(--warn); }
   .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.2);
     border-top-color: var(--accent); animation: spin .7s linear infinite; display: inline-block; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -241,6 +241,15 @@
         <span>Use this device as the terminal harness</span>
       </label>
       <div class="hint" style="margin:6px 0 0">Model terminal commands run on this computer instead of the farm's Open Terminal sandbox. Only enable on a trusted device.</div>
+      <div style="margin-top:16px;padding:12px;border:1px solid var(--border-soft);border-radius:12px;background:var(--inset)">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:160px">
+            <div style="font-size:12px;font-weight:650">Node.js runtime</div>
+            <div class="hint" id="nodeStatus" style="margin:2px 0 0">Checking…</div>
+          </div>
+          <button type="button" class="btn ghost" id="installNode" style="width:auto;display:none">Install Node.js</button>
+        </div>
+      </div>
       <div class="status" id="status" role="status" aria-live="polite"></div>
       <div class="foot"><strong>Private by design.</strong> The companion talks only to the URL above.
         Prefer Tailscale HTTPS; plain HTTP is for trusted LANs.</div>

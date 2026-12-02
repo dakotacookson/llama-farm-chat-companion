@@ -103,8 +103,9 @@ cd desktop
 npm run preview -- --farm http://127.0.0.1:8199 --port 8200
 ```
 
-Open `http://127.0.0.1:8200`, log in, and use the browser device toolbar or
-Playwright. The preview server proxies the farm and injects the same framing
+Open `http://<this-machine>:8200` (the preview binds `0.0.0.0` by default so
+other LAN machines can reach it; pass `--host 127.0.0.1` to keep it local).
+Log in, then use the browser device toolbar or Playwright. The preview server proxies the farm and injects the same framing
 CSS/JS as the desktop shell, so phone/tablet layouts (for example a Galaxy S24
 at `360x780`) behave like the companion instead of the raw farm dashboard.
 

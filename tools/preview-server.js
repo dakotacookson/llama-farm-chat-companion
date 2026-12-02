@@ -17,7 +17,7 @@ function arg(name, fallback) {
 
 const FARM = new URL(arg("farm", process.env.FARM_URL || "http://127.0.0.1:8199"));
 const PORT = Number(arg("port", process.env.PORT || 8200));
-const HOST = arg("host", process.env.HOST || "127.0.0.1");
+const HOST = arg("host", process.env.HOST || "0.0.0.0");
 
 const SWITCH_SCRIPT = `
 <script>

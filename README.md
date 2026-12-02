@@ -164,7 +164,9 @@ exporting `setup(ctx)`). The companion ships compatibility shims for
 installed or required. The companion provides a compatibility subset:
 `ctx.tool.transform`, `ctx.agent.transform`, `ctx.provider.transform`,
 `ctx.session.hook("context"|"prompt")`, and `ctx.storage`. OpenCode commands,
-event streams, and packages with uninstalled npm dependencies are not supported.
+event streams, full TUI/runtime features, and packages with uninstalled npm
+dependencies are not supported. Installing OpenCode separately does not extend
+this adapter.
 Plugins run as local Node code with the companion's privileges — only install
 trusted plugins from the farm. `plugins_disabled` in the companion config can
 disable IDs; plugin tools time out after `timeout_ms` (default 60s).

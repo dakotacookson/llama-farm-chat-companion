@@ -156,9 +156,12 @@ uses the companion app and does not need a local Node runtime.
 
 Farm admins can also install npm packages from the OpenCode catalog; the farm
 fetches the package and each companion installs its dependencies locally with
-its own Node/npm, so native modules match the machine Plugin zips may also be
-**OpenCode-style packages** (`package.json` +
-`main` exporting `setup(ctx)`). The companion provides a compatibility subset:
+its own Node/npm, so native modules match the machine.
+
+Plugin zips may also be **OpenCode-style packages** (`package.json` + `main`
+exporting `setup(ctx)`). The companion ships compatibility shims for
+`@opencode-ai/plugin` and `@opencode-ai/sdk`, so OpenCode itself is not
+installed or required. The companion provides a compatibility subset:
 `ctx.tool.transform`, `ctx.agent.transform`, `ctx.provider.transform`,
 `ctx.session.hook("context"|"prompt")`, and `ctx.storage`. OpenCode commands,
 event streams, and packages with uninstalled npm dependencies are not supported.

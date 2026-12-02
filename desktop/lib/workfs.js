@@ -244,5 +244,31 @@ function applyPatch(root, patchText) {
 
 module.exports = {
   safePath, listDir, readFile, globFiles, grepFiles, writeFile, editFile,
-  applyPatch, pathsInPatch, projectContext,
+  applyPatch, pathsInPatch, projectContext, listArtifacts, deletePath,
 };
+
+function listArtifacts(root, limit = 2000) {
+  const base = safePath(root, "artifacts");
+  if (!fs.existsSync(base)) return { entries: [], truncated: false };
+  const out = [];
+  const walkArt = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      if (out.length >= limit) return;
+      const full = path.join(dir, name);
+      let st;
+      try { st = fs.lstatSync(full); } catch (_) { continue; }
+      if (st.isDirectory()) { walkArt(full); continue; }
+      out.push({ path: relOf(root, full), name,
+        size: st.size, mtime: Math.floor(st.mtimeMs) });
+    }
+  };
+  walkArt(base);
+  out.sort((a, b) => b.mtime - a.mtime);
+  return { entries: out, truncated: out.length >= limit };
+}
+
+function deletePath(root, rel) {
+  const target = safePath(root, rel);
+  if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+  return { deleted: relOf(root, target) };
+}

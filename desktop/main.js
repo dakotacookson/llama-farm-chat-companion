@@ -509,6 +509,8 @@ async function runFsJob(job) {
     case 'snapshot_list': result = snapshots.list(root, snapRoot, a.limit); break;
     case 'snapshot_restore': result = snapshots.restore(root, a.id, snapRoot, a.paths); break;
     case 'project_context': result = workfs.projectContext(root, a); break;
+    case 'artifacts_list': result = workfs.listArtifacts(root, a.limit); break;
+    case 'delete_path': result = workfs.deletePath(root, a.path); break;
     case 'vcs_status': result = await vcs.status(root); break;
     case 'vcs_diff': result = await vcs.diff(root, a); break;
     case 'vcs_branch_list': result = await vcs.branches(root); break;

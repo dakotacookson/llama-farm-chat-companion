@@ -341,11 +341,27 @@ async function harnessHeaders(base) {
   } catch (_) {}
   return {};
 }
+function sendHarnessDisconnect(base) {
+  const b = normalizeUrl(base || readConfig().url);
+  if (!b) return Promise.resolve();
+  const ident = harnessIdentity();
+  return harnessHeaders(b).then((headers) => fetch(
+    b + '/api/assistant/companion/harness/disconnect', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+      body: JSON.stringify({ id: ident.id }),
+      keepalive: true,
+    })).catch(() => {});
+}
+
 function stopHarness(baseOverride) {
   harnessRunning = false;
   harnessToken++;
   const base = normalizeUrl(baseOverride || readConfig().url);
-  if (base) setCompanionCookie(base, false);
+  if (base) {
+    sendHarnessDisconnect(base);
+    setCompanionCookie(base, false);
+  }
 }
 async function runFsJob(job) {
   const root = job.workspace || readConfig().workspace || '';
@@ -744,6 +760,18 @@ ipcMain.handle('app:open-chat', () => openChat());
 ipcMain.handle('app:logout', () => logout());
 
 // ---------- lifecycle ----------
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting) return;
+  quitting = true;
+  e.preventDefault();
+  const base = readConfig().url || '';
+  Promise.race([
+    sendHarnessDisconnect(base),
+    new Promise((r) => setTimeout(r, 700)),
+  ]).finally(() => app.quit());
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

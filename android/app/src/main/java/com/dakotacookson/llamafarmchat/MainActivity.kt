@@ -51,10 +51,6 @@ class MainActivity : AppCompatActivity() {
     private var pendingPermission: PermissionRequest? = null
     private var keyInjected = false
     private var notificationId = 7000
-    companion object {
-        private const val DOWNLOAD_CHANNEL = "companion-downloads"
-        private const val REQ_NOTIFY = 44
-    }
 
     private val companionJs = """
 (function(){
@@ -562,5 +558,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val REQ_FILE = 4101
         private const val REQ_PERMS = 4102
+        private const val DOWNLOAD_CHANNEL = "companion-downloads"
+        private const val REQ_NOTIFY = 44
     }
 }

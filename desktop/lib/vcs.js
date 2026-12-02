@@ -77,13 +77,13 @@ async function worktreeCreate(workspace, opts = {}) {
   if (fs.existsSync(target)) throw new Error("worktree path already exists");
   const branch = String(opts.branch || "farm/" + name);
   await git(workspace, ["worktree", "add", "-b", branch, target]);
-  return { path: target, branch };
+  return { path: fs.realpathSync(target), branch };
 }
 
 async function worktreeRemove(workspace, opts = {}) {
-  const target = path.resolve(String(opts.path || ""));
+  const target = fs.realpathSync(path.resolve(String(opts.path || "")));
   const list = await worktreeList(workspace);
-  if (!list.worktrees.some((w) => path.resolve(w.path) === target)) {
+  if (!list.worktrees.some((w) => fs.realpathSync(w.path) === target)) {
     throw new Error("path is not a registered worktree");
   }
   const args = ["worktree", "remove"];

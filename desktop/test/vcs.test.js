@@ -36,6 +36,6 @@ test("worktree create/list/remove", { skip: !hasGit }, async () => {
   const d = repo();
   const wt = await vcs.worktreeCreate(d, { name: "feature" });
   const list = await vcs.worktreeList(d);
-  assert.ok(list.worktrees.some((w) => path.resolve(w.path) === path.resolve(wt.path)));
+  assert.ok(list.worktrees.some((w) => fs.realpathSync(w.path) === fs.realpathSync(wt.path)));
   await vcs.worktreeRemove(d, { path: wt.path, force: true });
 });

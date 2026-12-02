@@ -17,8 +17,11 @@ the farm.
   - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
     menu, session handling.
   - `SetupActivity.kt` — URL + API key or web login, secure prefs.
-- `.github/workflows/` — `android.yml`, `desktop.yml` (matrix incl. linux-arm64).
-  Tags (`v*`) publish assets to GitHub Releases.
+- `.github/workflows/` — `release.yml` (rolling immutable `release-*` builds
+  for APK + desktop matrix incl. linux-arm64), `ci.yml` (PR tests only).
+  No tag-triggered releases.
+- `VERSION` — floor for the rolling version line; `scripts/next_version.py`
+  computes the next immutable release version.
 - `android/keystore/companion.keystore` — public debug-grade signing key so
   sideload updates install over each other. Not a secret; not for Play Store.
 
@@ -76,8 +79,9 @@ cd android && gradle assembleRelease --no-daemon
 cd desktop && npm ci && npm run dist
 ```
 
-CI builds every push; a `v*` tag publishes Android APK + desktop installers.
-The Windows local install can be refreshed by replacing
+Every push to `main` builds and publishes one immutable `release-<version>`
+plus a moving `main-latest` pointer; versioning, assets, and signing are
+documented in `docs/release.md`. The Windows local install can be refreshed by replacing
 `win-unpacked/resources/app.asar` from a local `asar pack` of the desktop files
 (keep `package.json` `main: main.js`).
 

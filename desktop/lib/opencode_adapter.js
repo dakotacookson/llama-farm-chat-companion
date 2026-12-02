@@ -49,6 +49,43 @@ function normalizeTool(def, pluginId) {
   };
 }
 
+function noopClient() {
+  const fn = function () { return Promise.resolve({}); };
+  return new Proxy(fn, {
+    get(_t, key) {
+      if (key === "then") return undefined;
+      return noopClient();
+    },
+    apply() { return Promise.resolve({}); },
+  });
+}
+
+function hooksTool(def, pluginId) {
+  if (!def || typeof def.execute !== "function") return null;
+  return normalizeTool({
+    name: def.name || def.id,
+    description: def.description,
+    input: def.args || def.input || def.parameters,
+    execute: (args, ctx) => def.execute(args, ctx),
+  }, pluginId);
+}
+
+function toOpenCodeMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).map((m) => ({
+    info: { role: m.role || "user", sessionID: m.session_id || "farm" },
+    parts: [{ type: "text", text: String(m.content || "") }],
+  }));
+}
+
+function fromOpenCodeMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).map((m) => {
+    const info = m.info || {};
+    const parts = Array.isArray(m.parts) ? m.parts : [];
+    const text = parts.map((p) => p && p.type === "text" ? String(p.text || "") : "").join("");
+    return { role: info.role || "user", content: text };
+  });
+}
+
 async function load(base, manifest, mod, pluginId) {
   const tools = new Map();
   const agents = new Map();
@@ -163,7 +200,41 @@ async function load(base, manifest, mod, pluginId) {
     },
   };
   const plugin = (mod && (mod.default || mod.Plugin)) || mod;
-  if (plugin && typeof plugin.setup === "function") await plugin.setup(ctx);
+  if (plugin && typeof plugin.setup === "function") {
+    await plugin.setup(ctx);
+  } else if (typeof plugin === "function") {
+    const hooksOut = await plugin({
+      client: noopClient(),
+      app: ctx.app,
+      project: { id: pluginId, directory: base },
+      worktree: base,
+      directory: base,
+      $: noopClient(),
+    });
+    const out = hooksOut && typeof hooksOut === "object" ? hooksOut : {};
+    for (const [name, def] of Object.entries(out.tool || {})) {
+      const n = hooksTool(Object.assign({ name }, def), pluginId);
+      if (n) tools.set(n.tool, n);
+    }
+    const msgTransform = out["experimental.chat.messages.transform"];
+    if (typeof msgTransform === "function") {
+      hooks.modelRequest = async (event) => {
+        const e = Object.assign({}, event);
+        const output = { messages: toOpenCodeMessages(e.messages) };
+        await msgTransform({}, output);
+        e.messages = fromOpenCodeMessages(output.messages);
+        return e;
+      };
+    }
+    if (typeof out.config === "function") {
+      try { await out.config({}); } catch (_) {}
+    }
+  } else if (plugin && typeof plugin === "object") {
+    for (const [name, def] of Object.entries(plugin.tool || {})) {
+      const n = hooksTool(Object.assign({ name }, def), pluginId);
+      if (n) tools.set(n.tool, n);
+    }
+  }
   const definitions = [...tools.values()];
   return {
     id: pluginId,

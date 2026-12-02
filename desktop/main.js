@@ -366,10 +366,21 @@ async function syncFarmPlugins(base) {
         enabled: p.enabled !== false, timeout_ms: p.timeout_ms || 60000,
         format: p.format || 'farm', main: p.main || 'index.js',
       }, null, 2));
-      fs.writeFileSync(path.join(pd, 'index.js'), String(p.code || ''));
-      if (p.format === 'opencode' && p.type) {
+      if (Array.isArray(p.files) && p.files.length) {
+        for (const f of p.files) {
+          const rel = String(f.path || '').replace(/\\/g, '/');
+          if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) continue;
+          const dst = path.join(pd, rel);
+          if (!dst.startsWith(pd + path.sep)) continue;
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.writeFileSync(dst, Buffer.from(String(f.data || ''), 'base64'));
+        }
+      } else {
+        fs.writeFileSync(path.join(pd, 'index.js'), String(p.code || ''));
+      }
+      if (p.format === 'opencode' && p.type && !fs.existsSync(path.join(pd, 'package.json'))) {
         fs.writeFileSync(path.join(pd, 'package.json'), JSON.stringify({
-          name: pid, type: p.type, main: 'index.js',
+          name: pid, type: p.type, main: p.main || 'index.js',
           keywords: ['opencode-plugin'],
         }, null, 2));
       }

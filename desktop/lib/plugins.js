@@ -192,6 +192,12 @@ async function load(dir, disabled = [], options = {}) {
       }
       return Object.assign({ allow: true }, cur);
     },
+    async runToolHook(kind, input, output) {
+      for (const p of out) {
+        if (typeof p.runToolHook !== "function") continue;
+        try { await p.runToolHook(kind, input, output); } catch (_) {}
+      }
+    },
     async emitEvent(event) {
       for (const p of out) {
         if (typeof p.emitEvent !== "function") continue;

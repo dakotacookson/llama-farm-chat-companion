@@ -107,6 +107,7 @@ function renderState() {
     $('tbStatus').textContent = state.loading ? 'Loading…' : 'Connected';
     $('tbDot').classList.toggle('on', !state.loading);
     if (state.accent) document.documentElement.style.setProperty('--accent', state.accent);
+    if (state.view) setView(state.view);
   }
   if (m === 'setup') {
     if (state.url && !$('url').value) $('url').value = state.url;
@@ -130,7 +131,20 @@ window.companion.current().then((s) => {
   renderState();
 }).catch(() => {});
 
-$('tbChat').addEventListener('click', () => window.companion.openChat());
-$('tbTheme').addEventListener('click', () => window.companion.openTheme());
+function setView(view) {
+  const chat = view !== 'theme';
+  $('tbViewChat').classList.toggle('active', chat);
+  $('tbViewTheme').classList.toggle('active', !chat);
+  $('tbViewChat').setAttribute('aria-selected', chat ? 'true' : 'false');
+  $('tbViewTheme').setAttribute('aria-selected', chat ? 'false' : 'true');
+}
+$('tbViewChat').addEventListener('click', () => {
+  setView('chat');
+  window.companion.openChat();
+});
+$('tbViewTheme').addEventListener('click', () => {
+  setView('theme');
+  window.companion.openTheme();
+});
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());

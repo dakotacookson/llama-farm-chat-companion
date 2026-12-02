@@ -123,9 +123,24 @@
   .tb-dot.on { background:var(--ok); box-shadow:0 0 0 3px rgba(158,206,106,.14); }
   .tb-status { font-size:11px; color:var(--muted); white-space:nowrap; }
   .tb-spacer { flex:1; }
-  .tb-btn { border:1px solid var(--border-soft); background:var(--inset); color:var(--text-2);
-    border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer; }
-  .tb-btn:hover { color:var(--text); border-color:var(--border); background:var(--raised); }
+  #toolbar { position:relative; }
+  .tb-switch {
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    display:flex; gap:3px; width:min(340px, 52vw); padding:3px;
+    background:var(--inset); border:1px solid var(--border-soft);
+    border-radius:999px; z-index:2;
+  }
+  .tb-switch-btn {
+    flex:1 1 0; border:0; background:transparent; color:var(--muted);
+    padding:7px 14px; border-radius:999px; font-size:12px; font-weight:650;
+    cursor:pointer; transition:background .15s, color .15s;
+  }
+  .tb-switch-btn:hover { color:var(--text); }
+  .tb-switch-btn.active {
+    background:var(--raised); color:var(--text);
+    box-shadow:0 1px 0 rgba(255,255,255,.05) inset;
+  }
+  .tb-switch-btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   /* Error mode */
   .error-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:28px; }
   .error-card { width:min(460px,100%); background:var(--surface); border:1px solid var(--border);
@@ -146,8 +161,10 @@
   <span class="tb-dot" id="tbDot"></span>
   <span class="tb-status" id="tbStatus"></span>
   <span class="tb-spacer"></span>
-  <button type="button" class="tb-btn" id="tbChat" title="Back to chat">Chat</button>
-  <button type="button" class="tb-btn" id="tbTheme" title="Farm theme settings">Theme</button>
+  <div class="tb-switch" role="tablist" aria-label="Chat or theme">
+    <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Chat</button>
+    <button type="button" class="tb-switch-btn" id="tbViewTheme" role="tab" aria-selected="false">Theme</button>
+  </div>
 </header>
 
 <main id="setup" class="app">

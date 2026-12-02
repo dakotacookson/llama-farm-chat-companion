@@ -85,7 +85,15 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
             finish()
         }
-        findViewById<Button>(R.id.menuBtn).setOnClickListener { showMenu() }
+        findViewById<TextView>(R.id.menuBtn).setOnClickListener { showMenu() }
+        findViewById<TextView>(R.id.tbChat).setOnClickListener {
+            openFarmTab("assistant")
+            setPillActive(false)
+        }
+        findViewById<TextView>(R.id.tbTheme).setOnClickListener {
+            openFarmTab("settings")
+            setPillActive(true)
+        }
 
         WebView.setWebContentsDebuggingEnabled(false)
         CookieManager.getInstance().setAcceptCookie(true)
@@ -218,19 +226,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setPillActive(theme: Boolean) {
+        val chat = findViewById<TextView>(R.id.tbChat)
+        val themeBtn = findViewById<TextView>(R.id.tbTheme)
+        chat.setBackgroundResource(
+            if (theme) 0 else R.drawable.companion_pill_active)
+        themeBtn.setBackgroundResource(
+            if (theme) R.drawable.companion_pill_active else 0)
+        chat.setTextColor(getColor(
+            if (theme) R.color.companion_muted else R.color.companion_text))
+        themeBtn.setTextColor(getColor(
+            if (theme) R.color.companion_text else R.color.companion_muted))
+    }
+
     private fun showMenu() {
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Back to chat", "Farm theme settings",
-                "Connection settings", "Reload", "Log out")) { _, which ->
+            .setItems(arrayOf("Connection settings", "Reload", "Log out")) { _, which ->
                 when (which) {
-                    0 -> openFarmTab("assistant")
-                    1 -> openFarmTab("settings")
-                    2 -> {
+                    0 -> {
                         startActivity(Intent(this, SetupActivity::class.java))
                         finish()
                     }
-                    3 -> webView.reload()
-                    4 -> logOut()
+                    1 -> webView.reload()
+                    2 -> logOut()
                 }
             }
             .show()
@@ -262,6 +280,11 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        val theme = findViewById<TextView>(R.id.tbTheme)
+        if (theme != null && theme.currentTextColor == getColor(R.color.companion_text)) {
+            findViewById<TextView>(R.id.tbChat).performClick()
+            return
+        }
         if (this::webView.isInitialized && webView.canGoBack()) webView.goBack()
         else super.onBackPressed()
     }

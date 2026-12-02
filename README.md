@@ -109,6 +109,16 @@ Log in, then use the browser device toolbar or Playwright. The preview server pr
 CSS/JS as the desktop shell, so phone/tablet layouts (for example a Galaxy S24
 at `360x780`) behave like the companion instead of the raw farm dashboard.
 
+## Android UI
+
+- A native **Chat | Theme** pill sits above the WebView, matching the desktop
+  toolbar. Theme opens the farm's Settings → Theme panel.
+- The **⋮** menu is only for **Connection settings, Reload, and Log out**.
+- Android **Back** from Theme returns to Chat; Back in Chat follows WebView
+  history and then exits.
+- The Assistant's Chats/Tools/Artifacts/Agents panel is a modal drawer:
+  hamburger, scrim, edge swipe, and hardware Back all work.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

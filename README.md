@@ -1,11 +1,16 @@
 # Llama Farm Chat Companion
 
-Sideloadable **Android** and desktop (**Windows / Linux / macOS**) companion apps for the
-[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
+[![Release](https://img.shields.io/github/v/release/dakotacookson/llama-farm-chat-companion?style=flat-square)](https://github.com/dakotacookson/llama-farm-chat-companion/releases)
+[![CI](https://github.com/dakotacookson/llama-farm-chat-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/dakotacookson/llama-farm-chat-companion/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/dakotacookson/llama-farm-chat-companion?style=flat-square)](LICENSE)
 
-Both are thin GUI shells: they connect to your farm over LAN or Tailscale, load the farm UI
-straight into the **Chat Assistant**, and hide the rest of the dashboard. The model, tools,
-memory, agents, and files all stay on your farm.
+**The Assistant, in your pocket and on your desktop.** Native-feeling
+companion clients for the [Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm)
+Chat Assistant — Android, Windows, Linux (including Raspberry Pi), and macOS.
+
+The companions are deliberately thin: they connect to your farm over LAN or
+Tailscale, load the Assistant, and hide the rest of the dashboard. Models,
+tools, memory, agents, files, and access control stay on the farm.
 
 <p align="center">
   <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="49%">
@@ -21,94 +26,137 @@ memory, agents, and files all stay on your farm.
 
 ## Download
 
-Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)**:
+Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)**.
+Every merge to `main` publishes an immutable `release-<version>` plus a moving
+`main-latest` pointer; each release includes `SHA256SUMS.txt` and a manifest.
 
-- **Android**: `llama-farm-chat-companion-<version>-android.apk` — sideload it.
-- **Windows**: `...-win-x64-setup.exe` (installer) or `...-portable.exe`
-- **Linux**: `.AppImage` or `.deb`
-- **macOS**: `.dmg` or `.zip` (unsigned; right-click → Open the first time)
-- **Raspberry Pi / ARM64 Linux**: `...-linux-arm64.AppImage` or `.deb` (64-bit OS)
+| Platform | Asset | Notes |
+| --- | --- | --- |
+| Android | `llama-farm-chat-companion-<version>-android.apk` | Universal APK, Android 7+ |
+| Windows | `...-win-x64-setup.exe` / `...-portable.exe` | Installer or portable |
+| Linux x64 | `...-linux-x86_64.AppImage` / `.deb` | AppImage or Debian package |
+| Linux arm64 | `...-linux-arm64.AppImage` / `.deb` | Raspberry Pi 4/5, 64-bit OS |
+| macOS | `...-mac-arm64.dmg` / `.zip` | Apple Silicon; unsigned |
 
-Every push to `main` publishes a new immutable `release-<version>` plus a
-moving `main-latest` pointer. Download from **Releases**; `SHA256SUMS.txt`
-is attached to each release.
+The Android APK uses a committed public debug-grade keystore so sideloaded
+updates install over each other. It is not intended for Play Store
+distribution.
+
+## What you get
+
+- **One Assistant everywhere** — the same per-key chat, skills, MCP tools,
+  memory, artifacts, todos, and sub-agents as the farm web UI.
+- **Local or cloud models** — the companion follows the farm Assistant's
+  provider choice, including the optional Ollama Cloud provider.
+- **Desktop terminal harness** — optionally let Assistant `run_terminal`
+  commands execute on the companion machine instead of the farm sandbox.
+- **Native framing** — the companion loads only the Assistant, with a slim
+  Chat/Theme toolbar and the farm's own Settings → Theme panel.
+- **Session and key handling** — use a farm API key, a web login, or both.
+  The key is attached by the native shell and never injected into the page.
+- **ARM64 support** — Linux arm64 builds mirror the farm's Raspberry Pi
+  support; Android runs the same universal APK on phones and tablets.
 
 ## Desktop UI
 
 The desktop app is a single window:
 
-- A local connection/setup screen, then the farm Assistant framed below a slim toolbar.
-- Toolbar: **Chat** and **Theme**. The menu holds Connection settings, Reload farm,
-  Open in browser, and Log out (plus standard Edit/View/Window menus and shortcuts).
-- **Theme** opens the farm's own Settings → Theme panel, so every farm theme, light/dark
-  variant, background, ribbon/glow/opacity setting, animation option, and the custom
-  theme builder is available from the companion.
-- The window remembers its size/position; loading, offline, and error states are handled
-  in the shell.
-
-Security/framing: the farm runs in a sandboxed `WebContentsView` with no Node/preload
-access; the API key is attached to farm requests as a Bearer header (never written into
-the page DOM), permissions are origin-scoped, external links open in your browser, and
-certificate errors are never bypassed.
+- A local connection/setup screen, then the farm Assistant framed below a
+  slim Chat/Theme toolbar.
+- **Chat** returns to the Assistant; **Theme** opens the farm's Settings →
+  Theme panel, including theme variants, backgrounds, ribbon/glow/opacity,
+  animations, and the custom theme builder.
+- The menu holds Connection settings, Reload farm, Open in browser, Log out,
+  and the standard Edit/View/Window menus and shortcuts.
+- Window size and position persist; loading, offline, and error states are
+  handled in the shell.
 
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's
-Open Terminal Docker sandbox.
+Open Terminal sandbox.
 
 - Enable **Use this device as the terminal harness** on the connection screen.
-- When enabled, the companion sets `farm_companion=1` for the farm origin and
-  long-polls the farm for terminal jobs; `run_terminal` then executes on **this
-  computer** (PowerShell on Windows, bash on Linux/macOS) and returns the output.
+- The companion sets `farm_companion=1` for the farm origin and long-polls
+  `POST /api/assistant/companion/harness/poll`; `run_terminal` then executes
+  locally (PowerShell on Windows, bash on Linux/macOS) and submits results to
+  `/api/assistant/companion/harness/result`.
 - Disable it to fall back to the farm's Open Terminal sandbox. Commands run
   locally only while the app is open and the harness is enabled.
-- This is intentionally a trusted-device feature: model-generated commands run
-  with your user account. Review the toggle text before enabling.
-- Android keeps using Open Terminal (arbitrary native shells are not exposed).
+- This is a trusted-device feature: model-generated commands run with your
+  user account. Read the toggle text before enabling it.
+- Android keeps using Open Terminal; arbitrary native shells are not exposed.
 
 ## Connect
 
-1. Make sure the farm is reachable on the same LAN/VPN (e.g. Tailscale `100.x.y.z`).
-2. Enter the farm URL: `http://<ip>:8199` (or `https://...`).
-3. Use either:
-   - an **API key** (`sk-farm-...`) from the farm's Access tab, and/or
+1. Make sure the farm is reachable on the LAN/VPN, for example Tailscale
+   `100.x.y.z` on port `8199`.
+2. Open the companion and enter the farm URL: `http://<ip>:8199` or `https://…`.
+3. Authenticate with either:
+   - a farm **API key** (`sk-farm-…`) from the farm's Access tab, or
    - your **web login** (username/password).
 
-The app stores the URL + key locally (Android: encrypted SharedPreferences; desktop:
-Electron `safeStorage` when available). The key is never sent anywhere except your farm.
+The URL and key are stored locally — Android uses encrypted
+SharedPreferences; desktop uses Electron `safeStorage` when available. The key
+is sent only to your farm.
 
-The app injects the key into the farm UI's local storage and opens the Assistant tab.
-Login sessions use the farm's normal session cookie.
+## Security and framing
+
+- The farm runs in a sandboxed desktop `WebContentsView` with no
+  preload/Node access.
+- The API key is attached by the native shell as a Bearer header/cookie; it is
+  never written into the page DOM or URLs.
+- Permissions are origin-scoped, external links open in your browser, and
+  certificate errors are never bypassed.
+- Android uses the farm's normal session cookie and encrypted local storage.
+- Prefer Tailscale HTTPS. Plain HTTP is acceptable only on a trusted LAN;
+  do not expose the farm directly to the public internet.
 
 ## Raspberry Pi / ARM64 Linux
 
-The desktop companion also ships a **64-bit Linux ARM64** build for Raspberry Pi 4/5
-(and other arm64 SBCs), mirroring the farm's arm64 support.
+The desktop companion ships 64-bit Linux ARM64 builds for Raspberry Pi 4/5 and
+other arm64 SBCs.
 
-- Use a **64-bit** OS (Raspberry Pi OS 64-bit / Trixie or Bookworm). 32-bit armhf is
-  not supported by the current Electron runtime.
-- Download `...-linux-arm64.AppImage`, `chmod +x` it and run, or install the `.deb`:
-  `sudo apt install ./llama-farm-chat-companion_*_arm64.deb`.
-- A Pi is a GUI companion only (Electron's Chromium). On a headless Pi, use the farm
-  web UI or an Android device instead. Tailscale on the Pi works the same way.
-- An Android phone/tablet (ARM) uses the same universal APK — it has no native libs.
-- Android menu (⋮): Back to chat, Farm theme settings, Connection settings, Reload,
-  Log out. Framing and theme access match the desktop companion.
+- Use a 64-bit OS (Raspberry Pi OS 64-bit / Trixie or Bookworm). 32-bit armhf
+  is not supported by the current Electron runtime.
+- Download `...-linux-arm64.AppImage`, `chmod +x`, and run it, or install the
+  `.deb` with `sudo apt install ./llama-farm-chat-companion_*_arm64.deb`.
+- A Pi is a GUI companion only. On a headless Pi, use the farm web UI or an
+  Android device; Tailscale works the same way.
 
-The main farm app's own ARM/Pi notes (engine RPC peers, arm64 prebuilts, glibc rules)
-are separate; this repo only needs the 64-bit Electron runtime.
+## Repository layout
 
-## Notes / limitations
+```text
+android/   Kotlin WebView client, setup/login, secure prefs, JVM tests
+desktop/   Electron shell, farm view, auth/cookies, harness, node:test tests
+scripts/   Companion version computation
+docs/      Release pipeline notes and screenshots
+VERSION    Floor for the rolling release line
+```
 
-- Prefer **Tailscale HTTPS**; plain HTTP is allowed for trusted LANs. Do not expose the farm
-  to the public internet.
-- Android may require enabling **Install unknown apps** for your browser/file manager.
-- macOS builds are unsigned: Gatekeeper needs a right-click → Open first run. Windows
-  SmartScreen may warn; choose "More info → Run anyway".
-- This is a WebView wrapper. Blob-based downloads (some artifact exports) may not trigger a
-  native download in every WebView; use the farm web UI for those if needed.
-- The committed `android/keystore/companion.keystore` is a **public, debug-grade signing key**
-  so sideloaded updates install over each other. It is not a secret and not for Play Store.
+## Build and release
+
+CI:
+
+- `release.yml` — on `main` and manual dispatch: compute the next immutable
+  `release-<version>`, run tests, build Android + desktop installers, and
+  publish all assets plus checksums/manifest. It also maintains the
+  `main-latest` pointer.
+- `ci.yml` — pull-request tests only.
+
+Local:
+
+```bash
+# Android (requires Android SDK + JDK 17)
+cd android && gradle testReleaseUnitTest assembleRelease --no-daemon
+
+# Desktop
+cd desktop && npm ci && npm test && npm run dist
+```
+
+Versioning and signing details live in [`docs/release.md`](docs/release.md).
+Releases are rolling from the root `VERSION` file; no manual tag or upload is
+needed.
 
 ## Tests
 
@@ -117,32 +165,8 @@ cd desktop && npm test
 cd android && gradle testReleaseUnitTest --no-daemon
 ```
 
-Desktop unit tests cover URL normalization and farm session-cookie parsing;
-Android tests cover the shared URL normalizer. CI runs both before packaging.
-
-## Build
-
-CI builds and publishes everything from `.github/workflows/release.yml`:
-
-- **Android** — Java 17 + Gradle 8.7, `testReleaseUnitTest`, `assembleRelease`
-- **Desktop** — Node 20 + electron-builder on Ubuntu, Windows, macOS, plus Linux ARM64
-
-Pull requests run tests only via `.github/workflows/ci.yml`. See
-[`docs/release.md`](docs/release.md) for versioning and release details.
-
-Local:
-
-```bash
-# Android (requires Android SDK + JDK 17)
-cd android && gradle assembleRelease
-
-# Desktop
-cd desktop && npm ci && npm run dist
-```
-
-Releases are rolling and versioned from the root `VERSION` file; no manual
-tag or upload is needed. Merge to `main` (or run the release workflow
-manually) and the next `release-<version>` is built and published.
+Desktop tests cover URL normalization and farm session-cookie parsing. Android
+tests cover the shared URL normalizer. Both run before packaging in release CI.
 
 ## License
 

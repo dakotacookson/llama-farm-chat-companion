@@ -71,9 +71,9 @@ the farm.
 
 ## Desktop plugins
 
-- `desktop/lib/plugins.js` loads user-data `plugins/<id>/plugin.json` +
-  `index.js`; tools are namespaced and hooks are best-effort.
-- Plugins are trusted local Node code; never auto-install or fetch them.
+- `desktop/lib/plugins.js` loads the farm-synced plugin cache
+  (`userData/farm-plugins`); sources come from the farm Farm Addons plugin store.
+- Plugins are trusted local Node code; only farm admins should install them.
 - Plugin tools are exposed to the farm only in desktop-agent mode and go
   through the permission policy.
 

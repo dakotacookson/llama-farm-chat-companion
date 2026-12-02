@@ -15,6 +15,7 @@ const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
 let pluginHost = null;
+const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -341,6 +342,42 @@ async function harnessHeaders(base) {
   } catch (_) {}
   return {};
 }
+async function syncFarmPlugins(base) {
+  const b = normalizeUrl(base || readConfig().url);
+  if (!b) return;
+  try {
+    const headers = Object.assign({ 'Content-Type': 'application/json' },
+      await harnessHeaders(b));
+    const r = await fetch(b + '/api/addons/plugins/bundle',
+      { headers, cache: 'no-store' });
+    if (!r.ok) return;
+    const data = await r.json();
+    const dir = FARM_PLUGIN_DIR();
+    fs.mkdirSync(dir, { recursive: true });
+    const live = new Set();
+    for (const p of (data.plugins || [])) {
+      const pid = String(p.id || '').replace(/[^A-Za-z0-9._-]+/g, '-');
+      if (!pid) continue;
+      live.add(pid);
+      const pd = path.join(dir, pid);
+      fs.mkdirSync(pd, { recursive: true });
+      fs.writeFileSync(path.join(pd, 'plugin.json'), JSON.stringify({
+        id: pid, name: p.name || pid, version: p.version || '',
+        enabled: p.enabled !== false, timeout_ms: p.timeout_ms || 60000,
+      }, null, 2));
+      fs.writeFileSync(path.join(pd, 'index.js'), String(p.code || ''));
+    }
+    for (const name of fs.readdirSync(dir)) {
+      if (!live.has(name)) {
+        try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+    pluginHost = plugins.load(dir, readConfig().plugins_disabled || []);
+  } catch (e) {
+    console.error('[plugin] farm sync failed:', e.message);
+  }
+}
+
 function sendHarnessDisconnect(base) {
   const b = normalizeUrl(base || readConfig().url);
   if (!b) return Promise.resolve();
@@ -507,11 +544,17 @@ async function runHarnessJob(base, job) {
 async function startHarness(base) {
   stopHarness(base);
   await setCompanionCookie(base, true);
+  await syncFarmPlugins(base);
   harnessRunning = true;
   const token = harnessToken;
   (async () => {
+    let lastPluginSync = Date.now();
     while (harnessRunning && token === harnessToken) {
       try {
+        if (Date.now() - lastPluginSync > 60000) {
+          lastPluginSync = Date.now();
+          syncFarmPlugins(base);
+        }
         const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 32000);
@@ -636,8 +679,7 @@ function buildMenu() {
           catch (_) { try { await shell.openPath(ws); } catch (_) {} }
         } },
         { label: 'Reload plugins', click: () => {
-          pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'),
-            readConfig().plugins_disabled || []);
+          syncFarmPlugins(readConfig().url || '');
         } },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
@@ -792,8 +834,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
     farmSession = session.fromPartition('persist:farm');
-    pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'),
-      readConfig().plugins_disabled || []);
+    pluginHost = plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || []);
     setupPermissions();
     buildMenu();
     createWindow();

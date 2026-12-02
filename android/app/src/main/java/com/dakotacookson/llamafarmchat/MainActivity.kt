@@ -29,7 +29,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -241,7 +240,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
             finish()
         }
-        findViewById<TextView>(R.id.menuBtn).setOnClickListener { showMenu() }
         findViewById<TextView>(R.id.tbChat).setOnClickListener {
             openFarmTab("assistant")
             setPillActive(false)
@@ -285,6 +283,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 view?.postDelayed({
                     view?.evaluateJavascript(downloadJs, null)
+                    view?.evaluateJavascript(companionActionsJs, null)
                     view?.evaluateJavascript(companionJs, null)
                 }, 250)
             }
@@ -349,6 +348,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(DownloadBridge(), "LlamaDownload")
+        webView.addJavascriptInterface(CompanionBridge(), "LlamaCompanion")
         webView.setDownloadListener { url, _, _, _, _ ->
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }
@@ -399,19 +399,65 @@ class MainActivity : AppCompatActivity() {
             if (theme) R.color.companion_text else R.color.companion_muted))
     }
 
-    private fun showMenu() {
-        AlertDialog.Builder(this)
-            .setItems(arrayOf("Connection settings", "Reload", "Log out")) { _, which ->
-                when (which) {
-                    0 -> {
-                        startActivity(Intent(this, SetupActivity::class.java))
-                        finish()
-                    }
-                    1 -> webView.reload()
-                    2 -> logOut()
-                }
+    // Secondary Android actions live in the Assistant drawer footer, not a
+    // visible three-dot menu.
+    private val companionActionsJs = """
+(function(){
+  if (window.__llamaCompanionActions) return;
+  window.__llamaCompanionActions = true;
+  function build(){
+    var side = document.getElementById('asst-side-window');
+    if (!side) { setTimeout(build, 300); return; }
+    if (document.getElementById('companion-actions')) return;
+    var st = document.createElement('style');
+    st.textContent = '.companion-actions{display:flex;gap:6px;padding:8px 10px;'
+      + 'border-top:1px solid var(--border-soft);flex:0 0 auto}'
+      + '.companion-actions button{flex:1;background:var(--inset);border:1px solid var(--border-soft);'
+      + 'border-radius:8px;color:var(--muted);padding:7px 4px;font:inherit;font-size:11px}'
+      + '.companion-actions button.danger{color:var(--bad)}';
+    document.head.appendChild(st);
+    var bar = document.createElement('div');
+    bar.id = 'companion-actions';
+    bar.className = 'companion-actions';
+    bar.innerHTML = '<button type="button" data-ca="setup">Connection</button>'
+      + '<button type="button" data-ca="reload">Reload</button>'
+      + '<button type="button" class="danger" data-ca="logout">Log out</button>';
+    bar.addEventListener('click', function(e){
+      var b = e.target.closest('[data-ca]');
+      if (!b || !window.LlamaCompanion) return;
+      var a = b.getAttribute('data-ca');
+      try {
+        if (a === 'setup') LlamaCompanion.openSetup();
+        else if (a === 'reload') LlamaCompanion.reload();
+        else if (a === 'logout') LlamaCompanion.logout();
+      } catch (_) {}
+    });
+    side.appendChild(bar);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', build, { once: true });
+  } else { build(); }
+})();
+"""
+
+    inner class CompanionBridge {
+        @JavascriptInterface
+        fun openSetup() {
+            runOnUiThread {
+                startActivity(Intent(this@MainActivity, SetupActivity::class.java))
+                finish()
             }
-            .show()
+        }
+
+        @JavascriptInterface
+        fun reload() {
+            runOnUiThread { webView.reload() }
+        }
+
+        @JavascriptInterface
+        fun logout() {
+            runOnUiThread { logOut() }
+        }
     }
 
     private fun openFarmTab(tab: String) {

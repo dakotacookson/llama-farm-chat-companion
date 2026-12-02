@@ -113,7 +113,8 @@ at `360x780`) behave like the companion instead of the raw farm dashboard.
 
 - A native **Chat | Theme** pill sits above the WebView, matching the desktop
   toolbar. Theme opens the farm's Settings → Theme panel.
-- The **⋮** menu is only for **Connection settings, Reload, and Log out**.
+- There is no visible **⋮** menu. **Connection settings**, **Reload**, and
+  **Log out** live in the Assistant drawer footer.
 - Android **Back** from Theme returns to Chat; Back in Chat follows WebView
   history and then exits.
 - The Assistant's Chats/Tools/Artifacts/Agents panel is a modal drawer:

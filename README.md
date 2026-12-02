@@ -118,6 +118,9 @@ at `360x780`) behave like the companion instead of the raw farm dashboard.
   history and then exits.
 - The Assistant's Chats/Tools/Artifacts/Agents panel is a modal drawer:
   hamburger, scrim, edge swipe, and hardware Back all work.
+- Artifact/blob downloads stream through a native bridge into Android
+  **Downloads** (MediaStore on Android 10+) instead of being dropped by the
+  WebView.
 
 ## Native terminal harness (desktop)
 

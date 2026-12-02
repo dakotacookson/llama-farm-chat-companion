@@ -12,6 +12,10 @@ The companions are deliberately thin: they connect to your farm over LAN or
 Tailscale, load the Assistant, and hide the rest of the dashboard. Models,
 tools, memory, agents, files, and access control stay on the farm.
 
+**Main app:** [Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm)
+· [Farm releases](https://github.com/dakotacookson/Llama-RPC-Farm/releases)
+· [Farm quick start](https://github.com/dakotacookson/Llama-RPC-Farm#quick-start)
+
 ## Assistant
 
 The companion is a window into the same per-key Assistant as the farm web UI:

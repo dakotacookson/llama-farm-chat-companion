@@ -96,6 +96,18 @@ $('workspaceBrowse').addEventListener('click', async () => {
   } catch (e) { setStatus(e.message || String(e), 'bad'); }
 });
 $('connect').addEventListener('click', connect);
+$('pair-copy')?.addEventListener('click', async () => {
+  const link = window.companion.pairLink({
+    url: normalizeUrl($('url').value),
+    key: $('key').value.trim(),
+    harness: $('harness').checked,
+    workspace: $('workspace').value.trim(),
+  });
+  try {
+    await navigator.clipboard.writeText(link);
+    setStatus('Pairing link copied', 'ok');
+  } catch (_) { setStatus(link, 'ok'); }
+});
 $('test').addEventListener('click', test);
 $('login').addEventListener('click', login);
 $('noauth').addEventListener('click', noauth);
@@ -120,6 +132,12 @@ function renderState() {
     if (state.hasKey) $('key').placeholder = '•••• saved — leave blank to keep';
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
+    if (state.pair) {
+      if (!$('url').value && state.pair.url) $('url').value = state.pair.url;
+      if (!$('key').value && state.pair.key) $('key').value = state.pair.key;
+      if (!$('workspace').value && state.pair.workspace) $('workspace').value = state.pair.workspace;
+      if ($('harness')) $('harness').checked = state.pair.harness !== false;
+    }
     if (state.authMode === 'session') showTab('login');
     if (state.secure === false) {
       setStatus('This OS has no secure key store; the key is stored less safely.', 'warn');

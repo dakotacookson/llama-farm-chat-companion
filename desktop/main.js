@@ -24,10 +24,32 @@ let accentTimer = null;
 let stateSaveTimer = null;
 let harnessToken = 0;
 let harnessRunning = false;
+let pendingPair = null;
 
 const { COMPANION_JS } = require("./lib/companion");
 
 
+
+function parsePairUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    if (u.protocol !== 'llamafarm-companion:') return null;
+    return {
+      url: u.searchParams.get('url') || '',
+      key: u.searchParams.get('key') || '',
+      harness: u.searchParams.get('harness') !== '0',
+      workspace: u.searchParams.get('workspace') || '',
+    };
+  } catch (_) { return null; }
+}
+function handlePairUrl(raw) {
+  const p = parsePairUrl(raw);
+  if (!p) return;
+  pendingPair = p;
+  showSetup();
+}
+app.setAsDefaultProtocolClient('llamafarm-companion');
+app.on('open-url', (e, url) => { e.preventDefault(); handlePairUrl(url); });
 
 // ---------- config / secret storage ----------
 function userPath(name) { return path.join(app.getPath('userData'), name); }
@@ -93,6 +115,7 @@ function setupState() {
     hasKey: !!key,
     harness: cfg.harness !== false,
     workspace: cfg.workspace || '',
+    pair: pendingPair,
     secure: secureStoreAvailable(),
   };
 }
@@ -650,6 +673,7 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => 
   });
   setAuthHeader(base, useKey);
   await applyHarness(base, useHarness);
+  pendingPair = null;
   showFarm(base);
   return { ok: true, message: 'Connected' };
 });
@@ -666,6 +690,7 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
     });
     setAuthHeader(base, '');
     await applyHarness(base, useHarness);
+    pendingPair = null;
     showFarm(base);
     return { ok: true, message: 'Logged in' };
   } catch (e) {
@@ -687,7 +712,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv) => {
+    const pairArg = (argv || []).find((a) => String(a).startsWith('llamafarm-companion:'));
+    if (pairArg) handlePairUrl(pairArg);
     if (win) {
       if (win.isMinimized()) win.restore();
       win.show();

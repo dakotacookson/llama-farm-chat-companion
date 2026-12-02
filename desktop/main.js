@@ -39,12 +39,27 @@ function parsePairUrl(raw) {
       key: u.searchParams.get('key') || '',
       harness: u.searchParams.get('harness') !== '0',
       workspace: u.searchParams.get('workspace') || '',
+      pair: u.searchParams.get('pair') || '',
     };
   } catch (_) { return null; }
 }
-function handlePairUrl(raw) {
+async function handlePairUrl(raw) {
   const p = parsePairUrl(raw);
   if (!p) return;
+  if (p.pair && p.url) {
+    try {
+      const r = await fetch(p.url.replace(/\/+$/, '') +
+        '/api/companion/pair/exchange', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: p.pair }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        p.url = d.url || p.url;
+        p.key = d.key || p.key;
+      }
+    } catch (_) {}
+  }
   pendingPair = p;
   showSetup();
 }

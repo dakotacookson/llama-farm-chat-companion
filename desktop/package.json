@@ -11,7 +11,8 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder",
-    "test": "node --test"
+    "test": "node --test",
+    "preview": "node ../tools/preview-server.js"
   },
   "devDependencies": {
     "electron": "^31.3.1",

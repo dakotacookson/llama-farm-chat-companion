@@ -20,26 +20,8 @@ let stateSaveTimer = null;
 let harnessToken = 0;
 let harnessRunning = false;
 
-const COMPANION_JS = `(function(){
-  try {
-    if (!document.getElementById('llama-companion-style')) {
-      var st = document.createElement('style');
-      st.id = 'llama-companion-style';
-      st.textContent = '#sidebar,#sidebar-toggle{display:none!important}'
-        + 'body{display:block!important;overflow:hidden!important;height:100vh!important}'
-        + 'main{height:100vh!important;padding:0!important;margin:0!important;overflow:hidden!important}'
-        + '#tab-assistant.active{display:flex!important;flex-direction:column!important;height:100vh!important;padding:0!important}'
-        + '#tab-settings.active{height:100vh!important;overflow:auto!important;padding:18px 20px!important}'
-        + '.asst-header{flex:0 0 auto!important;padding:10px 16px!important;margin:0!important;border-bottom:1px solid var(--border-soft)!important;background:color-mix(in srgb,var(--surface) 78%,transparent)!important;backdrop-filter:blur(8px)}'
-        + '.asst-wrap{flex:1 1 auto!important;min-height:0!important;display:flex!important}'
-        + '.asst-shell{flex:1 1 auto!important;height:100%!important;min-height:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
-        + '.asst-log{padding:16px 18px!important}'
-        + '.asst-composer{padding:12px 16px 14px!important}';
-      document.head.appendChild(st);
-    }
-  } catch (e) {}
-  try { switchToTab('assistant'); } catch (e) {}
-})();`;
+const { COMPANION_JS } = require("./lib/companion");
+
 
 
 // ---------- config / secret storage ----------

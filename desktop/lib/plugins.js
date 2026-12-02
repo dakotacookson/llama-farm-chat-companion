@@ -36,21 +36,48 @@ function load(dir, disabled = []) {
           input_schema: t.inputSchema || { type: "object", properties: {} },
         });
       }
+      const commands = [];
+      for (const [cname, c] of Object.entries(mod.commands || {})) {
+        if (!c || !c.template) continue;
+        commands.push({
+          name: 'plugin-' + id + '-' + safe(cname),
+          description: String(c.description || cname).slice(0, 300),
+          template: String(c.template).slice(0, 8000),
+          plugin: id,
+        });
+      }
+      const agents = [];
+      for (const [aname, a] of Object.entries(mod.agents || {})) {
+        if (!a) continue;
+        agents.push(Object.assign({}, a, {
+          id: 'plugin-' + id + '-' + safe(aname),
+          name: String(a.name || aname).slice(0, 120),
+          plugin: id,
+        }));
+      }
       out.push({ id, name: manifest.name || name, hooks, tools, definitions,
-                 dir: base,
+                 commands, agents, dir: base,
                  timeoutMs: Math.max(100, Math.min(600000,
                    Number(manifest.timeout_ms) || 60000)) });
     }
   } catch (e) { console.error("[plugin] scan failed:", e.message); }
   const tools = out.flatMap((p) => p.definitions);
+  const commands = out.flatMap((p) => p.commands || []);
+  const agents = out.flatMap((p) => p.agents || []);
   return {
     dir,
     plugins: out,
     tools,
-    catalog: () => tools.map((t) => ({
-      id: t.plugin, tool: t.tool, description: t.description,
-      input_schema: t.input_schema,
-    })),
+    commands,
+    agents,
+    catalog: () => ({
+      tools: tools.map((t) => ({
+        id: t.plugin, tool: t.tool, description: t.description,
+        input_schema: t.input_schema,
+      })),
+      commands,
+      agents,
+    }),
     async runHook(hook, ctx) {
       for (const p of out) {
         const fn = p.hooks && p.hooks[hook];

@@ -19,6 +19,27 @@ module.exports = { Plugin, tool, default: Plugin };
       fs.writeFileSync(path.join(d, "index.js"), body);
     } catch (_) {}
   }
+  const sdkBody = `"use strict";
+const noop = new Proxy(function () { return Promise.resolve({}); }, {
+  get(_t, key) {
+    if (key === "then") return undefined;
+    return noop;
+  },
+  apply() { return Promise.resolve({}); },
+});
+class OpencodeClient { constructor() { return noop; } }
+function createOpencodeClient() { return noop; }
+module.exports = { OpencodeClient, createOpencodeClient, default: { OpencodeClient } };
+`;
+  try {
+    const d = path.join(base, "node_modules", "@opencode-ai", "sdk");
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({
+      name: "@opencode-ai/sdk", main: "index.js",
+      exports: { ".": "./index.js", "./v2": "./index.js" },
+    }));
+    fs.writeFileSync(path.join(d, "index.js"), sdkBody);
+  } catch (_) {}
 }
 
 function safe(s) { return String(s || "").replace(/[^A-Za-z0-9_-]+/g, "_"); }

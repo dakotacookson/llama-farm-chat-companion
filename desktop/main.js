@@ -356,17 +356,22 @@ async function ensurePluginDeps(pd, p) {
   const clean = Object.assign({}, pkg);
   for (const key of ["devDependencies", "peerDependencies", "scripts",
     "workspaces", "packageManager"]) delete clean[key];
+  const shimmed = new Set(["@opencode-ai/sdk", "@opencode-ai/plugin",
+    "@opencode/plugin"]);
   for (const group of ["dependencies", "optionalDependencies"]) {
     if (!clean[group]) continue;
     clean[group] = Object.fromEntries(Object.entries(clean[group])
-      .filter(([, v]) => !String(v).startsWith("workspace:")));
+      .filter(([name, v]) => !shimmed.has(name) &&
+        !String(v).startsWith("workspace:")));
   }
   try { fs.writeFileSync(pkgPath, JSON.stringify(clean, null, 2)); } catch (_) {}
   const marker = path.join(pd, '.farm-npm-installed');
   const want = String(p.version || p.package || '') + ':' + String(pkg.version || '');
   let have = '';
   try { have = fs.readFileSync(marker, 'utf8').trim(); } catch (_) {}
-  const missing = Object.keys(deps).filter((name) => {
+  const installDeps = Object.assign({}, clean.dependencies || {},
+    clean.optionalDependencies || {});
+  const missing = Object.keys(installDeps).filter((name) => {
     const depPath = path.join(pd, 'node_modules', ...String(name).split('/'));
     return !fs.existsSync(depPath);
   });

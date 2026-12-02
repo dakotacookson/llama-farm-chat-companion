@@ -1,0 +1,72 @@
+# AGENTS.md — Llama Farm Chat Companion
+
+Private repo for the **Llama Farm Chat Companion** clients for the
+[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
+This repo builds thin GUI clients; the models, tools, memory, and agents run on
+the farm.
+
+## Layout
+
+- `desktop/` — Electron app (Windows/Linux/macOS incl. Linux ARM64/Raspberry Pi).
+  - `main.js` — window shell, farm `WebContentsView`, auth/session/cookies,
+    navigation/permission hardening, window state, menus, native terminal harness.
+  - `shell.html` / `shell.js` — local connection/setup UI, Chat/Theme toolbar,
+    error/offline states.
+  - `preload.js` — narrow `contextBridge` API for the local shell only.
+- `android/` — Kotlin WebView app (universal APK; no native shell harness).
+  - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
+    menu, session handling.
+  - `SetupActivity.kt` — URL + API key or web login, secure prefs.
+- `.github/workflows/` — `android.yml`, `desktop.yml` (matrix incl. linux-arm64).
+  Tags (`v*`) publish assets to GitHub Releases.
+- `android/keystore/companion.keystore` — public debug-grade signing key so
+  sideload updates install over each other. Not a secret; not for Play Store.
+
+## Contract with the farm
+
+- Clients set a server URL + API key or use the farm web login.
+- Desktop companion sets `farm_companion=1` for the farm origin when its terminal
+  harness is enabled, and long-polls
+  `POST /api/assistant/companion/harness/poll` (long-poll, `timeout` query) and
+  submits `POST /api/assistant/companion/harness/result`.
+- Farm broker: `src/companion_harness.py`; detection/routing:
+  `routes/assistant.py` (`_is_companion`, `_assistant_tool_specs`,
+  `_execute_tool_text`). Main chat + sub-agents route `run_terminal` to the
+  harness; Open Terminal is not used while the harness is active.
+- The farm UI is loaded into a sandboxed remote view with no preload/Node. The
+  API key is attached by the main process (session header/cookie), never put in
+  URLs or injected into the page.
+- Keep cookie names, endpoint names, and job/result shapes compatible with the
+  farm. If the farm changes Assistant/terminal/theme contracts, update both.
+
+## Framing
+
+- The companion is chat-first. It hides the farm sidebar/nav and keeps the
+  Assistant active; the Theme action opens the farm's Settings → Theme panel.
+- Desktop `main.js` injects the framing CSS into the farm view
+  (`COMPANION_JS`). Android `MainActivity.companionJs` must stay in sync with it.
+- Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
+  Windows/Linux native menu bar is hidden.
+
+## Build / release
+
+```bash
+# Android (needs Android SDK + JDK 17); release APK
+cd android && gradle assembleRelease --no-daemon
+
+# Desktop
+cd desktop && npm ci && npm run dist
+```
+
+CI builds every push; a `v*` tag publishes Android APK + desktop installers.
+The Windows local install can be refreshed by replacing
+`win-unpacked/resources/app.asar` from a local `asar pack` of the desktop files
+(keep `package.json` `main: main.js`).
+
+## Verification
+
+- `node --check desktop/main.js desktop/preload.js desktop/shell.js`
+- Android: Gradle compile via CI (syntax errors fail the APK workflow).
+- Smoke test: `/api/version`, setup/login, Assistant loads, Theme opens farm
+  Settings → Theme, and harness terminal commands return output.
+- Do not bypass certificate errors or disable `webSecurity`/sandbox.

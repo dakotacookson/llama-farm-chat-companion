@@ -36,16 +36,16 @@ const ANDROID_CSS = `
   main, #tab-assistant.active { height:calc(100vh - 48px) !important; }
   #android-chrome {
     position:fixed; inset:0 0 auto 0; height:48px; z-index:2147483647;
-    display:flex; align-items:center; gap:8px; padding:0 10px;
+    display:flex; align-items:stretch; gap:0; padding:0;
     background:#11151c; border-bottom:1px solid #2a3342;
     font:13px/1.2 system-ui, sans-serif;
   }
   #android-chrome .ac-pill {
-    display:flex; flex:1; padding:3px; border:1px solid #2a3342;
+    display:flex; flex:1; height:100%; padding:0; border:0;
     border-radius:0; background:#1a202b;
   }
   #android-chrome button {
-    flex:1; height:34px; padding:0 14px; border:1px solid transparent;
+    flex:1; height:100%; padding:0 14px; border:1px solid transparent;
     border-radius:0; background:transparent; color:#7b87a3;
     font:inherit; font-weight:600;
   }

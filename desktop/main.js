@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const snapshots = require('./lib/snapshots');
+const vcs = require('./lib/vcs');
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -288,7 +289,7 @@ function stopHarness(baseOverride) {
   const base = normalizeUrl(baseOverride || readConfig().url);
   if (base) setCompanionCookie(base, false);
 }
-function runFsJob(job) {
+async function runFsJob(job) {
   const root = job.workspace || readConfig().workspace || '';
   if (!root) throw new Error('desktop workspace is not configured');
   if (!fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
@@ -314,6 +315,12 @@ function runFsJob(job) {
     case 'snapshot_list': return snapshots.list(root, snapRoot, a.limit);
     case 'snapshot_restore': return snapshots.restore(root, a.id, snapRoot, a.paths);
     case 'project_context': return workfs.projectContext(root, a);
+    case 'vcs_status': return vcs.status(root);
+    case 'vcs_diff': return vcs.diff(root, a);
+    case 'vcs_branch_list': return vcs.branches(root);
+    case 'worktree_list': return vcs.worktreeList(root);
+    case 'worktree_create': return vcs.worktreeCreate(root, a);
+    case 'worktree_remove': return vcs.worktreeRemove(root, a);
     default: throw new Error('unknown fs op: ' + op);
   }
 }
@@ -324,7 +331,7 @@ async function runHarnessJob(base, job) {
   let data = null;
   if (job && job.kind === 'fs') {
     try {
-      data = runFsJob(job);
+      data = await runFsJob(job);
       output = `[fs ${job.op} ok]`;
     } catch (e) {
       exitCode = 1;

@@ -72,7 +72,8 @@ the farm.
 ## Desktop plugins
 
 - `desktop/lib/plugins.js` loads the farm-synced plugin cache
-  (`userData/farm-plugins`); sources come from the farm Farm Addons plugin store.
+  (`userData/farm-plugins`); sources come from the farm Farm Addons plugin store,
+  including OpenCode-style packages via `desktop/lib/opencode_adapter.js`.
 - Plugins are trusted local Node code; only farm admins should install them.
 - Plugin tools are exposed to the farm only in desktop-agent mode and go
   through the permission policy.

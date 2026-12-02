@@ -1,10 +1,29 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
+const { pathToFileURL } = require("url");
+const opencode = require("./opencode_adapter");
+
+
+function ensureOpenCodeShim(base) {
+  const body = `"use strict";
+const Plugin = { define: (x) => x };
+const tool = (x) => x;
+module.exports = { Plugin, tool, default: Plugin };
+`;
+  for (const name of ["@opencode-ai/plugin", "@opencode/plugin"]) {
+    try {
+      const d = path.join(base, "node_modules", name);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name, main: "index.js" }));
+      fs.writeFileSync(path.join(d, "index.js"), body);
+    } catch (_) {}
+  }
+}
 
 function safe(s) { return String(s || "").replace(/[^A-Za-z0-9_-]+/g, "_"); }
 
-function load(dir, disabled = []) {
+async function load(dir, disabled = []) {
   const out = [];
   const off = new Set((disabled || []).map((x) => safe(x)));
   try {
@@ -15,15 +34,33 @@ function load(dir, disabled = []) {
       const manifestPath = path.join(base, "plugin.json");
       let manifest = {};
       try { manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch (_) {}
-      const main = path.join(base, manifest.main || "index.js");
+      let pkg = {};
+      try { pkg = JSON.parse(fs.readFileSync(path.join(base, "package.json"), "utf8")); } catch (_) {}
+      const main = path.join(base, manifest.main || pkg.main || "index.js");
       if (!fs.existsSync(main)) continue;
+      const id = safe(manifest.id || pkg.name || name);
+      if (off.has(id) || off.has(safe(name))) continue;
+      const isOpenCode = manifest.format === "opencode" ||
+        (pkg.keywords || []).includes("opencode-plugin");
+      if (isOpenCode) ensureOpenCodeShim(base);
       let mod;
       try { mod = require(main); } catch (e) {
-        console.error("[plugin]", name, "load failed:", e.message);
+        if (e && e.code === "ERR_REQUIRE_ESM") {
+          try { mod = await import(pathToFileURL(main).href); } catch (e2) {
+            console.error("[plugin]", name, "load failed:", e2.message); continue;
+          }
+        } else {
+          console.error("[plugin]", name, "load failed:", e.message); continue;
+        }
+      }
+      if (isOpenCode) {
+        try {
+          out.push(await opencode.load(base, Object.assign({}, pkg, manifest), mod, id));
+        } catch (e) {
+          console.error("[plugin]", name, "opencode setup failed:", e.message);
+        }
         continue;
       }
-      const id = safe(manifest.id || name);
-      if (off.has(id) || off.has(safe(name))) continue;
       const hooks = mod && typeof mod.hooks === "object" ? mod.hooks : {};
       const tools = mod && typeof mod.tools === "object" ? mod.tools : {};
       const definitions = [];
@@ -92,6 +129,13 @@ function load(dir, disabled = []) {
       })),
       commands,
       agents,
+      providers,
+      plugins: out.map((p) => ({
+        id: p.id, name: p.name, dir: p.dir,
+        tools: (p.definitions || []).length,
+        agents: (p.agents || []).length,
+        providers: (p.providers || []).length,
+      })),
     }),
     async runHook(hook, ctx) {
       for (const p of out) {

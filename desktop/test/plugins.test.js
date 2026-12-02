@@ -37,7 +37,7 @@ function pluginDir() {
 }
 
 test("loads plugin tools and hooks", async () => {
-  const host = plugins.load(pluginDir());
+  const host = await plugins.load(pluginDir());
   assert.equal(host.catalog().tools[0].tool, "greet");
   assert.equal(host.catalog().commands[0].name, "plugin-demo-hello");
   assert.equal(host.catalog().agents[0].id, "plugin-demo-helper");
@@ -50,7 +50,68 @@ test("loads plugin tools and hooks", async () => {
   assert.equal((await host.runTransform("permission", {})).allow, false);
 });
 
-test("disabled plugin is not loaded", () => {
-  const host = plugins.load(pluginDir(), ["demo"]);
+test("disabled plugin is not loaded", async () => {
+  const host = await plugins.load(pluginDir(), ["demo"]);
   assert.equal(host.catalog().tools.length, 0);
+});
+
+
+test("loads opencode-style plugin subset", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocplugins-"));
+  fs.mkdirSync(path.join(dir, "oc"));
+  fs.writeFileSync(path.join(dir, "oc", "plugin.json"), JSON.stringify({
+    id: "oc", name: "OpenCode Demo", format: "opencode",
+  }));
+  fs.writeFileSync(path.join(dir, "oc", "index.js"), `
+    module.exports = {
+      id: "oc-demo",
+      async setup(ctx) {
+        await ctx.tool.transform((editor) => editor.add({
+          name: "echo",
+          description: "Echo input",
+          input: { type: "object", properties: { text: { type: "string" } } },
+          async execute(args) { return { content: "oc:" + (args.text || "") }; },
+        }));
+        await ctx.agent.transform((editor) => editor.update("reviewer", (a) => {
+          a.name = "Reviewer"; a.description = "Reviews code.";
+        }));
+        await ctx.provider.transform((editor) => editor.add({
+          info: { id: "local", name: "Local", settings: { baseURL: "http://localhost:1/v1" } },
+          models: [{ id: "m1" }],
+        }));
+        await ctx.session.hook("context", (event) => {
+          event.system = (event.system || "") + " [oc]";
+        });
+      },
+    };
+  `);
+  const host = await plugins.load(dir);
+  assert.equal(host.catalog().tools[0].tool, "echo");
+  assert.equal((await host.runTool("oc", "echo", { text: "x" }, {})).content, "oc:x");
+  assert.equal(host.catalog().agents[0].name, "Reviewer");
+  assert.equal(host.providers[0].base_url, "http://localhost:1/v1");
+  assert.match((await host.runTransform("modelRequest", { system: "base" })).system, /\[oc\]/);
+});
+
+
+test("shims @opencode-ai/plugin for package-style plugins", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocshim-"));
+  fs.mkdirSync(path.join(dir, "pkg"));
+  fs.writeFileSync(path.join(dir, "pkg", "package.json"), JSON.stringify({
+    name: "oc-shim", main: "index.js", keywords: ["opencode-plugin"],
+  }));
+  fs.writeFileSync(path.join(dir, "pkg", "index.js"), `
+    const { Plugin } = require("@opencode-ai/plugin");
+    module.exports = Plugin.define({
+      id: "oc-shim",
+      async setup(ctx) {
+        await ctx.tool.transform((ed) => ed.add({
+          name: "shimmed", description: "Shimmed",
+          async execute() { return "ok"; },
+        }));
+      },
+    });
+  `);
+  const host = await plugins.load(dir);
+  assert.equal(host.catalog().tools[0].tool, "shimmed");
 });

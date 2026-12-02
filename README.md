@@ -96,6 +96,16 @@ are separate; this repo only needs the 64-bit Electron runtime.
 - The committed `android/keystore/companion.keystore` is a **public, debug-grade signing key**
   so sideloaded updates install over each other. It is not a secret and not for Play Store.
 
+## Tests
+
+```bash
+cd desktop && npm test
+cd android && gradle testReleaseUnitTest --no-daemon
+```
+
+Desktop unit tests cover URL normalization and farm session-cookie parsing;
+Android tests cover the shared URL normalizer. CI runs both before packaging.
+
 ## Build
 
 CI builds everything:

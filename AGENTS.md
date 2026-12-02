@@ -48,6 +48,24 @@ the farm.
 - Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
   Windows/Linux native menu bar is hidden.
 
+## Tests
+
+Run and extend these before proposing a change:
+
+```bash
+cd desktop && npm test          # node:test — lib/util.js URL/auth-cookie helpers
+cd android && gradle testReleaseUnitTest --no-daemon
+```
+
+- Desktop tests live in `desktop/test/`; pure helpers are in `desktop/lib/util.js`
+  (URL normalization, origin, session cookie parsing) so they are testable
+  without Electron. CI runs `npm test` in every desktop job.
+- Android JVM tests live in `android/app/src/test/` (`CompanionUtilTest`); CI
+  runs `testReleaseUnitTest` before building the APK.
+- Add a regression test when changing URL validation, auth/cookie handling, or
+  the harness job/result shapes. Keep the farm broker
+  (`src/companion_harness.py`) contract in sync.
+
 ## Build / release
 
 ```bash

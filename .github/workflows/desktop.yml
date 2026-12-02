@@ -27,6 +27,7 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
+      - run: npm test
       - name: Build installers
         run: npx electron-builder --publish never
         env:
@@ -50,6 +51,7 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
+      - run: npm test
       - name: Build Raspberry Pi (arm64) installers
         run: npx electron-builder --linux AppImage deb --arm64 --publish never
         env:

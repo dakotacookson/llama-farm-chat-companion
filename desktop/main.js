@@ -8,6 +8,7 @@ const os = require('os');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
+const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -75,21 +76,6 @@ function secureStoreAvailable() {
 }
 
 // ---------- URL validation ----------
-function normalizeUrl(raw) {
-  let s = String(raw || '').trim();
-  if (!s) return '';
-  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
-  try {
-    const u = new URL(s);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    if (u.username || u.password) return '';
-    const base = u.origin + (u.pathname.replace(/\/+$/, '') || '');
-    return base;
-  } catch (_) { return ''; }
-}
-function originOf(url) {
-  try { return new URL(url).origin; } catch (_) { return ''; }
-}
 function isFarmUrl(url) {
   const cfg = readConfig();
   const base = normalizeUrl(cfg.url);
@@ -166,15 +152,6 @@ async function testConnection(base, key) {
   }
 }
 
-function sessionCookieFrom(res) {
-  let raw = [];
-  try {
-    if (typeof res.headers.getSetCookie === 'function') raw = res.headers.getSetCookie();
-    else raw = String(res.headers.get('set-cookie') || '').split(/,(?=\s*[^;=]+=)/);
-  } catch (_) {}
-  const hit = raw.find((c) => c.includes('farm_session='));
-  return hit ? hit.split(';')[0] : null;
-}
 
 async function login(base, username, password) {
   const r = await fetch(base + '/api/auth/login', {

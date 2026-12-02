@@ -10,7 +10,8 @@
   "license": "Apache-2.0",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "test": "node --test"
   },
   "devDependencies": {
     "electron": "^31.3.1",
@@ -28,6 +29,7 @@
       "preload.js",
       "shell.html",
       "shell.js",
+      "lib/**",
       "assets/**"
     ],
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",

@@ -18,6 +18,7 @@ const plugins = require('./lib/plugins');
 const nodeRuntime = require('./lib/node_runtime');
 const terminal = require('./lib/terminal');
 let pluginHost = null;
+let artifactsCache = { root: null, ts: 0, data: null };
 const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
 
 const TOOLBAR_H = 52;
@@ -509,8 +510,50 @@ async function runFsJob(job) {
     case 'snapshot_list': result = snapshots.list(root, snapRoot, a.limit); break;
     case 'snapshot_restore': result = snapshots.restore(root, a.id, snapRoot, a.paths); break;
     case 'project_context': result = workfs.projectContext(root, a); break;
-    case 'artifacts_list': result = workfs.listArtifacts(root, a.limit); break;
-    case 'delete_path': result = workfs.deletePath(root, a.path); break;
+    case 'artifacts_list': {
+      const fresh = artifactsCache.root === root &&
+        Date.now() - artifactsCache.ts < 5000;
+      if (fresh) result = artifactsCache.data;
+      else {
+        result = workfs.listArtifacts(root, a.limit);
+        artifactsCache = { root, ts: Date.now(), data: result };
+      }
+      break;
+    }
+    case 'read_many': {
+      const paths = Array.isArray(a.paths) ? a.paths.slice(0, 200) : [];
+      const files = [];
+      let total = 0;
+      for (const p of paths) {
+        try {
+          const f = workfs.readFile(root, p, 8 * 1024 * 1024);
+          const buf = f.encoding === 'base64'
+            ? Buffer.from(String(f.content || ''), 'base64')
+            : Buffer.from(String(f.content || ''), 'utf8');
+          total += buf.length;
+          if (total > 40 * 1024 * 1024) break;
+          files.push({ path: p, data: buf.toString('base64') });
+        } catch (_) {}
+      }
+      result = { files };
+      break;
+    }
+    case 'delete_path':
+      artifactsCache = { root: null, ts: 0, data: null };
+      result = workfs.deletePath(root, a.path);
+      break;
+    case 'delete_paths': {
+      const paths = Array.isArray(a.paths) ? a.paths : [];
+      const deleted = [];
+      const errors = [];
+      for (const p of paths) {
+        try { deleted.push(workfs.deletePath(root, p).deleted); }
+        catch (e) { errors.push({ path: p, error: e.message }); }
+      }
+      artifactsCache = { root: null, ts: 0, data: null };
+      result = { deleted, errors };
+      break;
+    }
     case 'vcs_status': result = await vcs.status(root); break;
     case 'vcs_diff': result = await vcs.diff(root, a); break;
     case 'vcs_branch_list': result = await vcs.branches(root); break;

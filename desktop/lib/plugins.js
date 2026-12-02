@@ -92,6 +92,26 @@ function load(dir, disabled = []) {
       }
       return { allow: true };
     },
+    async runTransform(hook, payload) {
+      let cur = Object.assign({}, payload || {});
+      for (const p of out) {
+        const fn = p.hooks && p.hooks[hook];
+        if (typeof fn !== "function") continue;
+        try {
+          const r = await fn(cur);
+          if (r && r.allow === false) return { allow: false, reason: r.reason || "blocked by plugin" };
+          if (r && typeof r === "object") {
+            if (typeof r.system === "string") cur.system = r.system;
+            if (Array.isArray(r.messages)) cur.messages = r.messages;
+            if (Array.isArray(r.tools)) cur.tools = r.tools;
+          }
+        } catch (e) {
+          console.error("[plugin]", p.id, hook, "failed:", e.message);
+          if (hook === "permission") return { allow: false, reason: `plugin ${p.id} hook failed` };
+        }
+      }
+      return Object.assign({ allow: true }, cur);
+    },
     async runTool(pluginId, toolName, args, ctx) {
       const p = out.find((x) => x.id === safe(pluginId));
       if (!p) throw new Error("plugin not found");

@@ -15,6 +15,8 @@ function pluginDir() {
       hooks: {
         beforeChange: (ctx) => ctx.args && ctx.args.path === 'blocked.txt'
           ? { allow: false, reason: 'blocked by test' } : { allow: true },
+        prompt: (ctx) => ({ system: (ctx.system || '') + ' [plugin]' }),
+        permission: () => ({ allow: false, reason: 'no' }),
       },
       commands: {
         hello: { description: 'Hello', template: 'Say hello $ARGUMENTS' },
@@ -43,6 +45,9 @@ test("loads plugin tools and hooks", async () => {
   assert.equal(r.content, "hi Ada");
   assert.equal((await host.runHook("beforeChange", { args: { path: "blocked.txt" } })).allow, false);
   assert.equal((await host.runHook("beforeChange", { args: { path: "ok.txt" } })).allow, true);
+  const tr = await host.runTransform("prompt", { system: "base" });
+  assert.match(tr.system, /plugin/);
+  assert.equal((await host.runTransform("permission", {})).allow, false);
 });
 
 test("disabled plugin is not loaded", () => {

@@ -546,6 +546,17 @@ function buildMenu() {
           const ws = readConfig().workspace || '';
           if (ws) { try { await shell.openPath(ws); } catch (_) {} }
         } },
+        { label: 'Open workspace in editor', click: async () => {
+          const ws = readConfig().workspace || '';
+          if (!ws) return;
+          const editor = process.env.COMPANION_EDITOR || 'code';
+          try { execFile(editor, [ws], { windowsHide: true }, () => {}); }
+          catch (_) { try { await shell.openPath(ws); } catch (_) {} }
+        } },
+        { label: 'Reload plugins', click: () => {
+          pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'),
+            readConfig().plugins_disabled || []);
+        } },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },
@@ -683,7 +694,8 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
     farmSession = session.fromPartition('persist:farm');
-    pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'));
+    pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'),
+      readConfig().plugins_disabled || []);
     setupPermissions();
     buildMenu();
     createWindow();

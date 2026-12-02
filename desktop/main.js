@@ -1,42 +1,38 @@
-const { app, BrowserWindow, ipcMain, session, shell, Menu, safeStorage } = require('electron');
+const {
+  app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
+  safeStorage, nativeTheme, screen,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-let setupWin = null;
-let mainWin = null;
-let keyInjectedFor = null;
+const TOOLBAR_H = 52;
+let win = null;
+let farmView = null;
+let farmSession = null;
+let currentState = { mode: 'setup' };
+let accentTimer = null;
+let stateSaveTimer = null;
 
-const COMPANION_JS = `(function(){
-  try {
-    if (document.getElementById('llama-companion-style')) {
-      try { switchToTab('assistant'); } catch(e) {}
-      return;
-    }
-    var st = document.createElement('style');
-    st.id = 'llama-companion-style';
-    st.textContent = '#sidebar,.sidebar,#sidebar-toggle,header.app-header,.topbar,.app-header{display:none!important} main{margin-left:0!important;padding:0!important;max-width:none!important} #tab-assistant{padding:0!important} .asst-shell{border:0!important;border-radius:0!important;max-width:none!important} body{overflow:hidden}';
-    document.head.appendChild(st);
-  } catch(e) {}
-  try { switchToTab('assistant'); } catch(e) {}
-})();`;
-
-function configPath() {
-  return path.join(app.getPath('userData'), 'config.json');
-}
+// ---------- config / secret storage ----------
+function userPath(name) { return path.join(app.getPath('userData'), name); }
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_) { return {}; }
+  try { return JSON.parse(fs.readFileSync(userPath('config.json'), 'utf8')); }
+  catch (_) { return {}; }
 }
 function writeConfig(cfg) {
-  fs.mkdirSync(path.dirname(configPath()), { recursive: true });
-  fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2));
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2));
+  } catch (_) {}
 }
 function encryptKey(key) {
+  if (!key) return {};
   try {
-    if (key && safeStorage.isEncryptionAvailable()) {
+    if (safeStorage.isEncryptionAvailable()) {
       return { enc: safeStorage.encryptString(key).toString('base64') };
     }
   } catch (_) {}
-  return key ? { plain: key } : {};
+  return { plain: key };
 }
 function decryptKey(cfg) {
   if (!cfg || !cfg.key) return '';
@@ -46,11 +42,84 @@ function decryptKey(cfg) {
   }
   return cfg.key.plain || '';
 }
+function secureStoreAvailable() {
+  try { return safeStorage.isEncryptionAvailable(); } catch (_) { return false; }
+}
+
+// ---------- URL validation ----------
 function normalizeUrl(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
-  if (!s.includes('://')) s = 'http://' + s;
-  return s.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.username || u.password) return '';
+    const base = u.origin + (u.pathname.replace(/\/+$/, '') || '');
+    return base;
+  } catch (_) { return ''; }
+}
+function originOf(url) {
+  try { return new URL(url).origin; } catch (_) { return ''; }
+}
+function isFarmUrl(url) {
+  const cfg = readConfig();
+  const base = normalizeUrl(cfg.url);
+  if (!base) return false;
+  return originOf(base) === originOf(url);
+}
+function safeExternal(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') shell.openExternal(u.toString());
+  } catch (_) {}
+}
+
+// ---------- state / IPC ----------
+function sendState(patch) {
+  currentState = Object.assign({}, currentState, patch || {});
+  if (win && !win.isDestroyed() && win.webContents) {
+    win.webContents.send('app:state', currentState);
+  }
+}
+function setupState() {
+  const cfg = readConfig();
+  const key = decryptKey(cfg);
+  return {
+    mode: currentState.mode || 'setup',
+    url: cfg.url || '',
+    authMode: cfg.authMode || 'none',
+    hasKey: !!key,
+    secure: secureStoreAvailable(),
+  };
+}
+
+// ---------- farm session ----------
+function setAuthHeader(base, key) {
+  if (!farmSession) return;
+  try { farmSession.webRequest.onBeforeSendHeaders(null); } catch (_) {}
+  if (!key) return;
+  const origin = originOf(base);
+  if (!origin) return;
+  farmSession.webRequest.onBeforeSendHeaders(
+    { urls: [origin + '/*'] },
+    (details, callback) => {
+      details.requestHeaders['Authorization'] = 'Bearer ' + key;
+      callback({ requestHeaders: details.requestHeaders });
+    }
+  );
+}
+function setupPermissions() {
+  const allowed = new Set([
+    'media', 'audioCapture', 'videoCapture',
+    'clipboard-read', 'clipboard-sanitized-write',
+  ]);
+  farmSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const url = (details && details.requestingUrl) || wc.getURL();
+    callback(allowed.has(permission) && isFarmUrl(url));
+  });
+  farmSession.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+    allowed.has(permission) && isFarmUrl(requestingOrigin));
 }
 
 async function testConnection(base, key) {
@@ -64,7 +133,7 @@ async function testConnection(base, key) {
     }
     return { ok: true, message: 'Connected' };
   } catch (e) {
-    return { ok: false, message: e.message || String(e) };
+    return { ok: false, message: (e && e.message) || String(e) };
   }
 }
 
@@ -72,14 +141,10 @@ function sessionCookieFrom(res) {
   let raw = [];
   try {
     if (typeof res.headers.getSetCookie === 'function') raw = res.headers.getSetCookie();
-    else {
-      const h = res.headers.get('set-cookie') || '';
-      raw = h.split(/,(?=\s*[^;=]+=)/);
-    }
+    else raw = String(res.headers.get('set-cookie') || '').split(/,(?=\s*[^;=]+=)/);
   } catch (_) {}
   const hit = raw.find((c) => c.includes('farm_session='));
-  if (!hit) return null;
-  return hit.split(';')[0];
+  return hit ? hit.split(';')[0] : null;
 }
 
 async function login(base, username, password) {
@@ -88,151 +153,313 @@ async function login(base, username, password) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  if (r.status < 200 || r.status >= 300) {
-    throw new Error('Login failed (HTTP ' + r.status + ')');
-  }
+  if (r.status < 200 || r.status >= 300) throw new Error('Login failed (HTTP ' + r.status + ')');
   const pair = sessionCookieFrom(r);
-  if (!pair) throw new Error('Login succeeded but no session cookie returned');
+  if (!pair) throw new Error('Login succeeded but no session cookie was returned');
   const value = pair.slice(pair.indexOf('=') + 1);
-  await session.defaultSession.cookies.set({
-    url: base, name: 'farm_session', value, path: '/',
-    httpOnly: true, sameSite: 'lax',
+  await farmSession.cookies.set({
+    url: base, name: 'farm_session', value, path: '/', httpOnly: true, sameSite: 'lax',
   });
-  return true;
+  try { await farmSession.cookies.flushStore(); } catch (_) {}
 }
 
-function injectCompanion(win) {
-  if (!win || win.isDestroyed()) return;
-  setTimeout(() => {
-    if (!win.isDestroyed()) win.webContents.executeJavaScript(COMPANION_JS).catch(() => {});
-  }, 250);
+// ---------- farm view ----------
+function layoutFarm() {
+  if (!win || win.isDestroyed() || !farmView) return;
+  const b = win.getContentBounds();
+  farmView.setBounds({
+    x: 0, y: TOOLBAR_H,
+    width: b.width, height: Math.max(0, b.height - TOOLBAR_H),
+  });
 }
-
-function createMain() {
-  const cfg = readConfig();
-  const base = normalizeUrl(cfg.url);
-  if (!base) { createSetup(); return; }
-  if (setupWin && !setupWin.isDestroyed()) setupWin.close();
-  if (mainWin && !mainWin.isDestroyed()) { mainWin.focus(); return; }
-
-  mainWin = new BrowserWindow({
-    width: 1100, height: 820, minWidth: 380, minHeight: 560,
-    title: 'Llama Farm Chat Companion', backgroundColor: '#11151c',
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
-  });
-  mainWin.loadURL(base + '/');
-  mainWin.webContents.on('did-finish-load', () => {
-    const c = readConfig();
-    const key = decryptKey(c);
-    if ((c.authMode || 'none') === 'key' && key && keyInjectedFor !== base) {
-      keyInjectedFor = base;
-      const js = "try{localStorage.setItem('farm-access-key', " + JSON.stringify(key) +
-        ");localStorage.removeItem('farm-session');}catch(e){}";
-      mainWin.webContents.executeJavaScript(js)
-        .then(() => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reload(); })
-        .catch(() => {});
-      return;
-    }
-    injectCompanion(mainWin);
-  });
-  mainWin.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+function removeFarmView() {
+  if (!farmView) return;
+  try { win.contentView.removeChildView(farmView); } catch (_) {}
+  try { farmView.webContents.close(); } catch (_) {}
+  farmView = null;
+  if (accentTimer) { clearInterval(accentTimer); accentTimer = null; }
+}
+function wireFarm(wc) {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isFarmUrl(url)) return { action: 'allow' };
+    safeExternal(url);
     return { action: 'deny' };
   });
-  mainWin.on('closed', () => { mainWin = null; });
+  const guard = (event, url) => {
+    if (isFarmUrl(url)) return;
+    event.preventDefault();
+    safeExternal(url);
+  };
+  wc.on('will-navigate', guard);
+  wc.on('will-redirect', guard);
+  wc.on('did-start-loading', () => sendState({ loading: true }));
+  wc.on('did-stop-loading', () => {
+    sendState({ loading: false });
+    readAccent();
+  });
+  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (isMainFrame && code !== -3) {
+      showError('Could not load the farm (' + code + ').\n' + (desc || '') + '\n' + (url || ''));
+    }
+  });
+  wc.on('render-process-gone', () => showError('The farm view stopped responding.'));
+}
+async function readAccent() {
+  if (!farmView) return;
+  try {
+    const accent = await farmView.webContents.executeJavaScript(
+      "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+    if (accent && accent !== currentState.accent) sendState({ accent });
+  } catch (_) {}
+}
+function showFarm(base) {
+  const cfg = readConfig();
+  currentState = {
+    mode: 'connected', url: base, host: originOf(base).replace(/^https?:\/\//, ''),
+    loading: true, authMode: cfg.authMode || 'none',
+  };
+  if (!farmView) {
+    farmView = new WebContentsView({
+      webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false,
+        partition: 'persist:farm', spellcheck: true,
+      },
+    });
+    win.contentView.addChildView(farmView);
+    wireFarm(farmView.webContents);
+  }
+  layoutFarm();
+  farmView.webContents.loadURL(base + '/');
+  sendState({});
+  if (accentTimer) clearInterval(accentTimer);
+  accentTimer = setInterval(readAccent, 2500);
+}
+function showSetup() {
+  removeFarmView();
+  const s = setupState();
+  currentState = Object.assign({}, s, { mode: 'setup' });
+  sendState({});
+}
+function showError(message) {
+  removeFarmView();
+  const s = setupState();
+  currentState = { mode: 'error', url: s.url, message: message || 'The farm did not respond.' };
+  sendState({});
+}
+async function connectSaved(base, cfg) {
+  const key = decryptKey(cfg);
+  if ((cfg.authMode || 'none') === 'key') {
+    if (!key) { showSetup(); return; }
+    setAuthHeader(base, key);
+  } else {
+    setAuthHeader(base, '');
+  }
+  showFarm(base);
 }
 
-function createSetup() {
-  if (setupWin && !setupWin.isDestroyed()) { setupWin.focus(); return; }
-  if (mainWin && !mainWin.isDestroyed()) mainWin.close();
-  setupWin = new BrowserWindow({
-    width: 520, height: 740, minWidth: 360, minHeight: 520,
-    title: 'Llama Farm Chat Companion - Setup', backgroundColor: '#11151c',
+// ---------- window ----------
+function loadWindowState() {
+  try { return JSON.parse(fs.readFileSync(userPath('window-state.json'), 'utf8')); }
+  catch (_) { return {}; }
+}
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    fs.writeFileSync(userPath('window-state.json'), JSON.stringify({
+      x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized(),
+    }));
+  } catch (_) {}
+}
+function clampBounds(b) {
+  const displays = screen.getAllDisplays();
+  const ok = displays.some((d) => {
+    const a = d.workArea;
+    return b.x < a.x + a.width && b.x + b.width > a.x &&
+      b.y < a.y + a.height && b.y + b.height > a.y;
+  });
+  if (!ok) { delete b.x; delete b.y; }
+  return b;
+}
+function createWindow() {
+  const saved = clampBounds(loadWindowState());
+  const winOpts = {
+    width: saved.width || 1100, height: saved.height || 820,
+    minWidth: 1000, minHeight: 640,
+    show: false, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true, nodeIntegration: false,
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      spellcheck: false,
     },
+  };
+  if (saved.x != null) winOpts.x = saved.x;
+  if (saved.y != null) winOpts.y = saved.y;
+  win = new BrowserWindow(winOpts);
+  win.loadFile('shell.html');
+  win.once('ready-to-show', () => {
+    if (saved.maximized) win.maximize();
+    win.show();
   });
-  setupWin.loadFile('setup.html');
-  setupWin.on('closed', () => { setupWin = null; });
+  win.on('resize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('move', saveWindowStateSoon);
+  win.on('maximize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('unmaximize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('close', saveWindowState);
+  win.on('closed', () => { win = null; farmView = null; });
+  win.webContents.on('did-finish-load', () => {
+    if (win && !win.isDestroyed()) win.webContents.send('app:state', currentState);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { safeExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) { e.preventDefault(); safeExternal(url); }
+  });
+}
+function saveWindowStateSoon() {
+  clearTimeout(stateSaveTimer);
+  stateSaveTimer = setTimeout(saveWindowState, 300);
 }
 
+// ---------- menu ----------
 function buildMenu() {
-  const template = [{
-    label: 'Companion',
-    submenu: [
-      { label: 'Settings', click: () => createSetup() },
-      { label: 'Reload', click: () => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.reload(); } },
-      { label: 'Log out', click: () => logout() },
+  const isMac = process.platform === 'darwin';
+  const template = [
+    ...(isMac ? [{ role: 'appMenu' }] : []),
+    {
+      label: 'Companion',
+      submenu: [
+        { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
+        { label: 'Farm theme settings', click: () => openTheme() },
+        { label: 'Reload farm', click: () => reload() },
+        { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },
+        { type: 'separator' },
+        { label: 'Log out', click: () => logout() },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [
+      { label: 'Reload farm', accelerator: 'CmdOrCtrl+R', click: () => reload() },
+      { label: 'Toggle Developer Tools', role: 'toggleDevTools' },
       { type: 'separator' },
-      { role: 'quit' },
-    ],
-  }];
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ] },
+    { role: 'windowMenu' },
+  ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+async function openTheme() {
+  if (!farmView) { showSetup(); return; }
+  try {
+    await farmView.webContents.executeJavaScript(`(function(){
+      try { switchToTab('settings'); } catch (e) {}
+      setTimeout(function () {
+        var el = document.getElementById('theme-grid');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        var g = document.getElementById('theme-genre');
+        if (g) { try { g.focus({ preventScroll: true }); } catch (e) {} }
+      }, 350);
+    })();`);
+  } catch (_) {}
+  setTimeout(readAccent, 900);
+}
+function reload() {
+  if (farmView) { farmView.webContents.reload(); return; }
+  const cfg = readConfig();
+  const base = normalizeUrl(cfg.url);
+  if (base && (cfg.authMode || 'none') !== 'none') connectSaved(base, cfg);
+  else showSetup();
+}
 async function logout() {
-  try { await session.defaultSession.clearStorageData({ storages: ['cookies', 'localstorage'] }); }
-  catch (_) {}
+  try {
+    if (farmSession) await farmSession.clearStorageData({
+      storages: ['cookies', 'localstorage', 'cachestorage', 'serviceworkers'],
+    });
+  } catch (_) {}
   const cfg = readConfig();
   writeConfig({ url: cfg.url || '', authMode: 'none' });
-  keyInjectedFor = null;
-  if (mainWin && !mainWin.isDestroyed()) mainWin.close();
-  mainWin = null;
-  createSetup();
+  setAuthHeader('', '');
+  showSetup();
 }
 
-ipcMain.handle('setup:current', () => {
-  const c = readConfig();
-  return { url: c.url || '', authMode: c.authMode || 'none', hasKey: !!decryptKey(c) };
-});
+// ---------- IPC ----------
+ipcMain.handle('setup:current', () => setupState());
 ipcMain.handle('setup:test', async (_e, { url, key }) => {
   const base = normalizeUrl(url);
-  if (!base) return { ok: false, message: 'Enter a server URL' };
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   return testConnection(base, key);
 });
-ipcMain.handle('setup:connect', async (_e, { url, apiKey }) => {
+ipcMain.handle('setup:connect', async (_e, { url, key }) => {
   const base = normalizeUrl(url);
-  if (!base) return { ok: false, message: 'Enter a server URL' };
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   const old = readConfig();
-  const key = (apiKey || '').trim() || decryptKey(old);
-  if (key) {
-    const t = await testConnection(base, key);
+  const useKey = String(key || '').trim() || decryptKey(old);
+  if (useKey) {
+    const t = await testConnection(base, useKey);
     if (!t.ok) return t;
   }
-  writeConfig({ url: base, authMode: key ? 'key' : 'none', key: encryptKey(key) });
-  keyInjectedFor = null;
-  createMain();
-  return { ok: true, message: 'Saved' };
+  writeConfig({ url: base, authMode: useKey ? 'key' : 'none', key: encryptKey(useKey) });
+  setAuthHeader(base, useKey);
+  showFarm(base);
+  return { ok: true, message: 'Connected' };
 });
 ipcMain.handle('setup:login', async (_e, { url, username, password }) => {
   const base = normalizeUrl(url);
-  if (!base) return { ok: false, message: 'Enter a server URL' };
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   try {
     await login(base, username, password);
     writeConfig({ url: base, authMode: 'session' });
-    keyInjectedFor = null;
-    createMain();
+    setAuthHeader(base, '');
+    showFarm(base);
     return { ok: true, message: 'Logged in' };
   } catch (e) {
-    return { ok: false, message: e.message || String(e) };
+    return { ok: false, message: (e && e.message) || String(e) };
   }
 });
+ipcMain.handle('app:reload', () => reload());
+ipcMain.handle('app:open-setup', () => showSetup());
+ipcMain.handle('app:open-external', (_e, url) => {
+  safeExternal(url || readConfig().url || '');
+  return true;
+});
+ipcMain.handle('app:open-theme', () => openTheme());
+ipcMain.handle('app:logout', () => logout());
 
-app.whenReady().then(() => {
-  buildMenu();
-  const c = readConfig();
-  if (c.url && (c.authMode || 'none') !== 'none') createMain();
-  else createSetup();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      const cfg = readConfig();
-      if (cfg.url && (cfg.authMode || 'none') !== 'none') createMain();
-      else createSetup();
+// ---------- lifecycle ----------
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
     }
   });
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.whenReady().then(async () => {
+    nativeTheme.themeSource = 'dark';
+    farmSession = session.fromPartition('persist:farm');
+    setupPermissions();
+    buildMenu();
+    createWindow();
+    const cfg = readConfig();
+    const base = normalizeUrl(cfg.url);
+    if (base && (cfg.authMode || 'none') !== 'none') {
+      await connectSaved(base, cfg);
+    } else {
+      showSetup();
+    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

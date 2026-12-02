@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Llama Farm Chat Companion</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0e1218; --surface: #151b24; --raised: #1b2330; --inset: #11161e;
+    --border: #2a3446; --border-soft: #222b3a; --text: #e6ecf7; --text-2: #a7b3c8;
+    --muted: #7a879d; --accent: #82aaff; --accent-2: #ad82ff;
+    --ok: #9ece6a; --bad: #f7768e; --warn: #e0af68;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text); background:
+      radial-gradient(1100px 700px at 8% -10%, rgba(130,170,255,.16), transparent 60%),
+      radial-gradient(900px 700px at 105% 10%, rgba(173,130,255,.13), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .35;
+    background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse at 50% 20%, #000 30%, transparent 78%);
+  }
+  .app {
+    position: relative; z-index: 1; min-height: 100%; display: flex;
+    align-items: stretch; justify-content: center; padding: 28px;
+  }
+  .shell {
+    width: min(1060px, 100%); display: grid; grid-template-columns: 1.05fr .95fr;
+    gap: 26px; align-items: stretch;
+  }
+  .hero {
+    display: flex; flex-direction: column; justify-content: center; gap: 22px;
+    padding: 18px 12px 18px 6px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand img { width: 58px; height: 58px; filter: drop-shadow(0 10px 24px rgba(130,170,255,.25)); }
+  .brand h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; line-height: 1.15; }
+  .brand h1 span { background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+  .lede { margin: 0; color: var(--text-2); font-size: 15px; line-height: 1.65; max-width: 44ch; }
+  .features { display: grid; gap: 10px; margin: 2px 0 0; padding: 0; list-style: none; }
+  .features li { display: flex; gap: 10px; align-items: flex-start; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+  .features .dot { width: 22px; height: 22px; border-radius: 7px; flex: 0 0 auto;
+    display: grid; place-items: center; background: rgba(130,170,255,.12);
+    border: 1px solid rgba(130,170,255,.35); color: var(--accent); font-size: 11px; font-weight: 700; }
+  .note { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .card {
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    border: 1px solid var(--border); border-radius: 18px; padding: 22px;
+    box-shadow: 0 24px 70px rgba(0,0,0,.45); backdrop-filter: blur(12px);
+    display: flex; flex-direction: column; min-height: 560px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 18px; }
+  .card .sub { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px;
+    background: var(--inset); border: 1px solid var(--border-soft); border-radius: 12px; margin-bottom: 18px; }
+  .tabs button { border: 0; background: transparent; color: var(--muted); padding: 9px 10px;
+    border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.active { background: var(--raised); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.04) inset; }
+  .pane[hidden] { display: none; }
+  label { display: block; font-size: 12px; color: var(--text-2); margin: 0 0 6px; }
+  .field { position: relative; margin-bottom: 14px; }
+  input {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--inset); color: var(--text); font-size: 14px; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input::placeholder { color: var(--muted); }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(130,170,255,.16); }
+  input:invalid:not(:placeholder-shown) { border-color: color-mix(in srgb, var(--bad) 60%, var(--border)); }
+  .hint { color: var(--muted); font-size: 11.5px; margin: -8px 0 14px; line-height: 1.45; }
+  .reveal { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 6px; font-size: 11px; }
+  .reveal:hover { color: var(--text); background: var(--raised); }
+  .btn { width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--raised); color: var(--text); font-size: 13.5px; font-weight: 650; cursor: pointer;
+    transition: .15s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .btn:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: linear-gradient(180deg, rgba(130,170,255,.22), rgba(130,170,255,.12));
+    border-color: rgba(130,170,255,.65); color: #cddcff; }
+  .btn.ghost { background: transparent; color: var(--text-2); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .status { margin-top: 14px; min-height: 20px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); } .status.warn { color: var(--warn); }
+  .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.2);
+    border-top-color: var(--accent); animation: spin .7s linear infinite; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .foot { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border-soft);
+    color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  .foot strong { color: var(--text-2); font-weight: 600; }
+  @media (max-width: 860px) {
+    .app { padding: 18px; } .shell { grid-template-columns: 1fr; gap: 18px; }
+    .hero { padding: 6px 2px; } .features { display: none; } .card { min-height: 0; }
+    .lede { display: none; }
+  }
+
+  /* App toolbar + connected/error modes */
+  #toolbar { display:none; height:52px; align-items:center; gap:10px; padding:0 14px;
+    background:color-mix(in srgb, var(--surface) 94%, transparent);
+    border-bottom:1px solid var(--border); position:relative; z-index:5; }
+  body.connected #toolbar { display:flex; }
+  body.connected .app, body.error .app { display:none !important; }
+  #toolbar img { width:28px; height:28px; }
+  .tb-title { font-size:13px; font-weight:700; letter-spacing:-.01em; white-space:nowrap; }
+  .tb-title span { color:var(--accent); }
+  .tb-host { color:var(--muted); font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:32vw; }
+  .tb-dot { width:8px; height:8px; border-radius:50%; background:var(--warn); box-shadow:0 0 0 3px rgba(224,175,104,.14); }
+  .tb-dot.on { background:var(--ok); box-shadow:0 0 0 3px rgba(158,206,106,.14); }
+  .tb-status { font-size:11px; color:var(--muted); white-space:nowrap; }
+  .tb-spacer { flex:1; }
+  .tb-btn { border:1px solid var(--border-soft); background:var(--inset); color:var(--text-2);
+    border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer; }
+  .tb-btn:hover { color:var(--text); border-color:var(--border); background:var(--raised); }
+  /* Error mode */
+  .error-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:28px; }
+  .error-card { width:min(460px,100%); background:var(--surface); border:1px solid var(--border);
+    border-radius:16px; padding:26px; text-align:center; box-shadow:0 24px 70px rgba(0,0,0,.45); }
+  .error-icon { width:44px; height:44px; margin:0 auto 12px; border-radius:12px; display:grid; place-items:center;
+    background:rgba(247,118,142,.14); border:1px solid rgba(247,118,142,.45); color:var(--bad); font-size:20px; font-weight:800; }
+  .error-card h2 { margin:0 0 6px; font-size:18px; }
+  .error-card .sub { margin:0 0 16px; color:var(--muted); font-size:12.5px; line-height:1.5; word-break:break-word; }
+  .error-card .row { grid-template-columns:1fr 1fr; }
+</style>
+</head>
+<body>
+
+<header id="toolbar">
+  <img src="assets/logo.svg" alt="">
+  <div class="tb-title">Llama Farm <span>Chat</span></div>
+  <div class="tb-host" id="tbHost"></div>
+  <span class="tb-dot" id="tbDot"></span>
+  <span class="tb-status" id="tbStatus"></span>
+  <span class="tb-spacer"></span>
+  <button type="button" class="tb-btn" id="tbReload" title="Reload (Ctrl+R)">Reload</button>
+  <button type="button" class="tb-btn" id="tbOpen" title="Open in browser">Open</button>
+  <button type="button" class="tb-btn" id="tbTheme" title="Farm theme settings">Theme</button>
+  <button type="button" class="tb-btn" id="tbSettings" title="Connection settings (Ctrl+,)">Connection</button>
+</header>
+
+<main id="setup" class="app">
+  <div class="shell">
+    <section class="hero">
+      <div class="brand">
+        <img src="assets/logo.svg" alt="">
+        <div>
+          <h1>Llama Farm <span>Chat Companion</span></h1>
+          <p>Desktop client for your private farm</p>
+        </div>
+      </div>
+      <p class="lede">A focused window into your Llama RPC Farm Chat Assistant.
+        Your models, tools, memory, agents, and files stay on your farm; this app is the glass.</p>
+      <ul class="features">
+        <li><span class="dot">01</span><span>Connect over LAN or Tailscale with an API key or web login.</span></li>
+        <li><span class="dot">02</span><span>Chat with streaming Markdown, code, diagrams, tools, and sub-agents.</span></li>
+        <li><span class="dot">03</span><span>The key stays encrypted on this machine. Nothing is sent anywhere else.</span></li>
+      </ul>
+      <div class="note">Need a key? Farm → Access → create a key, then grant the models this device should see.</div>
+    </section>
+
+    <section class="card">
+      <h2>Connect to your farm</h2>
+      <p class="sub">Enter the farm URL, then use an API key or sign in.</p>
+
+      <div class="tabs" role="tablist">
+        <button type="button" class="active" data-tab="key" role="tab">API key</button>
+        <button type="button" data-tab="login" role="tab">Sign in</button>
+      </div>
+
+      <div class="field">
+        <label for="url">Server URL</label>
+        <input id="url" type="url" placeholder="http://100.x.y.z:8199" autocomplete="off" spellcheck="false">
+        <div class="hint">Tailscale (100.x.y.z) or LAN IP. Port 8199 is the farm UI.</div>
+      </div>
+
+      <div id="pane-key" class="pane">
+        <div class="field">
+          <label for="key">API key</label>
+          <input id="key" type="password" placeholder="sk-farm-..." autocomplete="off" spellcheck="false">
+          <button type="button" class="reveal" id="reveal" aria-label="Show API key">show</button>
+        </div>
+        <div class="row">
+          <button type="button" class="btn primary" id="connect">Connect</button>
+          <button type="button" class="btn ghost" id="test">Test</button>
+        </div>
+      </div>
+
+      <div id="pane-login" class="pane" hidden>
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" autocomplete="username" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password">
+        </div>
+        <button type="button" class="btn primary" id="login">Sign in</button>
+      </div>
+
+      <button type="button" class="btn ghost" id="noauth" style="margin-top:10px">Continue without auth (show farm login)</button>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+      <div class="foot"><strong>Private by design.</strong> The companion talks only to the URL above.
+        Prefer Tailscale HTTPS; plain HTTP is for trusted LANs.</div>
+    </section>
+  </div>
+</main>
+
+<main id="errorView" class="error-wrap" hidden>
+  <div class="error-card">
+    <div class="error-icon">!</div>
+    <h2>Can't reach the farm</h2>
+    <p class="sub" id="errMsg"></p>
+    <div class="row">
+      <button type="button" class="btn primary" id="errRetry">Retry</button>
+      <button type="button" class="btn ghost" id="errSetup">Change server</button>
+    </div>
+  </div>
+</main>
+<script src="shell.js"></script>
+</body>
+</html>

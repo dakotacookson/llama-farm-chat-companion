@@ -26,8 +26,9 @@
     "files": [
       "main.js",
       "preload.js",
-      "setup.html",
-      "setup.js"
+      "shell.html",
+      "shell.js",
+      "assets/**"
     ],
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "linux": {

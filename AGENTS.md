@@ -1,6 +1,6 @@
 # AGENTS.md — Llama Farm Chat Companion
 
-Private repo for the **Llama Farm Chat Companion** clients for the
+Public repo for the **Llama Farm Chat Companion** clients for the
 [Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
 This repo builds thin GUI clients; the models, tools, memory, and agents run on
 the farm.

@@ -36,7 +36,11 @@ the farm.
 
 - Clients set a server URL + API key or use the farm web login.
 - Desktop companion sets `farm_companion=1` for the farm origin when its terminal
-  harness is enabled, and long-polls
+  harness is enabled and sends the configured local workspace root on the
+  harness poll. The farm exposes `desktop_agent` / `desktop_agent_connected` /
+  `desktop_agent_workspace` from `/api/assistant/config`; all desktop-agent
+  features are gated on those fields.
+- It long-polls
   `POST /api/assistant/companion/harness/poll` (long-poll, `timeout` query) and
   submits `POST /api/assistant/companion/harness/result`.
 - Farm broker: `src/companion_harness.py`; detection/routing:

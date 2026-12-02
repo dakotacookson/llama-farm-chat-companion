@@ -41,3 +41,16 @@ test("write/edit and patch", () => {
   assert.equal(fs.readFileSync(path.join(d, "src/new.txt"), "utf8"), "one four\n");
   assert.throws(() => w.editFile(d, "src/new.txt", "missing", "x"), /not found/);
 });
+
+test("snapshots restore edited and created files", () => {
+  const s = require("../lib/snapshots");
+  const d = tmp();
+  const snapRoot = fs.mkdtempSync(path.join(os.tmpdir(), "snaps-"));
+  const first = s.snapshot(d, ["src/a.js", "src/new.txt"], snapRoot);
+  fs.writeFileSync(path.join(d, "src", "a.js"), "changed\n");
+  fs.writeFileSync(path.join(d, "src", "new.txt"), "new\n");
+  s.restore(d, first.id, snapRoot);
+  assert.equal(fs.readFileSync(path.join(d, "src", "a.js"), "utf8"), "const x = 1;\n");
+  assert.equal(fs.existsSync(path.join(d, "src", "new.txt")), false);
+  assert.equal(s.list(d, snapRoot).snapshots[0].id, first.id);
+});

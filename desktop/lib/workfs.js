@@ -161,6 +161,16 @@ function splitPath(raw) {
   return p;
 }
 
+function pathsInPatch(patchText) {
+  const out = [];
+  for (const line of String(patchText || "").split(/\r?\n/)) {
+    if (!line.startsWith("+++ ")) continue;
+    const p = splitPath(line.slice(4));
+    if (p && p !== "/dev/null" && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 function applyPatch(root, patchText) {
   const lines = String(patchText || "").replace(/\r\n/g, "\n").split("\n");
   const files = [];
@@ -208,5 +218,5 @@ function applyPatch(root, patchText) {
 
 module.exports = {
   safePath, listDir, readFile, globFiles, grepFiles, writeFile, editFile,
-  applyPatch,
+  applyPatch, pathsInPatch,
 };

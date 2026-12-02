@@ -129,10 +129,7 @@ window.companion.current().then((s) => {
   renderState();
 }).catch(() => {});
 
-$('tbReload').addEventListener('click', () => window.companion.reload());
 $('tbChat').addEventListener('click', () => window.companion.openChat());
-$('tbOpen').addEventListener('click', () => window.companion.openExternal());
 $('tbTheme').addEventListener('click', () => window.companion.openTheme());
-$('tbSettings').addEventListener('click', () => window.companion.openSetup());
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());

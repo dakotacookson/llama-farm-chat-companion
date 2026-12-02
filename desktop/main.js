@@ -870,6 +870,25 @@ function saveWindowStateSoon() {
   stateSaveTimer = setTimeout(saveWindowState, 300);
 }
 
+async function chooseWorkspace() {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose desktop agent workspace',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return;
+  const cfg = readConfig();
+  writeConfig({ ...cfg, workspace: r.filePaths[0] });
+  sendState({ workspace: r.filePaths[0] });
+  if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
+}
+
+async function useHomeWorkspace() {
+  const cfg = readConfig();
+  writeConfig({ ...cfg, workspace: '' });
+  sendState({ workspace: '' });
+  if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
+}
+
 // ---------- menu ----------
 function buildMenu() {
   const isMac = process.platform === 'darwin';
@@ -879,6 +898,8 @@ function buildMenu() {
       label: 'Companion',
       submenu: [
         { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
+        { label: 'Choose workspace…', click: () => chooseWorkspace() },
+        { label: 'Use home folder as workspace', click: () => useHomeWorkspace() },
         { label: 'Farm theme settings', click: () => openTheme() },
         { label: 'Reload farm', click: () => reload() },
         { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },

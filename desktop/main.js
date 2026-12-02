@@ -3,6 +3,7 @@ const {
   safeStorage, nativeTheme, screen, dialog, Notification,
 } = require('electron');
 const path = require('path');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const { execFile } = require('child_process');
@@ -78,6 +79,23 @@ function writeConfig(cfg) {
     fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2));
   } catch (_) {}
 }
+function harnessIdentity() {
+  const cfg = readConfig();
+  const host = os.hostname() || "Companion";
+  let changed = false;
+  if (!cfg.harness_id) {
+    cfg.harness_id = crypto.randomUUID();
+    changed = true;
+  }
+  const name = String(cfg.harness_name || "").trim();
+  if (!name || ["default", "unknown", "companion"].includes(name.toLowerCase())) {
+    cfg.harness_name = host;
+    changed = true;
+  }
+  if (changed) writeConfig(cfg);
+  return { id: cfg.harness_id, name: cfg.harness_name };
+}
+
 function encryptKey(key) {
   if (!key) return {};
   try {
@@ -482,8 +500,11 @@ async function startHarness(base) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 32000);
         const workspace = readConfig().workspace || '';
+        const ident = harnessIdentity();
         const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
-          + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '');
+          + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
+          + '&harness_id=' + encodeURIComponent(ident.id)
+          + '&harness_name=' + encodeURIComponent(ident.name);
         const r = await fetch(pollUrl, {
           method: 'POST', headers, body: '{}', signal: ctrl.signal,
         });

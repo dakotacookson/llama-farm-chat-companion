@@ -547,6 +547,14 @@ class MainActivity : AppCompatActivity() {
         else super.onBackPressed()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (this::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.farmCompanionResume && window.farmCompanionResume();", null)
+        }
+    }
+
     override fun onDestroy() {
         if (this::webView.isInitialized) {
             webView.stopLoading()

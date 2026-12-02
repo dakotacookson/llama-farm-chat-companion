@@ -8,6 +8,15 @@ contextBridge.exposeInMainWorld('companion', {
   login: (url, username, password, harness, workspace) =>
     ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace }),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
+  pairLink: (data) => {
+    const q = new URLSearchParams({
+      url: String(data?.url || ''),
+      key: String(data?.key || ''),
+      harness: data?.harness === false ? '0' : '1',
+      workspace: String(data?.workspace || ''),
+    });
+    return 'llamafarm-companion://connect?' + q.toString();
+  },
   reload: () => ipcRenderer.invoke('app:reload'),
   openSetup: () => ipcRenderer.invoke('app:open-setup'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

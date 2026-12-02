@@ -93,6 +93,21 @@ The desktop app is a single window:
 - Window size and position persist; loading, offline, and error states are
   handled in the shell.
 
+## Local wrapped preview
+
+Test the exact wrapped Assistant UI without installing the Electron/Android
+shell:
+
+```bash
+cd desktop
+npm run preview -- --farm http://127.0.0.1:8199 --port 8200
+```
+
+Open `http://127.0.0.1:8200`, log in, and use the browser device toolbar or
+Playwright. The preview server proxies the farm and injects the same framing
+CSS/JS as the desktop shell, so phone/tablet layouts (for example a Galaxy S24
+at `360x780`) behave like the companion instead of the raw farm dashboard.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

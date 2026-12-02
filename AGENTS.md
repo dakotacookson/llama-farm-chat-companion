@@ -13,7 +13,10 @@ the farm.
   - `shell.html` / `shell.js` — local connection/setup UI, Chat/Theme toolbar,
     error/offline states.
   - `preload.js` — narrow `contextBridge` API for the local shell only.
+  - `lib/companion.js` — shared companion framing CSS/JS (desktop + preview).
 - `android/` — Kotlin WebView app (universal APK; no native shell harness).
+- `tools/preview-server.js` — proxies the farm and injects the companion
+  framing for local/Playwright testing (see README).
   - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
     menu, session handling.
   - `SetupActivity.kt` — URL + API key or web login, secure prefs.
@@ -87,7 +90,8 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
 
 ## Verification
 
-- `node --check desktop/main.js desktop/preload.js desktop/shell.js`
+- `node --check desktop/main.js desktop/preload.js desktop/shell.js \
+    desktop/lib/companion.js tools/preview-server.js`
 - Android: Gradle compile via CI (syntax errors fail the APK workflow).
 - Smoke test: `/api/version`, setup/login, Assistant loads, Theme opens farm
   Settings → Theme, and harness terminal commands return output.

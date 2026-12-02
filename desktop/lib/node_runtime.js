@@ -118,7 +118,11 @@ async function install(userData) {
     if (!fs.existsSync(extracted)) throw new Error("Node archive did not contain the expected folder");
     fs.mkdirSync(path.dirname(finalDir), { recursive: true });
     try { fs.rmSync(finalDir, { recursive: true, force: true }); } catch (_) {}
-    fs.renameSync(extracted, finalDir);
+    try {
+      fs.renameSync(extracted, finalDir);
+    } catch (_) {
+      fs.cpSync(extracted, finalDir, { recursive: true });
+    }
     applyPath(userData);
     return status(userData);
   } finally {

@@ -155,7 +155,8 @@ runtime for this OS/CPU into the app data folder (no admin rights). Android only
 uses the companion app and does not need a local Node runtime.
 
 Farm admins can also install npm packages from the OpenCode catalog; the farm
-bundles the package and dependencies for companions. Plugin zips may also be
+fetches the package and each companion installs its dependencies locally with
+its own Node/npm, so native modules match the machine Plugin zips may also be
 **OpenCode-style packages** (`package.json` +
 `main` exporting `setup(ctx)`). The companion provides a compatibility subset:
 `ctx.tool.transform`, `ctx.agent.transform`, `ctx.provider.transform`,

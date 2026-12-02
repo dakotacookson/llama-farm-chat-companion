@@ -15,6 +15,7 @@ const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
 const nodeRuntime = require('./lib/node_runtime');
+const terminal = require('./lib/terminal');
 let pluginHost = null;
 const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
 
@@ -343,6 +344,28 @@ async function harnessHeaders(base) {
   } catch (_) {}
   return {};
 }
+async function ensurePluginDeps(pd, p) {
+  const pkgPath = path.join(pd, 'package.json');
+  let pkg = null;
+  try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')); } catch (_) {}
+  if (!pkg) return;
+  const deps = Object.assign({}, pkg.dependencies || {}, pkg.optionalDependencies || {});
+  if (!p.npm_install && !Object.keys(deps).length) return;
+  const marker = path.join(pd, '.farm-npm-installed');
+  const want = String(p.version || p.package || '') + ':' + String(pkg.version || '');
+  let have = '';
+  try { have = fs.readFileSync(marker, 'utf8').trim(); } catch (_) {}
+  if (have === want && fs.existsSync(path.join(pd, 'node_modules'))) return;
+  const st = await nodeRuntime.status(app.getPath('userData'));
+  if (!st.npm) throw new Error('Node.js/npm is not installed; use Install Node.js');
+  await execFileAsync(st.npm, ['install', '--omit=dev', '--ignore-scripts',
+    '--no-audit', '--no-fund'], {
+    cwd: pd, timeout: 240000, maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true, shell: process.platform === 'win32',
+  });
+  fs.writeFileSync(marker, want);
+}
+
 async function syncFarmPlugins(base) {
   const b = normalizeUrl(base || readConfig().url);
   if (!b) return;
@@ -384,6 +407,11 @@ async function syncFarmPlugins(base) {
           name: pid, type: p.type, main: p.main || 'index.js',
           keywords: ['opencode-plugin'],
         }, null, 2));
+      }
+      try {
+        await ensurePluginDeps(pd, p);
+      } catch (e) {
+        console.error('[plugin] npm install failed for ' + pid + ':', e.message);
       }
     }
     for (const name of fs.readdirSync(dir)) {
@@ -524,11 +552,8 @@ async function runHarnessJob(base, job) {
     }
     return;
   }
-  const isWin = process.platform === 'win32';
-  const shell = isWin ? 'powershell.exe' : '/bin/bash';
-  const args = isWin
-    ? ['-NoProfile', '-NonInteractive', '-Command', String(job.command || '')]
-    : ['-lc', String(job.command || '')];
+  const shell = terminal.shellSpec();
+  const args = shell.args.concat([shell.wrap(String(job.command || ''))]);
   const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
   const timeout = Math.min(120, Math.max(1, Number(job.timeout) || 60)) * 1000;
   if (pluginHost) {
@@ -541,7 +566,7 @@ async function runHarnessJob(base, job) {
     }
   }
   try {
-    const r = await execFileAsync(shell, args, {
+    const r = await execFileAsync(shell.file, args, {
       cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
     });
     output = String(r.stdout || '');

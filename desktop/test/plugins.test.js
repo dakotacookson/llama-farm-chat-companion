@@ -124,3 +124,11 @@ test("node runtime asset mapping covers desktop platforms", () => {
   assert.equal(nr.assetFor("win32", "x64").ext, "zip");
   assert.throws(() => nr.assetFor("android", "arm64"));
 });
+
+test("terminal shell selection covers Windows and Unix", () => {
+  const t = require("../lib/terminal");
+  assert.equal(t.shellSpec("win32", () => false).kind, "cmd");
+  assert.equal(t.shellSpec("linux", (p) => p === "/bin/sh").args[0], "-c");
+  assert.equal(t.shellSpec("darwin", (p) => p === "/bin/bash").args[0], "-lc");
+  assert.match(t.shellSpec("win32", () => true).wrap("echo hi"), /UTF8/);
+});

@@ -10,6 +10,7 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
 const workfs = require('./lib/workfs');
+const snapshots = require('./lib/snapshots');
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -293,14 +294,25 @@ function runFsJob(job) {
   if (!fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
   const op = String(job.op || '');
   const a = job.args || {};
+  const snapRoot = path.join(app.getPath('userData'), 'snapshots');
+  let snapshot = null;
+  if (op === 'write' || op === 'edit') {
+    if (a.path) snapshot = snapshots.snapshot(root, [a.path], snapRoot);
+  } else if (op === 'patch') {
+    const paths = workfs.pathsInPatch(a.patch);
+    if (paths.length) snapshot = snapshots.snapshot(root, paths, snapRoot);
+  }
+  const withSnap = (data) => Object.assign({}, data || {}, snapshot ? { snapshot } : {});
   switch (op) {
     case 'read': return workfs.readFile(root, a.path, a.max_bytes);
     case 'list_dir': return workfs.listDir(root, a.path || '', a.limit);
     case 'glob': return workfs.globFiles(root, a.pattern, a.limit);
     case 'grep': return workfs.grepFiles(root, a.pattern, a);
-    case 'write': return workfs.writeFile(root, a.path, a.content, a);
-    case 'edit': return workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all);
-    case 'patch': return workfs.applyPatch(root, a.patch);
+    case 'write': return withSnap(workfs.writeFile(root, a.path, a.content, a));
+    case 'edit': return withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all));
+    case 'patch': return withSnap(workfs.applyPatch(root, a.patch));
+    case 'snapshot_list': return snapshots.list(root, snapRoot, a.limit);
+    case 'snapshot_restore': return snapshots.restore(root, a.id, snapRoot, a.paths);
     default: throw new Error('unknown fs op: ' + op);
   }
 }

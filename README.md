@@ -142,6 +142,15 @@ Desktop-agent sessions include an agent-profile picker (Build, Plan, Explore,
 Review, or custom) and a `/command` menu. Profiles can change the system
 prompt, model, step budget, and permissions.
 
+### Plugins and hooks
+
+Desktop plugins live in the companion’s user-data `plugins/` directory, one
+folder per plugin with `plugin.json` and `index.js`. A plugin can add tools
+(namespaced `plugin_<id>_<tool>`) and `beforeChange` / `afterChange` /
+`beforeCommand` / `afterCommand` hooks. Plugin tools go through the desktop
+permission policy. Plugins run as local Node code with the companion's
+privileges — install only trusted plugins. Disable one by removing its folder.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

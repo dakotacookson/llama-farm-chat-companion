@@ -12,6 +12,8 @@ const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
+const plugins = require('./lib/plugins');
+let pluginHost = null;
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -296,6 +298,14 @@ async function runFsJob(job) {
   const op = String(job.op || '');
   const a = job.args || {};
   const snapRoot = path.join(app.getPath('userData'), 'snapshots');
+  const changeOps = new Set(['write', 'edit', 'patch', 'worktree_create',
+    'worktree_remove']);
+  if (changeOps.has(op) && pluginHost) {
+    const h = await pluginHost.runHook('beforeChange', {
+      op, args: a, workspace: root,
+    });
+    if (h && h.allow === false) throw new Error(h.reason || 'blocked by plugin');
+  }
   let snapshot = null;
   if (op === 'write' || op === 'edit') {
     if (a.path) snapshot = snapshots.snapshot(root, [a.path], snapRoot);
@@ -304,25 +314,49 @@ async function runFsJob(job) {
     if (paths.length) snapshot = snapshots.snapshot(root, paths, snapRoot);
   }
   const withSnap = (data) => Object.assign({}, data || {}, snapshot ? { snapshot } : {});
+  let result;
   switch (op) {
-    case 'read': return workfs.readFile(root, a.path, a.max_bytes);
-    case 'list_dir': return workfs.listDir(root, a.path || '', a.limit);
-    case 'glob': return workfs.globFiles(root, a.pattern, a.limit);
-    case 'grep': return workfs.grepFiles(root, a.pattern, a);
-    case 'write': return withSnap(workfs.writeFile(root, a.path, a.content, a));
-    case 'edit': return withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all));
-    case 'patch': return withSnap(workfs.applyPatch(root, a.patch));
-    case 'snapshot_list': return snapshots.list(root, snapRoot, a.limit);
-    case 'snapshot_restore': return snapshots.restore(root, a.id, snapRoot, a.paths);
-    case 'project_context': return workfs.projectContext(root, a);
-    case 'vcs_status': return vcs.status(root);
-    case 'vcs_diff': return vcs.diff(root, a);
-    case 'vcs_branch_list': return vcs.branches(root);
-    case 'worktree_list': return vcs.worktreeList(root);
-    case 'worktree_create': return vcs.worktreeCreate(root, a);
-    case 'worktree_remove': return vcs.worktreeRemove(root, a);
+    case 'read': result = workfs.readFile(root, a.path, a.max_bytes); break;
+    case 'list_dir': result = workfs.listDir(root, a.path || '', a.limit); break;
+    case 'glob': result = workfs.globFiles(root, a.pattern, a.limit); break;
+    case 'grep': result = workfs.grepFiles(root, a.pattern, a); break;
+    case 'write': result = withSnap(workfs.writeFile(root, a.path, a.content, a)); break;
+    case 'edit': result = withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all)); break;
+    case 'patch': result = withSnap(workfs.applyPatch(root, a.patch)); break;
+    case 'snapshot_list': result = snapshots.list(root, snapRoot, a.limit); break;
+    case 'snapshot_restore': result = snapshots.restore(root, a.id, snapRoot, a.paths); break;
+    case 'project_context': result = workfs.projectContext(root, a); break;
+    case 'vcs_status': result = await vcs.status(root); break;
+    case 'vcs_diff': result = await vcs.diff(root, a); break;
+    case 'vcs_branch_list': result = await vcs.branches(root); break;
+    case 'worktree_list': result = await vcs.worktreeList(root); break;
+    case 'worktree_create': result = await vcs.worktreeCreate(root, a); break;
+    case 'worktree_remove': result = await vcs.worktreeRemove(root, a); break;
+    case 'plugin_catalog': result = pluginHost ? pluginHost.catalog() : []; break;
+    case 'plugin_tool':
+      if (!pluginHost) throw new Error('plugin host is not loaded');
+      result = await pluginHost.runTool(a.plugin, a.tool, a.args || {}, {
+        workspace: root,
+      });
+      break;
     default: throw new Error('unknown fs op: ' + op);
   }
+  if (changeOps.has(op) && pluginHost) {
+    await pluginHost.runHook('afterChange', {
+      op, args: a, workspace: root, result,
+    });
+  }
+  return result;
+}
+
+async function sendHarnessResult(base, job, exitCode, output, data) {
+  try {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
+    await fetch(base + '/api/assistant/companion/harness/result', {
+      method: 'POST', headers,
+      body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
+    });
+  } catch (_) {}
 }
 
 async function runHarnessJob(base, job) {
@@ -338,13 +372,7 @@ async function runHarnessJob(base, job) {
       data = { error: (e && e.message) || String(e) };
       output = '[error] ' + data.error;
     }
-    try {
-      const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
-      await fetch(base + '/api/assistant/companion/harness/result', {
-        method: 'POST', headers,
-        body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
-      });
-    } catch (_) {}
+    await sendHarnessResult(base, job, exitCode, output, data);
     return;
   }
   const isWin = process.platform === 'win32';
@@ -354,6 +382,15 @@ async function runHarnessJob(base, job) {
     : ['-lc', String(job.command || '')];
   const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
   const timeout = Math.min(120, Math.max(1, Number(job.timeout) || 60)) * 1000;
+  if (pluginHost) {
+    const h = await pluginHost.runHook('beforeCommand', {
+      command: String(job.command || ''), cwd,
+    });
+    if (h && h.allow === false) {
+      exitCode = 1; output = '[blocked by plugin] ' + (h.reason || '');
+      return sendHarnessResult(base, job, exitCode, output, data);
+    }
+  }
   try {
     const r = await execFileAsync(shell, args, {
       cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
@@ -366,13 +403,12 @@ async function runHarnessJob(base, job) {
     if (e.killed) output += '\n[timeout]';
   }
   output = output.slice(0, 20000);
-  try {
-    const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
-    await fetch(base + '/api/assistant/companion/harness/result', {
-      method: 'POST', headers,
-      body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
+  if (pluginHost) {
+    await pluginHost.runHook('afterCommand', {
+      command: String(job.command || ''), cwd, exitCode, output,
     });
-  } catch (_) {}
+  }
+  await sendHarnessResult(base, job, exitCode, output, data);
 }
 async function startHarness(base) {
   stopHarness(base);
@@ -625,6 +661,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     nativeTheme.themeSource = 'dark';
     farmSession = session.fromPartition('persist:farm');
+    pluginHost = plugins.load(path.join(app.getPath('userData'), 'plugins'));
     setupPermissions();
     buildMenu();
     createWindow();

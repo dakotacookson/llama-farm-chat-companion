@@ -157,3 +157,9 @@ test("loads function-style OpenCode plugins", async () => {
   assert.equal(host.catalog().tools[0].tool, "lookup");
   assert.equal((await host.runTool("ocfn", "lookup", { q: "x" }, {})).content, "found:x");
 });
+
+test("effective workspace defaults to home", () => {
+  const { effectiveWorkspace } = require("../lib/util");
+  assert.equal(effectiveWorkspace("", "/home/me"), "/home/me");
+  assert.equal(effectiveWorkspace("  /work ", "/home/me"), "/work");
+});

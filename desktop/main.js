@@ -9,7 +9,7 @@ const os = require('os');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
-const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
+const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
@@ -612,7 +612,7 @@ async function startHarness(base) {
         const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 32000);
-        const workspace = readConfig().workspace || '';
+        const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
         const ident = harnessIdentity();
         const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
           + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')

@@ -1,0 +1,27 @@
+{
+  "name": "llama-farm-chat-companion",
+  "version": "1.0.0",
+  "description": "Desktop companion for the Llama RPC Farm Chat Assistant",
+  "main": "main.js",
+  "author": "dakotacookson",
+  "license": "Apache-2.0",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^31.3.1",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.dakotacookson.llamafarmchat",
+    "productName": "Llama Farm Chat Companion",
+    "asar": true,
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "setup.html", "setup.js"],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "linux": { "target": ["AppImage", "deb"], "category": "Utility" },
+    "win": { "target": ["nsis", "portable"] },
+    "mac": { "target": ["dmg", "zip"], "category": "public.app-category.utilities" }
+  }
+}

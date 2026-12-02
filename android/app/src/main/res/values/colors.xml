@@ -1,0 +1,7 @@
+<resources>
+    <color name="companion_bg">#11151c</color>
+    <color name="companion_surface">#1a202b</color>
+    <color name="companion_accent">#82aaff</color>
+    <color name="companion_text">#e2e8f3</color>
+    <color name="companion_muted">#7b87a3</color>
+</resources>

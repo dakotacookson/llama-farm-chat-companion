@@ -1,0 +1,72 @@
+# Llama Farm Chat Companion
+
+Sideloadable **Android** and desktop (**Windows / Linux / macOS**) companion apps for the
+[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
+
+Both are thin GUI shells: they connect to your farm over LAN or Tailscale, load the farm UI
+straight into the **Chat Assistant**, and hide the rest of the dashboard. The model, tools,
+memory, agents, and files all stay on your farm.
+
+## Download
+
+Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)**:
+
+- **Android**: `llama-farm-chat-companion-android.apk` — sideload it.
+- **Windows**: `...-win-x64.exe` (installer) or portable `.exe`
+- **Linux**: `.AppImage` or `.deb`
+- **macOS**: `.dmg` or `.zip` (unsigned; right-click → Open the first time)
+
+Every push to `main` also uploads build artifacts under **Actions**.
+
+## Connect
+
+1. Make sure the farm is reachable on the same LAN/VPN (e.g. Tailscale `100.x.y.z`).
+2. Enter the farm URL: `http://<ip>:8199` (or `https://...`).
+3. Use either:
+   - an **API key** (`sk-farm-...`) from the farm's Access tab, and/or
+   - your **web login** (username/password).
+
+The app stores the URL + key locally (Android: encrypted SharedPreferences; desktop:
+Electron `safeStorage` when available). The key is never sent anywhere except your farm.
+
+The app injects the key into the farm UI's local storage and opens the Assistant tab.
+Login sessions use the farm's normal session cookie.
+
+## Notes / limitations
+
+- Prefer **Tailscale HTTPS**; plain HTTP is allowed for trusted LANs. Do not expose the farm
+  to the public internet.
+- Android may require enabling **Install unknown apps** for your browser/file manager.
+- macOS builds are unsigned: Gatekeeper needs a right-click → Open first run. Windows
+  SmartScreen may warn; choose "More info → Run anyway".
+- This is a WebView wrapper. Blob-based downloads (some artifact exports) may not trigger a
+  native download in every WebView; use the farm web UI for those if needed.
+- The committed `android/keystore/companion.keystore` is a **public, debug-grade signing key**
+  so sideloaded updates install over each other. It is not a secret and not for Play Store.
+
+## Build
+
+CI builds everything:
+
+- `.github/workflows/android.yml` — Java 17 + Gradle 8.7, `assembleRelease`, APK on tags.
+- `.github/workflows/desktop.yml` — Node 20 + electron-builder on Ubuntu/Windows/macOS.
+
+Local:
+
+```bash
+# Android (requires Android SDK + JDK 17)
+cd android && gradle assembleRelease
+
+# Desktop
+cd desktop && npm ci && npm run dist
+```
+
+Create a tag to publish all assets to a GitHub Release:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+## License
+
+Apache-2.0.

@@ -16,6 +16,12 @@ function pluginDir() {
         beforeChange: (ctx) => ctx.args && ctx.args.path === 'blocked.txt'
           ? { allow: false, reason: 'blocked by test' } : { allow: true },
       },
+      commands: {
+        hello: { description: 'Hello', template: 'Say hello $ARGUMENTS' },
+      },
+      agents: {
+        helper: { name: 'Helper', description: 'Helps', system: 'Be helpful.' },
+      },
       tools: {
         greet: {
           description: 'Greet someone',
@@ -30,7 +36,9 @@ function pluginDir() {
 
 test("loads plugin tools and hooks", async () => {
   const host = plugins.load(pluginDir());
-  assert.equal(host.catalog()[0].tool, "greet");
+  assert.equal(host.catalog().tools[0].tool, "greet");
+  assert.equal(host.catalog().commands[0].name, "plugin-demo-hello");
+  assert.equal(host.catalog().agents[0].id, "plugin-demo-helper");
   const r = await host.runTool("demo", "greet", { name: "Ada" }, {});
   assert.equal(r.content, "hi Ada");
   assert.equal((await host.runHook("beforeChange", { args: { path: "blocked.txt" } })).allow, false);
@@ -39,5 +47,5 @@ test("loads plugin tools and hooks", async () => {
 
 test("disabled plugin is not loaded", () => {
   const host = plugins.load(pluginDir(), ["demo"]);
-  assert.equal(host.catalog().length, 0);
+  assert.equal(host.catalog().tools.length, 0);
 });

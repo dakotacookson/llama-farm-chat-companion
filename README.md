@@ -301,3 +301,16 @@ tests cover the shared URL normalizer. Both run before packaging in release CI.
 ## License
 
 Apache-2.0.
+
+## Recent companion capabilities (2026-12-02)
+
+- Persistent WebSocket harness with automatic HTTP fallback.
+- Workspace defaults to home; change it while connected from the Companion menu.
+- Per-chat workspace/harness restore on the farm side.
+- OpenCode-style plugins without OpenCode installed: local shims for
+  `@opencode-ai/plugin` and `@opencode-ai/sdk`; function-style plugins, commands,
+  session IDs, core events, toasts, tool hooks, and worktree events.
+- Companion `artifacts/` files appear in the Assistant Artifacts tab alongside
+  sandbox artifacts, with batched delete and ZIP download.
+- Android refreshes chats/messages/harness/tasks/artifacts/agents on resume.
+- Batch chat deletion and safer first-message persistence on Android.

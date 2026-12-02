@@ -36,8 +36,8 @@ the farm.
 
 - Clients set a server URL + API key or use the farm web login.
 - Desktop companion sets `farm_companion=1` for the farm origin when its terminal
-  harness is enabled and sends the configured local workspace root on the
-  harness poll. The farm exposes `desktop_agent` / `desktop_agent_connected` /
+  harness is enabled and sends the effective local workspace on the WebSocket
+  (HTTP poll fallback). The farm exposes `desktop_agent` / `desktop_agent_connected` /
   `desktop_agent_workspace` from `/api/assistant/config`; all desktop-agent
   features are gated on those fields.
 - It long-polls
@@ -120,3 +120,32 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
 - Smoke test: `/api/version`, setup/login, Assistant loads, Theme opens farm
   Settings → Theme, and harness terminal commands return output.
 - Do not bypass certificate errors or disable `webSecurity`/sandbox.
+
+## 2026-12-02 transport/plugin/Android update
+
+- **WebSocket harness:** `desktop/main.js` connects to
+  `/api/assistant/companion/harness/ws` with `harness_id`, `harness_name`, and
+  effective workspace. Jobs arrive as `{type:"job"}`, results go back as
+  `{type:"result"}`, and farm events as `{type:"event"}`. After repeated WS
+  failures it falls back to the HTTP poll/result contract. Keep both paths.
+- **Workspace:** blank workspace now means the user home. The companion menu has
+  **Choose workspace…** and **Use home folder as workspace**; both restart the
+  harness so the farm sees the new path. Paths are sent with each poll/job.
+- **Plugins:** sync farm bundle into `userData/farm-plugins`; locally install
+  declared deps with `--ignore-scripts`, sanitize `workspace:`/dev/peer fields,
+  skip `@opencode-ai/sdk` + `@opencode-ai/plugin` deps, and provide shims.
+  Adapter supports function-style plugins, tools, commands, agents, providers,
+  storage, session IDs, context/prompt hooks, `tool.execute.before/after`, core
+  events, toasts, and worktree events. OpenCode runtime is not required.
+- **Artifacts:** `artifacts_list`, `read_many`, `delete_path`, and
+  `delete_paths` harness ops; listing cached 5s. Farm lists companion artifacts
+  alongside sandbox artifacts and can batch delete/ZIP them.
+- **Android:** `onResume` calls `window.farmCompanionResume()` to refresh chats,
+  current messages, harness state, tasks, artifacts, and agents. Android is a
+  WebView only — no native shell harness.
+- **Security/repo:** companion `main` is protected like the farm (PR, 1 review,
+  CODEOWNERS, linear history, no force-push/delete). Keep release workflow
+  green; failures from macOS runner capacity are infrastructure, not code.
+- **Tests added/expanded:** plugin shims/function plugins/events/toasts, terminal
+  shell selection, node runtime asset mapping, VCS worktree path normalization,
+  effective workspace default. CI runs Linux/macOS/Windows.

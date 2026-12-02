@@ -4,8 +4,9 @@ const path = require("path");
 
 function safe(s) { return String(s || "").replace(/[^A-Za-z0-9_-]+/g, "_"); }
 
-function load(dir) {
+function load(dir, disabled = []) {
   const out = [];
+  const off = new Set((disabled || []).map((x) => safe(x)));
   try {
     if (!fs.existsSync(dir)) return { dir, plugins: [], tools: [], catalog: () => [] };
     for (const name of fs.readdirSync(dir)) {
@@ -22,6 +23,7 @@ function load(dir) {
         continue;
       }
       const id = safe(manifest.id || name);
+      if (off.has(id) || off.has(safe(name))) continue;
       const hooks = mod && typeof mod.hooks === "object" ? mod.hooks : {};
       const tools = mod && typeof mod.tools === "object" ? mod.tools : {};
       const definitions = [];
@@ -34,7 +36,10 @@ function load(dir) {
           input_schema: t.inputSchema || { type: "object", properties: {} },
         });
       }
-      out.push({ id, name: manifest.name || name, hooks, tools, definitions, dir: base });
+      out.push({ id, name: manifest.name || name, hooks, tools, definitions,
+                 dir: base,
+                 timeoutMs: Math.max(100, Math.min(600000,
+                   Number(manifest.timeout_ms) || 60000)) });
     }
   } catch (e) { console.error("[plugin] scan failed:", e.message); }
   const tools = out.flatMap((p) => p.definitions);
@@ -66,8 +71,19 @@ function load(dir) {
       const t = p.tools[toolName] || p.tools[Object.keys(p.tools).find(
         (k) => safe(k) === safe(toolName))];
       if (!t || typeof t.run !== "function") throw new Error("plugin tool not found");
-      const r = await t.run(args || {}, ctx || {});
-      return r === undefined ? { content: "" } : r;
+      const timeout = p.timeoutMs || 60000;
+      let timer = null;
+      const timeoutP = new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("plugin tool timed out")), timeout);
+      });
+      try {
+        const r = await Promise.race([
+          Promise.resolve(t.run(args || {}, ctx || {})), timeoutP]);
+        return r === undefined ? { content: "" } : r;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
   };
 }

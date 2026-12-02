@@ -149,7 +149,9 @@ folder per plugin with `plugin.json` and `index.js`. A plugin can add tools
 (namespaced `plugin_<id>_<tool>`) and `beforeChange` / `afterChange` /
 `beforeCommand` / `afterCommand` hooks. Plugin tools go through the desktop
 permission policy. Plugins run as local Node code with the companion's
-privileges — install only trusted plugins. Disable one by removing its folder.
+privileges — install only trusted plugins. Set `plugins_disabled` in the
+companion config to disable IDs, or remove the folder. Plugin tools time out
+after `timeout_ms` (default 60s).
 
 ### Companion polish
 

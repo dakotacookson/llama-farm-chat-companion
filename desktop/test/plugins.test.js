@@ -36,3 +36,8 @@ test("loads plugin tools and hooks", async () => {
   assert.equal((await host.runHook("beforeChange", { args: { path: "blocked.txt" } })).allow, false);
   assert.equal((await host.runHook("beforeChange", { args: { path: "ok.txt" } })).allow, true);
 });
+
+test("disabled plugin is not loaded", () => {
+  const host = plugins.load(pluginDir(), ["demo"]);
+  assert.equal(host.catalog().length, 0);
+});

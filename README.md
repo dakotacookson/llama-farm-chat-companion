@@ -7,6 +7,14 @@ Both are thin GUI shells: they connect to your farm over LAN or Tailscale, load 
 straight into the **Chat Assistant**, and hide the rest of the dashboard. The model, tools,
 memory, agents, and files all stay on your farm.
 
+<p align="center">
+  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="49%">
+  <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="49%">
+</p>
+<p align="center">
+  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="70%">
+</p>
+
 ## Download
 
 Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)**:

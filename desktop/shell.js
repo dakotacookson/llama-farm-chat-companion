@@ -42,7 +42,7 @@ async function connect() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, key, $('harness').checked);
+    const r = await window.companion.connect(url, key, $('harness').checked, $('workspace').value.trim());
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -70,7 +70,7 @@ async function login() {
   if (!u || !p) { setStatus('Enter username and password', 'bad'); return; }
   setBusy(true, 'Signing in…');
   try {
-    const r = await window.companion.login(url, u, p, $('harness').checked);
+    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim());
     if (!r.ok) { setStatus(r.message || 'Login failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -82,13 +82,19 @@ async function noauth() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, '', $('harness').checked);
+    const r = await window.companion.connect(url, '', $('harness').checked, $('workspace').value.trim());
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
     setBusy(false);
   }
 }
+$('workspaceBrowse').addEventListener('click', async () => {
+  try {
+    const p = await window.companion.pickWorkspace();
+    if (p) $('workspace').value = p;
+  } catch (e) { setStatus(e.message || String(e), 'bad'); }
+});
 $('connect').addEventListener('click', connect);
 $('test').addEventListener('click', test);
 $('login').addEventListener('click', login);
@@ -113,6 +119,7 @@ function renderState() {
     if (state.url && !$('url').value) $('url').value = state.url;
     if (state.hasKey) $('key').placeholder = '•••• saved — leave blank to keep';
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
+    if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
     if (state.authMode === 'session') showTab('login');
     if (state.secure === false) {
       setStatus('This OS has no secure key store; the key is stored less safely.', 'warn');

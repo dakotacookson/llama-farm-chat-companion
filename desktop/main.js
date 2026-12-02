@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
-  safeStorage, nativeTheme, screen,
+  safeStorage, nativeTheme, screen, dialog,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -9,6 +9,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom } = require('./lib/util');
+const workfs = require('./lib/workfs');
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -286,7 +287,46 @@ function stopHarness(baseOverride) {
   const base = normalizeUrl(baseOverride || readConfig().url);
   if (base) setCompanionCookie(base, false);
 }
+function runFsJob(job) {
+  const root = job.workspace || readConfig().workspace || '';
+  if (!root) throw new Error('desktop workspace is not configured');
+  if (!fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
+  const op = String(job.op || '');
+  const a = job.args || {};
+  switch (op) {
+    case 'read': return workfs.readFile(root, a.path, a.max_bytes);
+    case 'list_dir': return workfs.listDir(root, a.path || '', a.limit);
+    case 'glob': return workfs.globFiles(root, a.pattern, a.limit);
+    case 'grep': return workfs.grepFiles(root, a.pattern, a);
+    case 'write': return workfs.writeFile(root, a.path, a.content, a);
+    case 'edit': return workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all);
+    case 'patch': return workfs.applyPatch(root, a.patch);
+    default: throw new Error('unknown fs op: ' + op);
+  }
+}
+
 async function runHarnessJob(base, job) {
+  let exitCode = 0;
+  let output = '';
+  let data = null;
+  if (job && job.kind === 'fs') {
+    try {
+      data = runFsJob(job);
+      output = `[fs ${job.op} ok]`;
+    } catch (e) {
+      exitCode = 1;
+      data = { error: (e && e.message) || String(e) };
+      output = '[error] ' + data.error;
+    }
+    try {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
+      await fetch(base + '/api/assistant/companion/harness/result', {
+        method: 'POST', headers,
+        body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
+      });
+    } catch (_) {}
+    return;
+  }
   const isWin = process.platform === 'win32';
   const shell = isWin ? 'powershell.exe' : '/bin/bash';
   const args = isWin
@@ -294,8 +334,6 @@ async function runHarnessJob(base, job) {
     : ['-lc', String(job.command || '')];
   const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
   const timeout = Math.min(120, Math.max(1, Number(job.timeout) || 60)) * 1000;
-  let exitCode = 0;
-  let output = '';
   try {
     const r = await execFileAsync(shell, args, {
       cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
@@ -311,7 +349,8 @@ async function runHarnessJob(base, job) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
     await fetch(base + '/api/assistant/companion/harness/result', {
-      method: 'POST', headers, body: JSON.stringify({ id: job.id, exit_code: exitCode, output }),
+      method: 'POST', headers,
+      body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
     });
   } catch (_) {}
 }
@@ -493,7 +532,14 @@ ipcMain.handle('setup:test', async (_e, { url, key }) => {
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   return testConnection(base, key);
 });
-ipcMain.handle('setup:connect', async (_e, { url, key, harness }) => {
+ipcMain.handle('workspace:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose desktop agent workspace',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return (!r.canceled && r.filePaths && r.filePaths[0]) ? r.filePaths[0] : '';
+});
+ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   const old = readConfig();
@@ -503,19 +549,28 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness }) => {
     if (!t.ok) return t;
   }
   const useHarness = harness !== false;
-  writeConfig({ url: base, authMode: useKey ? 'key' : 'none', key: encryptKey(useKey), harness: useHarness });
+  writeConfig({
+    ...old,
+    url: base, authMode: useKey ? 'key' : 'none',
+    key: encryptKey(useKey), harness: useHarness,
+    workspace: String(workspace || '').trim(),
+  });
   setAuthHeader(base, useKey);
   await applyHarness(base, useHarness);
   showFarm(base);
   return { ok: true, message: 'Connected' };
 });
-ipcMain.handle('setup:login', async (_e, { url, username, password, harness }) => {
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   try {
     await login(base, username, password);
     const useHarness = harness !== false;
-    writeConfig({ url: base, authMode: 'session', harness: useHarness });
+    writeConfig({
+      ...readConfig(),
+      url: base, authMode: 'session', harness: useHarness,
+      workspace: String(workspace || '').trim(), key: {},
+    });
     setAuthHeader(base, '');
     await applyHarness(base, useHarness);
     showFarm(base);

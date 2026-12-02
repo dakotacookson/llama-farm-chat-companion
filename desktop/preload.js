@@ -3,9 +3,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('companion', {
   current: () => ipcRenderer.invoke('setup:current'),
   test: (url, key) => ipcRenderer.invoke('setup:test', { url, key }),
-  connect: (url, apiKey, harness) => ipcRenderer.invoke('setup:connect', { url, apiKey: apiKey, harness: harness }),
-  login: (url, username, password, harness) =>
-    ipcRenderer.invoke('setup:login', { url, username, password, harness: harness }),
+  connect: (url, apiKey, harness, workspace) =>
+    ipcRenderer.invoke('setup:connect', { url, apiKey, harness, workspace }),
+  login: (url, username, password, harness, workspace) =>
+    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace }),
+  pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   reload: () => ipcRenderer.invoke('app:reload'),
   openSetup: () => ipcRenderer.invoke('app:open-setup'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

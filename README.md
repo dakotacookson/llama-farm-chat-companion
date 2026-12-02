@@ -129,6 +129,13 @@ at `360x780`) behave like the companion instead of the raw farm dashboard.
   **Downloads** (MediaStore on Android 10+) instead of being dropped by the
   WebView.
 
+## Desktop agent workspace (desktop)
+
+Choose a **local workspace** on the connection screen. When the harness is
+enabled, the Assistant gets gated file tools (`read`, `glob`, `grep`, `edit`,
+`write`, `patch`) that operate only inside that folder. Web and Android clients
+never receive these tools. Leave the workspace blank for chat-only use.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

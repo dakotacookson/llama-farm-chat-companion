@@ -226,6 +226,14 @@
         <button type="button" class="btn primary" id="login">Sign in</button>
       </div>
 
+      <div class="field" style="margin-top:16px">
+        <label for="workspace">Local workspace (desktop agent)</label>
+        <div style="display:flex; gap:8px">
+          <input id="workspace" placeholder="/path/to/your/repo" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn ghost" id="workspaceBrowse">Browse</button>
+        </div>
+        <div class="hint">File and code tools operate only inside this folder. Leave blank for chat-only.</div>
+      </div>
       <button type="button" class="btn ghost" id="noauth" style="margin-top:10px">Continue without auth (show farm login)</button>
       <label class="check" style="margin-top:16px">
         <input type="checkbox" id="harness" checked>

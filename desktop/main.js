@@ -5,7 +5,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 
-const TOOLBAR_H = 0;
+const TOOLBAR_H = 52;
 let win = null;
 let farmView = null;
 let farmSession = null;
@@ -311,7 +311,7 @@ function createWindow() {
   const winOpts = {
     width: saved.width || 1100, height: saved.height || 820,
     minWidth: 1000, minHeight: 640,
-    show: false, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
+    show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
@@ -321,6 +321,10 @@ function createWindow() {
   if (saved.x != null) winOpts.x = saved.x;
   if (saved.y != null) winOpts.y = saved.y;
   win = new BrowserWindow(winOpts);
+  if (process.platform !== 'darwin') {
+    win.setAutoHideMenuBar(true);
+    win.setMenuBarVisibility(false);
+  }
   win.loadFile('shell.html');
   win.once('ready-to-show', () => {
     if (saved.maximized) win.maximize();
@@ -354,7 +358,6 @@ function buildMenu() {
       label: 'Companion',
       submenu: [
         { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
-        { label: 'Back to chat', accelerator: 'CmdOrCtrl+1', click: () => openChat() },
         { label: 'Farm theme settings', click: () => openTheme() },
         { label: 'Reload farm', click: () => reload() },
         { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },

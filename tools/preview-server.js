@@ -42,11 +42,11 @@ const ANDROID_CSS = `
   }
   #android-chrome .ac-pill {
     display:flex; flex:1; padding:3px; border:1px solid #2a3342;
-    border-radius:20px; background:#1a202b;
+    border-radius:0; background:#1a202b;
   }
   #android-chrome button {
     flex:1; height:34px; padding:0 14px; border:1px solid transparent;
-    border-radius:17px; background:transparent; color:#7b87a3;
+    border-radius:0; background:transparent; color:#7b87a3;
     font:inherit; font-weight:600;
   }
   #android-chrome button.active {

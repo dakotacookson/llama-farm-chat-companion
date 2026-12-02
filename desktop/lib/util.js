@@ -36,4 +36,8 @@ function sessionCookieFrom(res) {
   return hit ? hit.split(';')[0].trim() : null;
 }
 
-module.exports = { normalizeUrl, originOf, sessionCookieFrom };
+function effectiveWorkspace(workspace, home) {
+  return String(workspace || "").trim() || String(home || "");
+}
+
+module.exports = { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace };

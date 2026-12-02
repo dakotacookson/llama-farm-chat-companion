@@ -69,6 +69,14 @@ the farm.
 - Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
   Windows/Linux native menu bar is hidden.
 
+## Desktop plugins
+
+- `desktop/lib/plugins.js` loads user-data `plugins/<id>/plugin.json` +
+  `index.js`; tools are namespaced and hooks are best-effort.
+- Plugins are trusted local Node code; never auto-install or fetch them.
+- Plugin tools are exposed to the farm only in desktop-agent mode and go
+  through the permission policy.
+
 ## Tests
 
 Run and extend these before proposing a change:

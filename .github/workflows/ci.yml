@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: node --check main.js preload.js shell.js lib/util.js lib/companion.js lib/workfs.js lib/snapshots.js lib/vcs.js ../tools/preview-server.js
+      - run: node --check main.js preload.js shell.js lib/util.js lib/companion.js lib/workfs.js lib/snapshots.js lib/vcs.js lib/plugins.js ../tools/preview-server.js
 
   android:
     runs-on: ubuntu-latest

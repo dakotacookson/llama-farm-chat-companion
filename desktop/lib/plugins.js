@@ -46,6 +46,19 @@ function load(dir, disabled = []) {
           plugin: id,
         });
       }
+      const providers = [];
+      const prov = mod.providers || {};
+      for (const [pname, pr] of Object.entries(prov)) {
+        if (!pr || !pr.base_url || !Array.isArray(pr.models)) continue;
+        providers.push({
+          id: 'plugin-' + id + '-' + safe(pname),
+          name: String(pr.name || pname).slice(0, 120),
+          base_url: String(pr.base_url).replace(/\/+$/, '').slice(0, 500),
+          api_key: String(pr.api_key || '').slice(0, 500),
+          models: pr.models.map((m) => String(m).slice(0, 120)).slice(0, 100),
+          context: Number(pr.context) || 32768,
+        });
+      }
       const agents = [];
       for (const [aname, a] of Object.entries(mod.agents || {})) {
         if (!a) continue;
@@ -56,7 +69,7 @@ function load(dir, disabled = []) {
         }));
       }
       out.push({ id, name: manifest.name || name, hooks, tools, definitions,
-                 commands, agents, dir: base,
+                 commands, agents, providers, dir: base,
                  timeoutMs: Math.max(100, Math.min(600000,
                    Number(manifest.timeout_ms) || 60000)) });
     }
@@ -64,12 +77,14 @@ function load(dir, disabled = []) {
   const tools = out.flatMap((p) => p.definitions);
   const commands = out.flatMap((p) => p.commands || []);
   const agents = out.flatMap((p) => p.agents || []);
+  const providers = out.flatMap((p) => p.providers || []);
   return {
     dir,
     plugins: out,
     tools,
     commands,
     agents,
+    providers,
     catalog: () => ({
       tools: tools.map((t) => ({
         id: t.plugin, tool: t.tool, description: t.description,

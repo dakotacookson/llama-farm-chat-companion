@@ -166,6 +166,12 @@ Completed desktop jobs raise a native notification when the window is
 unfocused. Android saves downloads through MediaStore and posts a notification
 with a Share action.
 
+### Plugin providers
+
+A trusted desktop plugin may export OpenAI-compatible `providers` with a base
+URL, key, models, and context. They are merged into the Assistant only while
+the harness is connected.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

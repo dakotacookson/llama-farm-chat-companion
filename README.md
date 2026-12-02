@@ -23,12 +23,13 @@ Every push to `main` also uploads build artifacts under **Actions**.
 
 The desktop app is a single window:
 
-- A local connection/setup screen, then the farm Assistant framed below a slim toolbar.
-- Toolbar: **Chat** and **Theme**. The menu holds Connection settings, Reload farm,
-  Open in browser, and Log out (plus standard Edit/View/Window menus and shortcuts).
-- **Theme** opens the farm's own Settings → Theme panel, so every farm theme, light/dark
-  variant, background, ribbon/glow/opacity setting, animation option, and the custom
-  theme builder is available from the companion.
+- A local connection/setup screen, then the farm Assistant fills the window (no top toolbar).
+- The **Companion menu** has Connection settings (`Ctrl/Cmd+,`), Back to chat
+  (`Ctrl/Cmd+1`), Farm theme settings, Reload farm (`Ctrl/Cmd+R`), Open in browser, and
+  Log out, plus standard Edit/View/Window menus and shortcuts.
+- **Farm theme settings** opens the farm's own Settings → Theme panel, so every farm
+  theme, light/dark variant, background, ribbon/glow/opacity setting, animation option,
+  and the custom theme builder is available from the companion.
 - The window remembers its size/position; loading, offline, and error states are handled
   in the shell.
 

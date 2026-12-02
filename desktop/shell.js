@@ -103,9 +103,6 @@ function renderState() {
   $('errorView').hidden = m !== 'error';
   if (m === 'error') $('errMsg').textContent = state.message || 'The farm did not respond.';
   if (m === 'connected') {
-    $('tbHost').textContent = state.host || state.url || '';
-    $('tbStatus').textContent = state.loading ? 'Loading…' : 'Connected';
-    $('tbDot').classList.toggle('on', !state.loading);
     if (state.accent) document.documentElement.style.setProperty('--accent', state.accent);
   }
   if (m === 'setup') {
@@ -129,7 +126,5 @@ window.companion.current().then((s) => {
   renderState();
 }).catch(() => {});
 
-$('tbChat').addEventListener('click', () => window.companion.openChat());
-$('tbTheme').addEventListener('click', () => window.companion.openTheme());
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());

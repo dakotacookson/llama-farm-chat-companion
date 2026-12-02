@@ -5,7 +5,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 
-const TOOLBAR_H = 52;
+const TOOLBAR_H = 0;
 let win = null;
 let farmView = null;
 let farmSession = null;
@@ -354,6 +354,7 @@ function buildMenu() {
       label: 'Companion',
       submenu: [
         { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
+        { label: 'Back to chat', accelerator: 'CmdOrCtrl+1', click: () => openChat() },
         { label: 'Farm theme settings', click: () => openTheme() },
         { label: 'Reload farm', click: () => reload() },
         { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },

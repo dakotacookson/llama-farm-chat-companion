@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
-  safeStorage, nativeTheme, screen, dialog,
+  safeStorage, nativeTheme, screen, dialog, Notification,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -349,6 +349,20 @@ async function runFsJob(job) {
   return result;
 }
 
+function notifyJob(job, exitCode, output) {
+  try {
+    if (!win || win.isDestroyed() || win.isFocused()) return;
+    if (!Notification.isSupported()) return;
+    const label = job.kind === 'fs'
+      ? ('file ' + (job.op || '')) : ('command');
+    const body = String(output || (exitCode ? '[failed]' : 'done')).slice(0, 140);
+    new Notification({
+      title: 'Companion ' + label + (exitCode ? ' failed' : ' finished'),
+      body,
+    }).show();
+  } catch (_) {}
+}
+
 async function sendHarnessResult(base, job, exitCode, output, data) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
@@ -373,6 +387,9 @@ async function runHarnessJob(base, job) {
       output = '[error] ' + data.error;
     }
     await sendHarnessResult(base, job, exitCode, output, data);
+    if (job.kind === 'fs' && ['write', 'edit', 'patch', 'plugin_tool'].includes(job.op)) {
+      notifyJob(job, exitCode, output);
+    }
     return;
   }
   const isWin = process.platform === 'win32';
@@ -409,6 +426,7 @@ async function runHarnessJob(base, job) {
     });
   }
   await sendHarnessResult(base, job, exitCode, output, data);
+  notifyJob(job, exitCode, output);
 }
 async function startHarness(base) {
   stopHarness(base);
@@ -524,6 +542,10 @@ function buildMenu() {
         { label: 'Farm theme settings', click: () => openTheme() },
         { label: 'Reload farm', click: () => reload() },
         { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },
+        { label: 'Open workspace folder', click: async () => {
+          const ws = readConfig().workspace || '';
+          if (ws) { try { await shell.openPath(ws); } catch (_) {} }
+        } },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },

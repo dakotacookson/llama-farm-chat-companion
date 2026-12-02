@@ -366,7 +366,12 @@ async function ensurePluginDeps(pd, p) {
   const want = String(p.version || p.package || '') + ':' + String(pkg.version || '');
   let have = '';
   try { have = fs.readFileSync(marker, 'utf8').trim(); } catch (_) {}
-  if (have === want && fs.existsSync(path.join(pd, 'node_modules'))) return;
+  const missing = Object.keys(deps).filter((name) => {
+    const depPath = path.join(pd, 'node_modules', ...String(name).split('/'));
+    return !fs.existsSync(depPath);
+  });
+  if (have === want && !missing.length &&
+      fs.existsSync(path.join(pd, 'node_modules'))) return;
   const st = await nodeRuntime.status(app.getPath('userData'));
   if (!st.npm) throw new Error('Node.js/npm is not installed; use Install Node.js');
   await execFileAsync(st.npm, ['install', '--omit=dev', '--ignore-scripts',

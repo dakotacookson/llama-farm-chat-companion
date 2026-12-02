@@ -5,6 +5,19 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const run = promisify(execFile);
 
+function canonicalPath(p) {
+  let r = path.resolve(String(p || ""));
+  try {
+    r = (process.platform === "win32" && fs.realpathSync.native)
+      ? fs.realpathSync.native(r) : fs.realpathSync(r);
+  } catch (_) {}
+  return process.platform === "win32"
+    ? r.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+    : r.replace(/\/+$/, "");
+}
+
+function samePath(a, b) { return canonicalPath(a) === canonicalPath(b); }
+
 async function git(cwd, args) {
   try {
     const r = await run("git", args, { cwd, timeout: 30000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
@@ -89,7 +102,7 @@ async function worktreeCreate(workspace, opts = {}) {
 async function worktreeRemove(workspace, opts = {}) {
   const target = fs.realpathSync(path.resolve(String(opts.path || "")));
   const list = await worktreeList(workspace);
-  if (!list.worktrees.some((w) => fs.realpathSync(w.path) === target)) {
+  if (!list.worktrees.some((w) => samePath(w.path, target))) {
     throw new Error("path is not a registered worktree");
   }
   const args = ["worktree", "remove"];
@@ -99,4 +112,4 @@ async function worktreeRemove(workspace, opts = {}) {
   return { removed: target };
 }
 
-module.exports = { status, diff, branches, worktreeList, worktreeCreate, worktreeRemove };
+module.exports = { status, diff, branches, worktreeList, worktreeCreate, worktreeRemove, samePath, canonicalPath };

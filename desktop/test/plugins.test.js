@@ -132,3 +132,28 @@ test("terminal shell selection covers Windows and Unix", () => {
   assert.equal(t.shellSpec("darwin", (p) => p === "/bin/bash").args[0], "-lc");
   assert.match(t.shellSpec("win32", () => true).wrap("echo hi"), /UTF8/);
 });
+
+test("loads function-style OpenCode plugins", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocfn-"));
+  fs.mkdirSync(path.join(dir, "fn"));
+  fs.writeFileSync(path.join(dir, "fn", "plugin.json"), JSON.stringify({
+    id: "ocfn", name: "Function Plugin", format: "opencode",
+  }));
+  fs.writeFileSync(path.join(dir, "fn", "index.js"), `
+    module.exports = async function plugin(input) {
+      return {
+        tool: {
+          lookup: {
+            description: "Lookup",
+            args: { type: "object", properties: { q: { type: "string" } } },
+            async execute(args) { return { content: "found:" + (args.q || "") }; },
+          },
+        },
+        "experimental.chat.messages.transform": async (_i, out) => out,
+      };
+    };
+  `);
+  const host = await plugins.load(dir);
+  assert.equal(host.catalog().tools[0].tool, "lookup");
+  assert.equal((await host.runTool("ocfn", "lookup", { q: "x" }, {})).content, "found:x");
+});

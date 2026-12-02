@@ -13,15 +13,13 @@ Tailscale, load the Assistant, and hide the rest of the dashboard. Models,
 tools, memory, agents, files, and access control stay on the farm.
 
 <p align="center">
-  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="49%">
-  <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="49%">
+  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="90%">
 </p>
 <p align="center">
-  <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="49%">
-  <img src="docs/img/assistant-agents.png" alt="Assistant Agents panel with sub-agent cards" width="49%">
+  <img src="docs/img/assistant-panels.png" alt="Assistant Tools & Skills panel and Agents cards" width="75%">
 </p>
 <p align="center">
-  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="70%">
+  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="60%">
 </p>
 
 ## Download

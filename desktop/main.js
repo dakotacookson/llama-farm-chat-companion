@@ -313,6 +313,7 @@ function runFsJob(job) {
     case 'patch': return withSnap(workfs.applyPatch(root, a.patch));
     case 'snapshot_list': return snapshots.list(root, snapRoot, a.limit);
     case 'snapshot_restore': return snapshots.restore(root, a.id, snapRoot, a.paths);
+    case 'project_context': return workfs.projectContext(root, a);
     default: throw new Error('unknown fs op: ' + op);
   }
 }

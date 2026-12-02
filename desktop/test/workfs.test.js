@@ -54,3 +54,14 @@ test("snapshots restore edited and created files", () => {
   assert.equal(fs.existsSync(path.join(d, "src", "new.txt")), false);
   assert.equal(s.list(d, snapRoot).snapshots[0].id, first.id);
 });
+
+test("discovers AGENTS.md at root and nested paths", () => {
+  const d = tmp();
+  fs.writeFileSync(path.join(d, "AGENTS.md"), "root rules\n");
+  fs.mkdirSync(path.join(d, "src", "deep"), { recursive: true });
+  fs.writeFileSync(path.join(d, "src", "AGENTS.md"), "src rules\n");
+  const ctx = w.projectContext(d);
+  const paths = ctx.files.map((f) => f.path);
+  assert.ok(paths.includes("AGENTS.md"));
+  assert.ok(paths.includes("src/AGENTS.md"));
+});

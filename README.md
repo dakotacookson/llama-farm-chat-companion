@@ -123,7 +123,10 @@ Open Terminal sandbox.
   locally only while the app is open and the harness is enabled.
 - This is a trusted-device feature: model-generated commands run with your
   user account. Read the toggle text before enabling it.
-- Android keeps using Open Terminal; arbitrary native shells are not exposed.
+- Android keeps using Open Terminal; the companion does not expose a local
+  shell. Android apps can run commands only inside their own UID sandbox
+  (`/system/bin/sh`, app-private storage). Managing the Android system itself
+  needs root, ADB/Shizuku, device-owner, or an OEM API — not a normal app.
 
 ## Connect
 

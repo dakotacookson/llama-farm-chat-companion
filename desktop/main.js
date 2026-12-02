@@ -4,6 +4,10 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 
 const TOOLBAR_H = 52;
 let win = null;
@@ -12,6 +16,8 @@ let farmSession = null;
 let currentState = { mode: 'setup' };
 let accentTimer = null;
 let stateSaveTimer = null;
+let harnessToken = 0;
+let harnessRunning = false;
 
 const COMPANION_JS = `(function(){
   try {
@@ -112,6 +118,7 @@ function setupState() {
     url: cfg.url || '',
     authMode: cfg.authMode || 'none',
     hasKey: !!key,
+    harness: cfg.harness !== false,
     secure: secureStoreAvailable(),
   };
 }
@@ -260,12 +267,14 @@ function showFarm(base) {
   accentTimer = setInterval(readAccent, 2500);
 }
 function showSetup() {
+  stopHarness();
   removeFarmView();
   const s = setupState();
   currentState = Object.assign({}, s, { mode: 'setup' });
   sendState({});
 }
 function showError(message) {
+  stopHarness();
   removeFarmView();
   const s = setupState();
   currentState = { mode: 'error', url: s.url, message: message || 'The farm did not respond.' };
@@ -279,7 +288,103 @@ async function connectSaved(base, cfg) {
   } else {
     setAuthHeader(base, '');
   }
+  await applyHarness(base, cfg.harness !== false);
   showFarm(base);
+}
+
+// ---------- companion terminal harness ----------
+async function setCompanionCookie(base, on) {
+  if (!farmSession || !base) return;
+  try {
+    if (on) {
+      await farmSession.cookies.set({
+        url: base, name: 'farm_companion', value: '1', path: '/', sameSite: 'lax',
+      });
+    } else {
+      await farmSession.cookies.remove(base, 'farm_companion');
+    }
+    try { await farmSession.cookies.flushStore(); } catch (_) {}
+  } catch (_) {}
+}
+async function harnessHeaders(base) {
+  const cfg = readConfig();
+  const key = decryptKey(cfg);
+  if ((cfg.authMode || 'none') === 'key' && key) {
+    return { Authorization: 'Bearer ' + key };
+  }
+  try {
+    const cookies = await farmSession.cookies.get({ url: base, name: 'farm_session' });
+    if (cookies && cookies.length) {
+      return { Cookie: 'farm_session=' + cookies[0].value };
+    }
+  } catch (_) {}
+  return {};
+}
+function stopHarness(baseOverride) {
+  harnessRunning = false;
+  harnessToken++;
+  const base = normalizeUrl(baseOverride || readConfig().url);
+  if (base) setCompanionCookie(base, false);
+}
+async function runHarnessJob(base, job) {
+  const isWin = process.platform === 'win32';
+  const shell = isWin ? 'powershell.exe' : '/bin/bash';
+  const args = isWin
+    ? ['-NoProfile', '-NonInteractive', '-Command', String(job.command || '')]
+    : ['-lc', String(job.command || '')];
+  const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
+  const timeout = Math.min(120, Math.max(1, Number(job.timeout) || 60)) * 1000;
+  let exitCode = 0;
+  let output = '';
+  try {
+    const r = await execFileAsync(shell, args, {
+      cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+    });
+    output = String(r.stdout || '');
+    if (r.stderr) output += '\n' + String(r.stderr);
+  } catch (e) {
+    exitCode = typeof e.code === 'number' ? e.code : 1;
+    output = String(e.stdout || '') + String(e.stderr || '');
+    if (e.killed) output += '\n[timeout]';
+  }
+  output = output.slice(0, 20000);
+  try {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
+    await fetch(base + '/api/assistant/companion/harness/result', {
+      method: 'POST', headers, body: JSON.stringify({ id: job.id, exit_code: exitCode, output }),
+    });
+  } catch (_) {}
+}
+async function startHarness(base) {
+  stopHarness(base);
+  await setCompanionCookie(base, true);
+  harnessRunning = true;
+  const token = harnessToken;
+  (async () => {
+    while (harnessRunning && token === harnessToken) {
+      try {
+        const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 32000);
+        const r = await fetch(base + '/api/assistant/companion/harness/poll?timeout=20', {
+          method: 'POST', headers, body: '{}', signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!r.ok) throw new Error('poll HTTP ' + r.status);
+        const data = await r.json().catch(() => ({}));
+        const job = data && data.job;
+        if (job && job.id) await runHarnessJob(base, job);
+      } catch (_) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  })();
+}
+async function applyHarness(base, on) {
+  stopHarness(base);
+  if (!base) return;
+  if (on) await startHarness(base);
+  else await setCompanionCookie(base, false);
 }
 
 // ---------- window ----------
@@ -413,7 +518,7 @@ async function logout() {
     });
   } catch (_) {}
   const cfg = readConfig();
-  writeConfig({ url: cfg.url || '', authMode: 'none' });
+  writeConfig({ url: cfg.url || '', authMode: 'none', harness: false });
   setAuthHeader('', '');
   showSetup();
 }
@@ -425,7 +530,7 @@ ipcMain.handle('setup:test', async (_e, { url, key }) => {
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   return testConnection(base, key);
 });
-ipcMain.handle('setup:connect', async (_e, { url, key }) => {
+ipcMain.handle('setup:connect', async (_e, { url, key, harness }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   const old = readConfig();
@@ -434,18 +539,22 @@ ipcMain.handle('setup:connect', async (_e, { url, key }) => {
     const t = await testConnection(base, useKey);
     if (!t.ok) return t;
   }
-  writeConfig({ url: base, authMode: useKey ? 'key' : 'none', key: encryptKey(useKey) });
+  const useHarness = harness !== false;
+  writeConfig({ url: base, authMode: useKey ? 'key' : 'none', key: encryptKey(useKey), harness: useHarness });
   setAuthHeader(base, useKey);
+  await applyHarness(base, useHarness);
   showFarm(base);
   return { ok: true, message: 'Connected' };
 });
-ipcMain.handle('setup:login', async (_e, { url, username, password }) => {
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   try {
     await login(base, username, password);
-    writeConfig({ url: base, authMode: 'session' });
+    const useHarness = harness !== false;
+    writeConfig({ url: base, authMode: 'session', harness: useHarness });
     setAuthHeader(base, '');
+    await applyHarness(base, useHarness);
     showFarm(base);
     return { ok: true, message: 'Logged in' };
   } catch (e) {

@@ -42,7 +42,7 @@ async function connect() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, key);
+    const r = await window.companion.connect(url, key, $('harness').checked);
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -70,7 +70,7 @@ async function login() {
   if (!u || !p) { setStatus('Enter username and password', 'bad'); return; }
   setBusy(true, 'Signing in…');
   try {
-    const r = await window.companion.login(url, u, p);
+    const r = await window.companion.login(url, u, p, $('harness').checked);
     if (!r.ok) { setStatus(r.message || 'Login failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -82,7 +82,7 @@ async function noauth() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, '');
+    const r = await window.companion.connect(url, '', $('harness').checked);
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -111,6 +111,7 @@ function renderState() {
   if (m === 'setup') {
     if (state.url && !$('url').value) $('url').value = state.url;
     if (state.hasKey) $('key').placeholder = '•••• saved — leave blank to keep';
+    if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.authMode === 'session') showTab('login');
     if (state.secure === false) {
       setStatus('This OS has no secure key store; the key is stored less safely.', 'warn');

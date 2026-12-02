@@ -37,6 +37,21 @@ access; the API key is attached to farm requests as a Bearer header (never writt
 the page DOM), permissions are origin-scoped, external links open in your browser, and
 certificate errors are never bypassed.
 
+## Native terminal harness (desktop)
+
+The desktop companion can be the Assistant's terminal instead of the farm's
+Open Terminal Docker sandbox.
+
+- Enable **Use this device as the terminal harness** on the connection screen.
+- When enabled, the companion sets `farm_companion=1` for the farm origin and
+  long-polls the farm for terminal jobs; `run_terminal` then executes on **this
+  computer** (PowerShell on Windows, bash on Linux/macOS) and returns the output.
+- Disable it to fall back to the farm's Open Terminal sandbox. Commands run
+  locally only while the app is open and the harness is enabled.
+- This is intentionally a trusted-device feature: model-generated commands run
+  with your user account. Review the toggle text before enabling.
+- Android keeps using Open Terminal (arbitrary native shells are not exposed).
+
 ## Connect
 
 1. Make sure the farm is reachable on the same LAN/VPN (e.g. Tailscale `100.x.y.z`).

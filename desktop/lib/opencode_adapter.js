@@ -49,12 +49,26 @@ function normalizeTool(def, pluginId) {
   };
 }
 
-function noopClient() {
+function noopClient(notify, pathBits = []) {
   const fn = function () { return Promise.resolve({}); };
   return new Proxy(fn, {
     get(_t, key) {
       if (key === "then") return undefined;
-      return noopClient();
+      if (pathBits.length === 1 && pathBits[0] === "tui" &&
+          key === "showToast") {
+        return (toast) => {
+          try {
+            notify({
+              title: String((toast || {}).title || "Plugin"),
+              message: String((toast || {}).message || ""),
+              variant: String((toast || {}).variant || "info"),
+            });
+          } catch (_) {}
+          return Promise.resolve({});
+        };
+      }
+      if (key === "_client") return {};
+      return noopClient(notify, pathBits.concat(String(key)));
     },
     apply() { return Promise.resolve({}); },
   });
@@ -87,7 +101,7 @@ function fromOpenCodeMessages(messages) {
   });
 }
 
-async function load(base, manifest, mod, pluginId) {
+async function load(base, manifest, mod, pluginId, options = {}) {
   const tools = new Map();
   const agents = new Map();
   const providers = new Map();
@@ -202,16 +216,18 @@ async function load(base, manifest, mod, pluginId) {
   };
   const plugin = (mod && (mod.default || mod.Plugin)) || mod;
   const pluginCommands = [];
+  const eventHandlers = [];
+  const notify = typeof options.notify === "function" ? options.notify : () => {};
   if (plugin && typeof plugin.setup === "function") {
     await plugin.setup(ctx);
   } else if (typeof plugin === "function") {
     const hooksOut = await plugin({
-      client: noopClient(),
+      client: noopClient(notify),
       app: ctx.app,
       project: { id: pluginId, directory: base },
       worktree: base,
       directory: base,
-      $: noopClient(),
+      $: noopClient(notify),
     });
     const out = hooksOut && typeof hooksOut === "object" ? hooksOut : {};
     for (const [name, def] of Object.entries(out.tool || {})) {
@@ -241,6 +257,7 @@ async function load(base, manifest, mod, pluginId) {
         });
       }
     }
+    if (typeof out.event === "function") eventHandlers.push(out.event);
   } else if (plugin && typeof plugin === "object") {
     for (const [name, def] of Object.entries(plugin.tool || {})) {
       const n = hooksTool(Object.assign({ name }, def), pluginId);
@@ -265,6 +282,13 @@ async function load(base, manifest, mod, pluginId) {
     definitions,
     commands: pluginCommands,
     agents: [...agents.values()],
+    async emitEvent(event) {
+      for (const fn of eventHandlers) {
+        try { await fn({ event }); } catch (e) {
+          console.error("[plugin]", pluginId, "event failed:", e.message);
+        }
+      }
+    },
     providers: [...providers.values()],
     dir: base,
     timeoutMs: Number(manifest.timeout_ms) || 60000,

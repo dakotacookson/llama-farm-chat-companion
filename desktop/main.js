@@ -440,7 +440,8 @@ async function syncFarmPlugins(base) {
         try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch (_) {}
       }
     }
-    pluginHost = await plugins.load(dir, readConfig().plugins_disabled || []);
+    pluginHost = await plugins.load(dir, readConfig().plugins_disabled || [],
+      { notify: pluginNotify });
   } catch (e) {
     console.error('[plugin] farm sync failed:', e.message);
   }
@@ -559,9 +560,34 @@ async function sendHarnessResult(base, job, exitCode, output, data) {
   } catch (_) {}
 }
 
+function pluginNotify(toast) {
+  try {
+    if (!Notification.isSupported()) return;
+    new Notification({
+      title: String((toast || {}).title || "Companion plugin"),
+      body: String((toast || {}).message || "").slice(0, 300),
+    }).show();
+  } catch (_) {}
+}
+
+async function emitPluginEvent(event) {
+  if (!pluginHost) return;
+  try { await pluginHost.emitEvent(event); } catch (_) {}
+}
+
 async function runHarnessJob(base, job, sendFn = null) {
   const reply = sendFn || ((j, code, out, data) =>
     sendHarnessResult(base, j, code, out, data));
+  const toolName = job && job.kind === 'fs'
+    ? String(job.op || 'fs') : 'terminal';
+  const eventBase = {
+    sessionID: String((job && job.session_id) || 'farm'),
+    callID: String((job && job.id) || ''),
+    tool: toolName,
+    args: (job && job.args) || (job && job.command
+      ? { command: job.command } : {}),
+  };
+  await emitPluginEvent({ type: 'tool.execute.before', properties: eventBase });
   let exitCode = 0;
   let output = '';
   let data = null;
@@ -573,6 +599,15 @@ async function runHarnessJob(base, job, sendFn = null) {
       exitCode = 1;
       data = { error: (e && e.message) || String(e) };
       output = '[error] ' + data.error;
+    }
+    await emitPluginEvent({ type: 'tool.execute.after',
+      properties: Object.assign({}, eventBase, { exitCode, output: String(output).slice(0, 2000) }) });
+    if (job.op === 'worktree_create' && exitCode === 0) {
+      await emitPluginEvent({ type: 'worktree.created',
+        properties: { path: (data || {}).path || '' } });
+    } else if (job.op === 'worktree_remove' && exitCode === 0) {
+      await emitPluginEvent({ type: 'worktree.removed',
+        properties: { path: (job.args || {}).path || '' } });
     }
     await reply(job, exitCode, output, data);
     if (job.kind === 'fs' && ['write', 'edit', 'patch', 'plugin_tool'].includes(job.op)) {
@@ -590,6 +625,8 @@ async function runHarnessJob(base, job, sendFn = null) {
     });
     if (h && h.allow === false) {
       exitCode = 1; output = '[blocked by plugin] ' + (h.reason || '');
+      await emitPluginEvent({ type: 'tool.execute.after',
+        properties: Object.assign({}, eventBase, { exitCode, output }) });
       return reply(job, exitCode, output, data);
     }
   }
@@ -610,6 +647,9 @@ async function runHarnessJob(base, job, sendFn = null) {
       command: String(job.command || ''), cwd, exitCode, output,
     });
   }
+  await emitPluginEvent({ type: 'tool.execute.after',
+    properties: Object.assign({}, eventBase, { exitCode,
+      output: String(output).slice(0, 2000) }) });
   await reply(job, exitCode, output, data);
   notifyJob(job, exitCode, output);
 }
@@ -985,7 +1025,8 @@ if (!gotLock) {
     nativeTheme.themeSource = 'dark';
     nodeRuntime.applyPath(app.getPath('userData'));
     farmSession = session.fromPartition('persist:farm');
-    pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || []);
+    pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || [],
+      { notify: pluginNotify });
     setupPermissions();
     buildMenu();
     createWindow();

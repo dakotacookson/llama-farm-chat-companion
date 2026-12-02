@@ -15,6 +15,7 @@ Open **[Releases](https://github.com/dakotacookson/llama-farm-chat-companion/rel
 - **Windows**: `...-win-x64.exe` (installer) or portable `.exe`
 - **Linux**: `.AppImage` or `.deb`
 - **macOS**: `.dmg` or `.zip` (unsigned; right-click → Open the first time)
+- **Raspberry Pi / ARM64 Linux**: `...-linux-arm64.AppImage` or `.deb` (64-bit OS)
 
 Every push to `main` also uploads build artifacts under **Actions**.
 
@@ -31,6 +32,22 @@ Electron `safeStorage` when available). The key is never sent anywhere except yo
 
 The app injects the key into the farm UI's local storage and opens the Assistant tab.
 Login sessions use the farm's normal session cookie.
+
+## Raspberry Pi / ARM64 Linux
+
+The desktop companion also ships a **64-bit Linux ARM64** build for Raspberry Pi 4/5
+(and other arm64 SBCs), mirroring the farm's arm64 support.
+
+- Use a **64-bit** OS (Raspberry Pi OS 64-bit / Trixie or Bookworm). 32-bit armhf is
+  not supported by the current Electron runtime.
+- Download `...-linux-arm64.AppImage`, `chmod +x` it and run, or install the `.deb`:
+  `sudo apt install ./llama-farm-chat-companion_*_arm64.deb`.
+- A Pi is a GUI companion only (Electron's Chromium). On a headless Pi, use the farm
+  web UI or an Android device instead. Tailscale on the Pi works the same way.
+- An Android phone/tablet (ARM) uses the same universal APK — it has no native libs.
+
+The main farm app's own ARM/Pi notes (engine RPC peers, arm64 prebuilts, glibc rules)
+are separate; this repo only needs the 64-bit Electron runtime.
 
 ## Notes / limitations
 

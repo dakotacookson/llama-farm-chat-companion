@@ -157,6 +157,13 @@ The desktop menu can open the selected workspace folder, and completed desktop
 writes/edits/plugin jobs raise a native notification when the window is not
 focused.
 
+### Workspace browser, diffs, notifications
+
+Desktop agent tools include git status/diff and a read-only workspace browser.
+Completed desktop jobs raise a native notification when the window is
+unfocused. Android saves downloads through MediaStore and posts a notification
+with a Share action.
+
 ## Native terminal harness (desktop)
 
 The desktop companion can be the Assistant's terminal instead of the farm's

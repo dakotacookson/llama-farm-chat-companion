@@ -351,6 +351,15 @@ async function ensurePluginDeps(pd, p) {
   if (!pkg) return;
   const deps = Object.assign({}, pkg.dependencies || {}, pkg.optionalDependencies || {});
   if (!p.npm_install && !Object.keys(deps).length) return;
+  const clean = Object.assign({}, pkg);
+  for (const key of ["devDependencies", "peerDependencies", "scripts",
+    "workspaces", "packageManager"]) delete clean[key];
+  for (const group of ["dependencies", "optionalDependencies"]) {
+    if (!clean[group]) continue;
+    clean[group] = Object.fromEntries(Object.entries(clean[group])
+      .filter(([, v]) => !String(v).startsWith("workspace:")));
+  }
+  try { fs.writeFileSync(pkgPath, JSON.stringify(clean, null, 2)); } catch (_) {}
   const marker = path.join(pd, '.farm-npm-installed');
   const want = String(p.version || p.package || '') + ':' + String(pkg.version || '');
   let have = '';

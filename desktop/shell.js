@@ -7,7 +7,7 @@ function setStatus(msg, cls) {
   statusEl.className = 'status' + (cls ? ' ' + cls : '');
 }
 function setBusy(on, msg) {
-  ['connect', 'test', 'login', 'noauth'].forEach((id) => {
+  ['login', 'noauth'].forEach((id) => {
     const b = $(id);
     if (b) b.disabled = on;
   });
@@ -16,52 +16,10 @@ function setBusy(on, msg) {
 function normalizeUrl(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
-  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
   return s.replace(/\/+$/, '');
 }
-function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === name);
-  });
-  $('pane-key').hidden = name !== 'key';
-  $('pane-login').hidden = name !== 'login';
-}
-document.querySelectorAll('.tabs button').forEach((b) => {
-  b.addEventListener('click', () => showTab(b.dataset.tab));
-});
-$('reveal').addEventListener('click', () => {
-  const k = $('key');
-  const show = k.type === 'password';
-  k.type = show ? 'text' : 'password';
-  $('reveal').textContent = show ? 'hide' : 'show';
-});
 
-async function connect() {
-  const url = normalizeUrl($('url').value);
-  const key = $('key').value.trim();
-  if (!url) { setStatus('Enter a server URL', 'bad'); return; }
-  setBusy(true, 'Connecting…');
-  try {
-    const r = await window.companion.connect(url, key, $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
-    if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
-  } catch (e) {
-    setStatus(e.message || String(e), 'bad');
-    setBusy(false);
-  }
-}
-async function test() {
-  const url = normalizeUrl($('url').value);
-  const key = $('key').value.trim();
-  if (!url) { setStatus('Enter a server URL', 'bad'); return; }
-  setBusy(true, 'Testing…');
-  try {
-    const r = await window.companion.test(url, key, $('tlsPin').value.trim());
-    setStatus(r.message || (r.ok ? 'Connected' : 'Failed'), r.ok ? 'ok' : 'bad');
-  } catch (e) {
-    setStatus(e.message || String(e), 'bad');
-  }
-  setBusy(false);
-}
 async function login() {
   const url = normalizeUrl($('url').value);
   const u = $('username').value.trim();
@@ -70,7 +28,7 @@ async function login() {
   if (!u || !p) { setStatus('Enter username and password', 'bad'); return; }
   setBusy(true, 'Signing in…');
   try {
-    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
+    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim(), '');
     if (!r.ok) { setStatus(r.message || 'Login failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -82,7 +40,7 @@ async function noauth() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, '', $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
+    const r = await window.companion.connect(url, '', $('harness').checked, $('workspace').value.trim(), '');
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -95,24 +53,8 @@ $('workspaceBrowse').addEventListener('click', async () => {
     if (p) $('workspace').value = p;
   } catch (e) { setStatus(e.message || String(e), 'bad'); }
 });
-$('connect').addEventListener('click', connect);
-$('pair-copy')?.addEventListener('click', async () => {
-  const link = window.companion.pairLink({
-    url: normalizeUrl($('url').value),
-    key: $('key').value.trim(),
-    harness: $('harness').checked,
-    workspace: $('workspace').value.trim(),
-    pin: $('tlsPin').value.trim(),
-  });
-  try {
-    await navigator.clipboard.writeText(link);
-    setStatus('Pairing link copied', 'ok');
-  } catch (_) { setStatus(link, 'ok'); }
-});
-$('test').addEventListener('click', test);
 $('login').addEventListener('click', login);
 $('noauth').addEventListener('click', noauth);
-$('key').addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
 $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 
 async function refreshNode() {
@@ -179,18 +121,13 @@ function renderState() {
   }
   if (m === 'setup') {
     if (state.url && !$('url').value) $('url').value = state.url;
-    if (state.hasKey) $('key').placeholder = '•••• saved — leave blank to keep';
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
-    if (state.pin && $('tlsPin') && !$('tlsPin').value) $('tlsPin').value = state.pin;
     if (state.pair) {
       if (!$('url').value && state.pair.url) $('url').value = state.pair.url;
-      if (!$('key').value && state.pair.key) $('key').value = state.pair.key;
       if (!$('workspace').value && state.pair.workspace) $('workspace').value = state.pair.workspace;
-      if (!$('tlsPin').value && state.pair.pin) $('tlsPin').value = state.pair.pin;
       if ($('harness')) $('harness').checked = state.pair.harness !== false;
     }
-    if (state.authMode === 'session') showTab('login');
     if (state.secure === false) {
       setStatus('This OS has no secure key store; the key is stored less safely.', 'warn');
     }

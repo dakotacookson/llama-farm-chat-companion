@@ -241,7 +241,7 @@
       <p class="lede">A focused window into your Llama RPC Farm Harness.
         Your models, tools, memory, agents, and files stay on your farm; this app is the glass.</p>
       <ul class="features">
-        <li><span class="dot">01</span><span>Connect over LAN or Tailscale with an API key or web login.</span></li>
+        <li><span class="dot">01</span><span>Connect over LAN or Tailscale with your farm login.</span></li>
         <li><span class="dot">02</span><span>Chat with streaming Markdown, code, diagrams, tools, and sub-agents.</span></li>
         <li><span class="dot">03</span><span>The key stays encrypted on this machine. Nothing is sent anywhere else.</span></li>
       </ul>
@@ -250,12 +250,7 @@
 
     <section class="card">
       <h2>Connect to your farm</h2>
-      <p class="sub">Enter the farm URL, then use an API key or sign in.</p>
-
-      <div class="tabs" role="tablist">
-        <button type="button" class="active" data-tab="key" role="tab">API key</button>
-        <button type="button" data-tab="login" role="tab">Sign in</button>
-      </div>
+      <p class="sub">Enter the farm URL and sign in.</p>
 
       <div class="field">
         <label for="url">Server URL</label>
@@ -263,25 +258,7 @@
         <div class="hint">Tailscale (100.x.y.z) or LAN IP. Port 8199 is the farm UI.</div>
       </div>
 
-      <div class="field">
-        <label for="tlsPin">TLS fingerprint (optional)</label>
-        <input id="tlsPin" placeholder="SHA-256 certificate fingerprint" autocomplete="off" spellcheck="false">
-        <div class="hint">Only needed for a self-signed farm certificate. Pairing links can fill this automatically.</div>
-      </div>
-
-      <div id="pane-key" class="pane">
-        <div class="field">
-          <label for="key">API key</label>
-          <input id="key" type="password" placeholder="sk-farm-..." autocomplete="off" spellcheck="false">
-          <button type="button" class="reveal" id="reveal" aria-label="Show API key">show</button>
-        </div>
-        <div class="row">
-          <button type="button" class="btn primary" id="connect">Connect</button>
-          <button type="button" class="btn ghost" id="test">Test</button>
-        </div>
-      </div>
-
-      <div id="pane-login" class="pane" hidden>
+      <div class="pane">
         <div class="field">
           <label for="username">Username</label>
           <input id="username" autocomplete="username" spellcheck="false">
@@ -302,7 +279,6 @@
         <div class="hint">File and code tools operate only inside this folder. Leave blank to use your home folder; pick a folder to restrict file tools.</div>
       </div>
       <button type="button" class="btn ghost" id="noauth" style="margin-top:10px">Continue without auth (show farm login)</button>
-      <button type="button" class="btn ghost" id="pair-copy" aria-label="Copy pairing link" style="margin-top:10px">Copy pairing link</button>
       <label class="check" style="margin-top:16px">
         <input type="checkbox" id="harness" checked>
         <span>Use this device as the terminal harness</span>

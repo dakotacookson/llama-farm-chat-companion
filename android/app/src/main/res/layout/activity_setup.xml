@@ -23,7 +23,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Connect to your farm over HTTPS (Tailscale or a pinned self-signed certificate). Use an API key or a web login."
+            android:text="Connect to your farm and log in. The HTTPS certificate is trusted on first use and pinned after that."
             android:textColor="@color/companion_muted"
             android:textSize="14sp" />
 
@@ -44,46 +44,6 @@
             android:maxLines="1"
             android:textColor="@color/companion_text"
             android:textColorHint="@color/companion_muted" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="TLS fingerprint (optional)" />
-
-        <EditText
-            android:id="@+id/tlsPin"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="SHA-256 certificate fingerprint"
-            android:inputType="text"
-            android:maxLines="1"
-            android:textColor="@color/companion_text"
-            android:textColorHint="@color/companion_muted" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:text="API key (optional)"
-            android:textColor="@color/companion_text" />
-
-        <EditText
-            android:id="@+id/apiKey"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="sk-farm-..."
-            android:inputType="textPassword"
-            android:maxLines="1"
-            android:textColor="@color/companion_text"
-            android:textColorHint="@color/companion_muted" />
-
-        <Button
-            android:id="@+id/connectKey"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="Connect with API key" />
 
         <TextView
             android:layout_width="wrap_content"

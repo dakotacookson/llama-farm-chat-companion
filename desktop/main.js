@@ -28,6 +28,7 @@ const TOOLBAR_H = 52;
 let win = null;
 let farmView = null;
 let farmViewDetached = false;
+let farmKeyInjected = false;
 let farmSession = null;
 let currentState = { mode: 'setup' };
 let accentTimer = null;
@@ -42,6 +43,13 @@ const SERVICE_MODE = process.argv.includes('--service') ||
 const HIDDEN_START = process.argv.includes('--hidden');
 let tray = null;
 
+function debugLog(msg) {
+  try {
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.appendFileSync(userPath("debug.log"),
+      new Date().toISOString() + " " + String(msg) + "\n");
+  } catch (_) {}
+}
 function serviceStatusPath() { return userPath('service.json'); }
 function serviceActive() {
   try {
@@ -88,7 +96,8 @@ async function handlePairUrl(raw) {
   if (!p) return;
   if (p.pair && p.url) {
     try {
-      const r = await fetch(p.url.replace(/\/+$/, '') +
+      applyCertificatePin(p.url, p.pin || "");
+      const r = await farmSession.fetch(p.url.replace(/\/+$/, '') +
         '/api/companion/pair/exchange', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: p.pair }),
@@ -97,7 +106,27 @@ async function handlePairUrl(raw) {
         const d = await r.json();
         p.url = d.url || p.url;
         p.key = d.key || p.key;
+        p.pin = d.pin || p.pin || '';
       }
+    } catch (_) {}
+  }
+  if (p.url && p.key) {
+    try {
+      applyCertificatePin(p.url, p.pin || "");
+      const old = readConfig();
+      writeConfig(Object.assign({}, old, {
+        url: p.url,
+        pin_sha256: p.pin || old.pin_sha256 || '',
+        authMode: 'key',
+        key: encryptKey(p.key),
+        harness: p.harness !== false,
+        workspace: String(p.workspace || old.workspace || '').trim(),
+      }));
+      setAuthHeader(p.url, p.key);
+      if (!serviceActive()) await applyHarness(p.url, p.harness !== false);
+      pendingPair = null;
+      showFarm(p.url);
+      return;
     } catch (_) {}
   }
   pendingPair = p;
@@ -142,9 +171,15 @@ function pushNotification(n) {
     }
   } catch (_) {}
 }
+function readJsonFile(file, fallback) {
+  try {
+    let text = fs.readFileSync(file, 'utf8');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    return JSON.parse(text);
+  } catch (_) { return fallback; }
+}
 function readConfig() {
-  try { return JSON.parse(fs.readFileSync(userPath('config.json'), 'utf8')); }
-  catch (_) { return {}; }
+  return readJsonFile(userPath('config.json'), {});
 }
 function writeConfig(cfg) {
   try {
@@ -186,8 +221,74 @@ function decryptKey(cfg) {
   }
   return cfg.key.plain || '';
 }
+function sharedAuthPath() {
+  try { return path.join(app.getPath('appData'), 'llama-farm', 'auth.json'); }
+  catch (_) { return ''; }
+}
+function readSharedAuth() {
+  return readJsonFile(sharedAuthPath(), {});
+}
+function writeSharedAuth(base, key, pin) {
+  const p = sharedAuthPath();
+  if (!p || !key) return;
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify({
+      url: normalizeUrl(base), key, pin_sha256: String(pin || ''),
+      updated: new Date().toISOString(),
+    }, null, 2), { mode: 0o600 });
+  } catch (_) {}
+}
+function clearSharedAuth() {
+  try { fs.unlinkSync(sharedAuthPath()); } catch (_) {}
+}
+function effectiveKey(cfg) {
+  const shared = readSharedAuth();
+  if (shared.key && normalizeUrl(shared.url) === normalizeUrl(cfg && cfg.url)) {
+    return String(shared.key);
+  }
+  return decryptKey(cfg);
+}
 function secureStoreAvailable() {
   try { return safeStorage.isEncryptionAvailable(); } catch (_) { return false; }
+}
+
+let sharedAuthKey = "";
+let sharedAuthTimer = null;
+async function importSharedAuth() {
+  const shared = readSharedAuth();
+  if (!shared.key || shared.key === sharedAuthKey) return;
+  const cfg = readConfig();
+  if (normalizeUrl(shared.url) !== normalizeUrl(cfg.url)) return;
+  sharedAuthKey = String(shared.key);
+  cfg.authMode = 'key';
+  cfg.key = encryptKey(shared.key);
+  if (!cfg.pin_sha256 && shared.pin_sha256) cfg.pin_sha256 = String(shared.pin_sha256);
+  writeConfig(cfg);
+  debugLog("imported shared auth");
+  const base = normalizeUrl(cfg.url);
+  setAuthHeader(base, shared.key);
+  if (currentState.mode === 'connected') {
+    farmKeyInjected = false;
+    reload();
+  } else {
+    await connectSaved(base, cfg);
+  }
+}
+function startSharedAuthWatch() {
+  const authPath = sharedAuthPath();
+  if (!authPath) return;
+  const dir = path.dirname(authPath);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+  const kick = () => {
+    clearTimeout(sharedAuthTimer);
+    sharedAuthTimer = setTimeout(() => { importSharedAuth().catch(() => {}); }, 150);
+  };
+  try { fs.watch(dir, { persistent: false }, (_e, name) => {
+    if (!name || String(name) === path.basename(authPath)) kick();
+  }); } catch (_) {}
+  const shared = readSharedAuth();
+  if (shared.key) sharedAuthKey = String(shared.key);
 }
 
 // ---------- URL validation ----------
@@ -213,7 +314,7 @@ function sendState(patch) {
 }
 function setupState() {
   const cfg = readConfig();
-  const key = decryptKey(cfg);
+  const key = effectiveKey(cfg);
   return {
     mode: currentState.mode || 'setup',
     url: cfg.url || '',
@@ -272,19 +373,49 @@ function certificatePin(request) {
 }
 
 function applyCertificatePin(base, pin) {
-  const want = normalizePin(pin);
+  let want = normalizePin(pin);
   let host = "";
   try { host = new URL(base).hostname; } catch (_) {}
-  const proc = want ? (request, callback) => {
+  const isHttps = /^https:/i.test(String(base || ""));
+  const proc = !isHttps ? null : (request, callback) => {
     if (host && request.hostname && request.hostname !== host) {
       callback(-3);
       return;
     }
-    callback(certificatePin(request) === want ? 0 : -2);
-  } : null;
+    const got = certificatePin(request);
+    if (!got) { callback(-2); return; }
+    if (!want) {
+      // Trust-on-first-use: accept the first certificate for this host,
+      // then persist its fingerprint so later connections are strict.
+      try {
+        const cfg = readConfig();
+        if (!cfg.pin_sha256) {
+          cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
+          writeConfig(cfg);
+          debugLog("TOFU pin " + cfg.pin_sha256);
+        }
+        want = normalizePin(cfg.pin_sha256);
+      } catch (_) {}
+      callback(0);
+      return;
+    }
+    callback(got === want ? 0 : -2);
+  };
   for (const sess of [farmSession, session.defaultSession]) {
     try { sess.setCertificateVerifyProc(proc); } catch (_) {}
   }
+}
+
+function pinTlsOptions(base) {
+  const pin = normalizePin(readConfig().pin_sha256);
+  if (!pin || !/^https:/i.test(String(base || ""))) return {};
+  return {
+    rejectUnauthorized: false,
+    checkServerIdentity: (_host, cert) => {
+      const got = normalizePin(cert && (cert.fingerprint256 || cert.fingerprint));
+      return got === pin ? undefined : new Error("TLS certificate fingerprint mismatch");
+    },
+  };
 }
 
 async function testConnection(base, key, pin = "") {
@@ -305,6 +436,15 @@ async function testConnection(base, key, pin = "") {
 }
 
 
+async function sessionKey(base) {
+  try {
+    const r = await farmSession.fetch(base + "/api/auth/my-key");
+    if (!r.ok) return "";
+    const d = await r.json();
+    return String(d.key || "");
+  } catch (_) { return ""; }
+}
+
 async function login(base, username, password, pin = "") {
   applyCertificatePin(base, pin);
   const r = await farmSession.fetch(base + '/api/auth/login', {
@@ -320,6 +460,7 @@ async function login(base, username, password, pin = "") {
     url: base, name: 'farm_session', value, path: '/', httpOnly: true, sameSite: 'lax',
   });
   try { await farmSession.cookies.flushStore(); } catch (_) {}
+  return sessionKey(base);
 }
 
 // ---------- farm view ----------
@@ -357,6 +498,20 @@ function wireFarm(wc) {
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
   wc.on('did-finish-load', () => {
+    const cfg = readConfig();
+    const key = effectiveKey(cfg);
+    if (!farmKeyInjected) {
+      farmKeyInjected = true;
+      if ((cfg.authMode || 'none') === 'key' && key) {
+        wc.executeJavaScript(
+          "try{localStorage.setItem('farm-access-key', " + JSON.stringify(key) +
+          ");localStorage.removeItem('farm-session');}catch(e){}")
+          .then(() => wc.reload()).catch(() => {});
+        return;
+      }
+      wc.executeJavaScript(
+        "try{localStorage.removeItem('farm-access-key');}catch(e){}").catch(() => {});
+    }
     wc.executeJavaScript(COMPANION_JS).catch(() => {});
     checkAssistantAccess(wc).catch(() => {});
   });
@@ -406,6 +561,7 @@ async function readAccent() {
 }
 function showFarm(base) {
   const cfg = readConfig();
+  farmKeyInjected = false;
   applyCertificatePin(base, cfg.pin_sha256 || "");
   currentState = {
     mode: 'connected', url: base, host: originOf(base).replace(/^https?:\/\//, ''),
@@ -444,7 +600,23 @@ function showError(message) {
 }
 async function connectSaved(base, cfg) {
   applyCertificatePin(base, cfg.pin_sha256 || "");
-  const key = decryptKey(cfg);
+  let key = effectiveKey(cfg);
+  if (key && (cfg.authMode || 'none') !== 'key') {
+    cfg.authMode = 'key';
+    cfg.key = encryptKey(key);
+    writeConfig(Object.assign({}, readConfig(), { authMode: 'key', key: cfg.key }));
+  }
+  if ((cfg.authMode || 'none') === 'session' && !key) {
+    key = await sessionKey(base);
+    if (key) {
+      cfg.authMode = 'key';
+      cfg.key = encryptKey(key);
+      writeConfig(Object.assign({}, readConfig(), { authMode: 'key', key: cfg.key }));
+      debugLog("upgraded session to key");
+    }
+  }
+  if (key) writeSharedAuth(base, key, cfg.pin_sha256 || "");
+  debugLog("connectSaved " + base + " " + (cfg.authMode || "none") + " key=" + !!key + " pin=" + !!cfg.pin_sha256);
   if ((cfg.authMode || 'none') === 'key') {
     if (!key) { showSetup(); return; }
     setAuthHeader(base, key);
@@ -471,7 +643,7 @@ async function setCompanionCookie(base, on) {
 }
 async function harnessHeaders(base) {
   const cfg = readConfig();
-  const key = decryptKey(cfg);
+  const key = effectiveKey(cfg);
   if ((cfg.authMode || 'none') === 'key' && key) {
     return { Authorization: 'Bearer ' + key };
   }
@@ -530,7 +702,7 @@ async function syncFarmPlugins(base) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' },
       await harnessHeaders(b));
-    const r = await fetch(b + '/api/addons/plugins/bundle',
+    const r = await farmSession.fetch(b + '/api/addons/plugins/bundle',
       { headers, cache: 'no-store' });
     if (!r.ok) return;
     const data = await r.json();
@@ -588,7 +760,7 @@ function sendHarnessDisconnect(base) {
   const b = normalizeUrl(base || readConfig().url);
   if (!b) return Promise.resolve();
   const ident = harnessIdentity();
-  return harnessHeaders(b).then((headers) => fetch(
+  return harnessHeaders(b).then((headers) => farmSession.fetch(
     b + '/api/assistant/companion/harness/disconnect', {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
@@ -771,7 +943,7 @@ function notifyJob(job, exitCode, output) {
 async function sendHarnessResult(base, job, exitCode, output, data) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
-    await fetch(base + '/api/assistant/companion/harness/result', {
+    await farmSession.fetch(base + '/api/assistant/companion/harness/result', {
       method: 'POST', headers,
       body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
     });
@@ -920,7 +1092,8 @@ async function runHarnessWs(base, token) {
     };
     let ws;
     try {
-      ws = new WebSocket(harnessWsUrl(base, ident, workspace), { headers });
+      ws = new WebSocket(harnessWsUrl(base, ident, workspace),
+        Object.assign({ headers }, pinTlsOptions(base)));
       harnessSocket = ws;
     } catch (_) { finish(); return; }
     const send = (obj) => {
@@ -929,6 +1102,7 @@ async function runHarnessWs(base, token) {
       } catch (_) {}
     };
     ws.on('open', () => {
+      debugLog("harness ws open");
       opened = true;
       if (!harnessRunning || token !== harnessToken) { try { ws.close(); } catch (_) {} }
     });
@@ -956,8 +1130,8 @@ async function runHarnessWs(base, token) {
           }))).catch(() => {});
       }
     });
-    ws.on('close', finish);
-    ws.on('error', () => { try { ws.terminate(); } catch (_) {} finish(); });
+    ws.on('close', (code, reason) => { debugLog("harness ws close " + code + " " + String(reason || "")); finish(); });
+    ws.on('error', (e) => { debugLog("harness ws error " + (e && e.message || e)); try { ws.terminate(); } catch (_) {} finish(); });
   });
 }
 
@@ -981,7 +1155,7 @@ async function runHarnessHttpLoop(base, token) {
         + '&harness_name=' + encodeURIComponent(ident.name)
         + '&platform_name=' + encodeURIComponent(process.platform)
         + '&arch=' + encodeURIComponent(process.arch);
-      const r = await fetch(pollUrl, {
+      const r = await farmSession.fetch(pollUrl, {
         method: 'POST', headers, body: '{}', signal: ctrl.signal,
       });
       clearTimeout(timer);
@@ -996,6 +1170,7 @@ async function runHarnessHttpLoop(base, token) {
 }
 
 async function startHarness(base) {
+  debugLog("startHarness " + base);
   stopHarness(base);
   await setCompanionCookie(base, true);
   await syncFarmPlugins(base);
@@ -1193,6 +1368,55 @@ async function autoInstallHarness() {
   }
 }
 
+async function trustFarmCA() {
+  try {
+    const cfg = readConfig();
+    const base = normalizeUrl(cfg.url);
+    if (!base) throw new Error("No farm URL configured");
+    const r = await farmSession.fetch(base + "/api/tls/ca.crt");
+    if (!r.ok) throw new Error("CA download HTTP " + r.status);
+    const pem = await r.text();
+    if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("Farm did not return a CA certificate");
+    const file = path.join(app.getPath("temp"), "llama-farm-ca.crt");
+    fs.writeFileSync(file, pem);
+    const q = (v) => "'" + String(v).replace(/'/g, "''") + "'";
+    if (process.platform === "win32") {
+      const current = "Import-Certificate -FilePath " + q(file) +
+        " -CertStoreLocation Cert:\\CurrentUser\\Root | Out-Null";
+      try {
+        await execFileAsync("powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", current]);
+      } catch (_) {
+        const script = path.join(app.getPath("temp"), "trust-farm-ca.ps1");
+        fs.writeFileSync(script,
+          "Import-Certificate -FilePath " + q(file) +
+          " -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null\n");
+        await execFileAsync("powershell.exe", ["-NoProfile", "-Command",
+          "Start-Process powershell -Verb RunAs -Wait -ArgumentList " +
+          q("-NoProfile -ExecutionPolicy Bypass -File " + q(script))]);
+      }
+    } else if (process.platform === "darwin") {
+      const keychain = path.join(os.homedir(), "Library", "Keychains", "login.keychain-db");
+      await execFileAsync("security", ["add-trusted-cert", "-d", "-r", "trustRoot", "-k", keychain, file]);
+    } else {
+      throw new Error("Automatic CA trust is supported on Windows and macOS. On Linux, install the downloaded CA manually.");
+    }
+    await dialog.showMessageBox(win, {
+      type: "info", title: "Farm certificate trusted",
+      message: "The local farm CA is now trusted.",
+      detail: "Reload the farm view or your browser to use HTTPS without a certificate warning.",
+    });
+    return { ok: true };
+  } catch (e) {
+    await dialog.showMessageBox(win, {
+      type: "error", title: "Could not trust farm certificate",
+      message: "The local CA was not installed.",
+      detail: String(e && e.message || e),
+    });
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 async function installHarnessTerminal() {
   try {
     const res = await harnessInstall.installHarness();
@@ -1328,6 +1552,7 @@ function buildMenu() {
       label: 'Companion',
       submenu: [
         { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
+        { label: 'Trust farm HTTPS certificate…', click: () => trustFarmCA() },
         { label: 'Choose workspace…', click: () => chooseWorkspace() },
         { label: 'Use home folder as workspace', click: () => useHomeWorkspace() },
         { label: 'Farm theme settings', click: () => openTheme() },
@@ -1399,7 +1624,7 @@ function reload() {
   if (farmView) { farmView.webContents.reload(); return; }
   const cfg = readConfig();
   const base = normalizeUrl(cfg.url);
-  if (base && (cfg.authMode || 'none') !== 'none') connectSaved(base, cfg);
+  if (base && ((cfg.authMode || 'none') !== 'none' || effectiveKey(cfg))) connectSaved(base, cfg);
   else showSetup();
 }
 async function logout() {
@@ -1410,6 +1635,7 @@ async function logout() {
   } catch (_) {}
   const cfg = readConfig();
   writeConfig({ url: cfg.url || '', authMode: 'none', harness: false });
+  clearSharedAuth();
   setAuthHeader('', '');
   showSetup();
 }
@@ -1434,12 +1660,11 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   const old = readConfig();
-  const useKey = String(key || '').trim() || decryptKey(old);
-  const usePin = String(pin || '').trim() || old.pin_sha256 || '';
-  if (useKey || usePin) {
-    const t = await testConnection(base, useKey, usePin);
-    if (!t.ok) return t;
-  }
+  const useKey = String(key || '').trim() || effectiveKey(old);
+  let usePin = String(pin || '').trim() || old.pin_sha256 || '';
+  const t = await testConnection(base, useKey, usePin);
+  if (!t.ok) return t;
+  usePin = usePin || readConfig().pin_sha256 || '';
   const useHarness = harness !== false;
   writeConfig({
     ...old,
@@ -1449,6 +1674,7 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }
     workspace: String(workspace || '').trim(),
   });
   setAuthHeader(base, useKey);
+  writeSharedAuth(base, useKey, usePin);
   if (!serviceActive()) await applyHarness(base, useHarness);
   pendingPair = null;
   showFarm(base);
@@ -1459,16 +1685,19 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   try {
     const old = readConfig();
-    const usePin = String(pin || '').trim() || old.pin_sha256 || '';
-    await login(base, username, password, usePin);
+    let usePin = String(pin || '').trim() || old.pin_sha256 || '';
+    const loginKey = await login(base, username, password, usePin);
+    usePin = usePin || readConfig().pin_sha256 || '';
     const useHarness = harness !== false;
     writeConfig({
       ...old,
-      url: base, authMode: 'session', harness: useHarness,
+      url: base, authMode: loginKey ? 'key' : 'session', harness: useHarness,
       pin_sha256: usePin,
-      workspace: String(workspace || '').trim(), key: {},
+      workspace: String(workspace || '').trim(),
+      key: loginKey ? encryptKey(loginKey) : {},
     });
-    setAuthHeader(base, '');
+    setAuthHeader(base, loginKey || '');
+    writeSharedAuth(base, loginKey, usePin);
     if (!serviceActive()) await applyHarness(base, useHarness);
     pendingPair = null;
     showFarm(base);
@@ -1551,6 +1780,7 @@ if (!gotLock) {
     pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || [],
       { notify: pluginNotify });
     setupPermissions();
+    startSharedAuthWatch();
     autoInstallHarness();
     if (SERVICE_MODE) {
       try { app.dock?.hide(); } catch (_) {}
@@ -1571,7 +1801,7 @@ if (!gotLock) {
     if (!HIDDEN_START) maybePromptAutostart();
     const cfg = readConfig();
     const base = normalizeUrl(cfg.url);
-    if (base && (cfg.authMode || 'none') !== 'none') {
+    if (base && ((cfg.authMode || 'none') !== 'none' || effectiveKey(cfg))) {
       await connectSaved(base, cfg);
     } else {
       showSetup();

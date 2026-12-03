@@ -45,6 +45,13 @@ see; the model gets the selected names and descriptions in its system prompt.
   <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="320">
 </p>
 
+### Language server code intelligence
+
+When a companion workspace is connected, the Assistant can use real LSP
+servers for symbols, definitions, references, hover, and diagnostics
+(TypeScript/JavaScript, Python, Go, Rust, C/C++). Missing language servers
+return an install hint. Regex outline/symbol/reference tools remain as fallback.
+
 ### Sub-agents
 
 Independent subtasks can run as background sub-agents on the farm, with their

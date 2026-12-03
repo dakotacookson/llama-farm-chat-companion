@@ -14,6 +14,8 @@ the farm.
     error/offline states.
   - `preload.js` — narrow `contextBridge` API for the local shell only.
   - `lib/companion.js` — shared companion framing CSS/JS (desktop + preview).
+  - `lib/lsp.js` — JSON-RPC language-server manager (symbols, definition,
+    references, hover, diagnostics); one client per workspace/server.
 - `android/` — Kotlin WebView app (universal APK; no native shell harness — an
   ordinary app can run only UID-sandboxed commands; system management needs
   root, ADB/Shizuku, device-owner, or an OEM API).
@@ -24,9 +26,9 @@ the farm.
   - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
     menu, session handling.
   - `SetupActivity.kt` — URL + API key or web login, secure prefs.
-- `.github/workflows/` — `release.yml` (rolling immutable `release-*` builds
-  for APK + desktop matrix incl. linux-arm64), `ci.yml` (PR tests only).
-  No tag-triggered releases.
+- `.github/workflows/` — `release.yml` builds production `release-*` only from
+  `main` and `stage-*` prereleases from `staging`; `ci.yml` tests PRs and
+  `staging`. `promote-staging.yml` is the manual staging→main promotion gate.
 - `VERSION` — floor for the rolling version line; `scripts/next_version.py`
   computes the next immutable release version.
 - `android/keystore/companion.keystore` — public debug-grade signing key so
@@ -149,3 +151,22 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
 - **Tests added/expanded:** plugin shims/function plugins/events/toasts, terminal
   shell selection, node runtime asset mapping, VCS worktree path normalization,
   effective workspace default. CI runs Linux/macOS/Windows.
+
+
+## 2026-12-03 LSP and staging
+
+- **LSP:** `desktop/lib/lsp.js` is a dependency-free JSON-RPC client over
+  stdio. It auto-detects `typescript-language-server`, `pyright-langserver`,
+  `gopls`, `rust-analyzer`, and `clangd`; supports document/workspace symbols,
+  definition, references, hover, and diagnostics. Farm tool ops are
+  `lsp_symbols`, `lsp_workspace_symbols`, `lsp_definition`, `lsp_references`,
+  `lsp_hover`, `lsp_diagnostics`. Missing servers return an install hint.
+  `stop()` must never write to a dead stdin (Windows EPIPE regression).
+- **Tests:** `desktop/test/lsp.test.js` uses
+  `desktop/test-fixtures/fake-lsp.js`; `tools/coding-eval.js` scores outline/
+  symbol/reference behavior. CI `node --check` includes `lib/lsp.js`.
+- **Staging:** push `staging` builds a `stage-*` prerelease with APK/desktop
+  installers and never creates `release-*` or moves `main-latest`. Test the
+  downloaded installers, then run **Promote staging to main**. See
+  `docs/staging.md`.
+- **License:** AGPL-3.0-only.

@@ -799,6 +799,8 @@ function harnessWsUrl(base, ident, workspace) {
     harness_name: ident.name,
   });
   if (workspace) q.set('workspace', workspace);
+  q.set('platform', process.platform);
+  q.set('arch', process.arch);
   return wsBase + '/api/assistant/companion/harness/ws?' + q.toString();
 }
 
@@ -876,7 +878,9 @@ async function runHarnessHttpLoop(base, token) {
       const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
         + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
         + '&harness_id=' + encodeURIComponent(ident.id)
-        + '&harness_name=' + encodeURIComponent(ident.name);
+        + '&harness_name=' + encodeURIComponent(ident.name)
+        + '&platform_name=' + encodeURIComponent(process.platform)
+        + '&arch=' + encodeURIComponent(process.arch);
       const r = await fetch(pollUrl, {
         method: 'POST', headers, body: '{}', signal: ctrl.signal,
       });

@@ -781,6 +781,14 @@ async function runHarnessWs(base, token) {
         if (pluginHost) pluginHost.emitEvent(msg.event).catch(() => {});
         return;
       }
+      if (msg.type === 'notification' && msg.notification) {
+        const n = msg.notification;
+        pluginNotify({
+          title: 'Llama Farm · ' + String(n.name || 'Automation'),
+          message: String(n.summary || n.status || ''),
+        });
+        return;
+      }
       if (msg.type === 'job' && msg.job && msg.job.id) {
         chain = chain.then(() => runHarnessJob(base, msg.job,
           (j, code, out, data) => send({

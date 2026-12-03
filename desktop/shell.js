@@ -273,3 +273,11 @@ window.companion.onNotifications((items) => {
 });
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());
+
+const tbUpdate = document.getElementById('tbUpdate');
+if (tbUpdate) tbUpdate.addEventListener('click', async () => {
+  tbUpdate.disabled = true;
+  tbUpdate.textContent = 'Checking…';
+  try { await window.companion.runUpdate(); }
+  finally { tbUpdate.disabled = false; tbUpdate.textContent = 'Update'; }
+});

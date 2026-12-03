@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const { LspManager, installHint } = require('./lib/lsp');
+const updater = require('./lib/updater');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
@@ -1044,6 +1045,66 @@ async function useHomeWorkspace() {
   if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
 }
 
+async function runUpdate() {
+  try {
+    if (win && !win.isDestroyed()) win.setProgressBar(2);
+    const res = await updater.check(app.getVersion(), "stable");
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    if (!res.ok) {
+      await dialog.showMessageBox(win, { type: "warning", title: "Update check failed",
+        message: "Could not check for updates.", detail: res.error || "" });
+      return { ok: false, error: res.error };
+    }
+    if (!res.updateAvailable) {
+      await dialog.showMessageBox(win, { type: "info", title: "Up to date",
+        message: `Llama Farm Chat Companion ${res.current} is up to date.`,
+        detail: `Latest stable: ${res.latest}` });
+      return { ok: true, updateAvailable: false, current: res.current, latest: res.latest };
+    }
+    if (!res.asset) {
+      const r = await dialog.showMessageBox(win, { type: "info", title: "Update available",
+        message: `Version ${res.latest} is available.`,
+        detail: "No installer matched this platform. Open the release page to download it manually.",
+        buttons: ["Open release page", "Later"], defaultId: 0, cancelId: 1 });
+      if (r.response === 0) safeExternal(res.url);
+      return { ok: true, updateAvailable: true, manual: true, url: res.url };
+    }
+    const answer = await dialog.showMessageBox(win, {
+      type: "info", title: "Update available",
+      message: `Llama Farm Chat Companion ${res.latest} is available.`,
+      detail: `You have ${res.current}. Download ${res.asset.name} and update now?`,
+      buttons: ["Download & Install", "Later", "Release notes"],
+      defaultId: 0, cancelId: 1,
+    });
+    if (answer.response === 2) { safeExternal(res.url); return { ok: true, cancelled: true }; }
+    if (answer.response !== 0) return { ok: true, cancelled: true };
+    const dir = path.join(app.getPath("temp"), "llama-farm-updates");
+    if (win && !win.isDestroyed()) win.setProgressBar(2);
+    const file = await updater.download(res.asset, dir);
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    const inst = updater.install(file.path);
+    if (inst.action === "run-installer" || inst.action === "replace-appimage") {
+      await dialog.showMessageBox(win, { type: "info", title: "Update started",
+        message: "The installer has started. The companion will close now.",
+        detail: "Reopen it after the installer finishes." });
+      setTimeout(() => app.quit(), 600);
+    } else if (inst.openPath) {
+      await shell.openPath(inst.openPath);
+      await dialog.showMessageBox(win, { type: "info", title: "Update downloaded",
+        message: "The installer was opened.",
+        detail: process.platform === "darwin"
+          ? "Drag the app to Applications to finish updating."
+          : "Follow the package manager prompt to finish updating." });
+    }
+    return { ok: true, updateAvailable: true, latest: res.latest, downloaded: file.path };
+  } catch (e) {
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    await dialog.showMessageBox(win, { type: "error", title: "Update failed",
+      message: "Could not update the companion.", detail: String(e && e.message || e) });
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 // ---------- menu ----------
 function buildMenu() {
   const isMac = process.platform === 'darwin';
@@ -1072,6 +1133,7 @@ function buildMenu() {
         { label: 'Reload plugins', click: () => {
           syncFarmPlugins(readConfig().url || '');
         } },
+        { label: 'Check for updates…', click: () => runUpdate() },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },
@@ -1228,6 +1290,7 @@ ipcMain.handle('view:set', (_e, view) => {
 ipcMain.handle('app:open-theme', () => openTheme());
 ipcMain.handle('app:open-chat', () => openChat());
 ipcMain.handle('app:logout', () => logout());
+ipcMain.handle('update:run', () => runUpdate());
 
 // ---------- lifecycle ----------
 let quitting = false;

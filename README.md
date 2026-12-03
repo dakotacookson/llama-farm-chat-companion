@@ -90,6 +90,19 @@ The Android APK uses a committed public debug-grade keystore so sideloaded
 updates install over each other. It is not intended for Play Store
 distribution.
 
+## Desktop updates
+
+Windows, macOS, and Linux builds have an **Update** button in the companion
+toolbar and **Companion → Check for updates…** in the menu. It checks the latest
+stable GitHub release, downloads the matching installer, and starts the
+platform update flow:
+
+- Windows: runs the NSIS setup silently, then closes so it can replace files.
+- Linux AppImage: replaces the running AppImage and relaunches.
+- Linux `.deb` / macOS `.dmg`: opens the installer/dmg for the OS prompt.
+
+Android remains manual sideload-only.
+
 ## Desktop UI
 
 The desktop app is a single window:

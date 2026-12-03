@@ -14,6 +14,8 @@ the farm.
     error/offline states.
   - `preload.js` — narrow `contextBridge` API for the local shell only.
   - `lib/companion.js` — shared companion framing CSS/JS (desktop + preview).
+  - `lib/updater.js` — stable GitHub release check/download/install flow
+    (Windows NSIS, Linux AppImage replacement, macOS/dmg + deb open).
   - `lib/lsp.js` — JSON-RPC language-server manager (symbols, definition,
     references, hover, diagnostics); one client per workspace/server.
 - `android/` — Kotlin WebView app (universal APK; no native shell harness — an
@@ -170,3 +172,14 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
   downloaded installers, then run **Promote staging to main**. See
   `docs/staging.md`.
 - **License:** AGPL-3.0-only.
+
+
+## 2026-12-03 desktop update button
+
+- Toolbar **Update** button + menu **Check for updates…** call
+  `update:run` → `lib/updater.js`.
+- Stable channel only (`/releases/latest`); stage prereleases are ignored.
+- Windows installer runs detached with `/S`, then app quits for replacement.
+- Linux AppImage replaces `$APPIMAGE` after a short delay and relaunches.
+- macOS dmg and Linux deb open the OS installer flow.
+- Android remains sideload-only.

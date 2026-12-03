@@ -108,7 +108,6 @@ $('pair-copy')?.addEventListener('click', async () => {
     setStatus('Pairing link copied', 'ok');
   } catch (_) { setStatus(link, 'ok'); }
 });
-$('installHarness')?.addEventListener('click', () => window.companion.installHarness());
 $('test').addEventListener('click', test);
 $('login').addEventListener('click', login);
 $('noauth').addEventListener('click', noauth);
@@ -285,9 +284,6 @@ $('errSetup').addEventListener('click', () => window.companion.openSetup());
 
 document.getElementById('blockedRetry')?.addEventListener('click', () => window.companion.reload());
 document.getElementById('blockedSetup')?.addEventListener('click', () => window.companion.openSetup());
-
-const tbHarness = document.getElementById('tbHarness');
-if (tbHarness) tbHarness.addEventListener('click', () => window.companion.installHarness());
 
 const tbUpdate = document.getElementById('tbUpdate');
 if (tbUpdate) tbUpdate.addEventListener('click', async () => {

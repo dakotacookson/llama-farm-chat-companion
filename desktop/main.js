@@ -1138,6 +1138,17 @@ async function runUpdate() {
 }
 
 // ---------- menu ----------
+async function autoInstallHarness() {
+  try {
+    const res = await harnessInstall.ensureHarness();
+    if (res.installed) console.log('[companion] installed Harness terminal at', res.path);
+    return res;
+  } catch (e) {
+    console.warn('[companion] Harness terminal auto-install failed:', e && e.message || e);
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 async function installHarnessTerminal() {
   try {
     const res = await harnessInstall.installHarness();
@@ -1187,7 +1198,6 @@ function buildMenu() {
           syncFarmPlugins(readConfig().url || '');
         } },
         { label: 'Check for updates…', click: () => runUpdate() },
-        { label: 'Install Harness terminal…', click: () => installHarnessTerminal() },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },
@@ -1381,6 +1391,7 @@ if (!gotLock) {
     pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || [],
       { notify: pluginNotify });
     setupPermissions();
+    autoInstallHarness();
     if (SERVICE_MODE) {
       try { app.dock?.hide(); } catch (_) {}
       markService(true);

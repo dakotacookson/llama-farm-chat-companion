@@ -44,15 +44,29 @@ async function download(url, out) {
   await fsp.writeFile(out, buf);
 }
 
-async function installHarness() {
-  const asset = assetName();
-  const rel = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+function releaseForAsset(releases, asset) {
+  for (const data of releases || []) {
+    if (!data || data.draft) continue;
+    const entry = (data.assets || []).find(a => a.name === asset);
+    if (entry) return { data, entry };
+  }
+  return null;
+}
+
+async function findRelease(asset) {
+  const rel = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, {
     headers: { "User-Agent": "llama-farm-companion" },
   });
   if (!rel.ok) throw new Error("release lookup HTTP " + rel.status);
-  const data = await rel.json();
-  const entry = (data.assets || []).find(a => a.name === asset);
-  if (!entry) throw new Error("could not find " + asset + " in the latest farm release");
+  const releases = await rel.json();
+  const found = releaseForAsset(releases, asset);
+  if (!found) throw new Error("could not find " + asset + " in a farm release");
+  return found;
+}
+
+async function installHarness() {
+  const asset = assetName();
+  const { data, entry } = await findRelease(asset);
   const tmp = path.join(os.tmpdir(), "harness-" + process.pid + (process.platform === "win32" ? ".exe" : ""));
   await download(entry.browser_download_url, tmp);
   try {
@@ -77,10 +91,20 @@ async function installHarness() {
     } catch (_) {
       try { await fsp.copyFile(dest, alias); } catch (_) {}
     }
-    return { ok: true, path: dest, alias };
+    return { ok: true, installed: true, path: dest, alias };
   } finally {
     try { await fsp.unlink(tmp); } catch (_) {}
   }
 }
 
-module.exports = { installHarness, assetName, installPath, aliasPath };
+async function ensureHarness() {
+  const dest = installPath();
+  try {
+    await fsp.access(dest);
+    return { ok: true, installed: false, path: dest, alias: aliasPath() };
+  } catch (_) {
+    return installHarness();
+  }
+}
+
+module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath, releaseForAsset };

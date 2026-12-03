@@ -30,6 +30,7 @@ let farmViewDetached = false;
 let farmSession = null;
 let currentState = { mode: 'setup' };
 let accentTimer = null;
+const lspManager = new LspManager({ timeout: 12000 });
 let stateSaveTimer = null;
 let harnessToken = 0;
 let harnessRunning = false;

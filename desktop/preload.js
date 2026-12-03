@@ -23,6 +23,16 @@ contextBridge.exposeInMainWorld('companion', {
   openSetup: () => ipcRenderer.invoke('app:open-setup'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openTheme: () => ipcRenderer.invoke('app:open-theme'),
+  notifications: () => ipcRenderer.invoke('notifications:list'),
+  clearNotifications: () => ipcRenderer.invoke('notifications:clear'),
+  removeNotification: (id) => ipcRenderer.invoke('notifications:remove', id),
+  openNotification: (n) => ipcRenderer.invoke('notifications:open', n),
+  setView: (view) => ipcRenderer.invoke('view:set', view),
+  onNotifications: (cb) => {
+    const handler = (_e, items) => { try { cb(items); } catch (_) {} };
+    ipcRenderer.on('app:notifications', handler);
+    return () => ipcRenderer.removeListener('app:notifications', handler);
+  },
   openChat: () => ipcRenderer.invoke('app:open-chat'),
   logout: () => ipcRenderer.invoke('app:logout'),
   onState: (cb) => {

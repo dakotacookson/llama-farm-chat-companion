@@ -126,7 +126,7 @@
   #toolbar { position:relative; }
   .tb-switch {
     position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
-    display:flex; gap:3px; width:min(340px, 52vw); padding:3px;
+    display:flex; gap:3px; width:min(460px, 60vw); padding:3px;
     background:var(--inset); border:1px solid var(--border-soft);
     border-radius:999px; z-index:2;
   }
@@ -150,6 +150,20 @@
   .error-card h2 { margin:0 0 6px; font-size:18px; }
   .error-card .sub { margin:0 0 16px; color:var(--muted); font-size:12.5px; line-height:1.5; word-break:break-word; }
   .error-card .row { grid-template-columns:1fr 1fr; }
+
+  .notif-view { display:none; position:fixed; top:52px; left:0; right:0; bottom:0; overflow:auto; padding:20px; background:var(--bg); }
+  body.notif-view .notif-view { display:block; }
+  body.notif-view .app, body.notif-view .error-wrap { display:none !important; }
+  .notif-wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
+  .notif-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .notif-title { font-size:20px; font-weight:700; }
+  .notif-list { display:flex; flex-direction:column; gap:8px; }
+  .notif-card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; display:flex; gap:10px; align-items:flex-start; }
+  .notif-card .notif-main { flex:1; min-width:0; }
+  .notif-card .notif-name { font-weight:650; font-size:13.5px; }
+  .notif-card .notif-sum { color:var(--text-2); font-size:12.5px; line-height:1.4; margin-top:3px; white-space:pre-wrap; }
+  .notif-card .notif-meta { color:var(--muted); font-size:11px; margin-top:4px; }
+  .notif-card .notif-actions { display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; }
 </style>
 </head>
 <body>
@@ -164,9 +178,19 @@
   <div class="tb-switch" role="tablist" aria-label="Chat or theme">
     <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Chat</button>
     <button type="button" class="tb-switch-btn" id="tbViewTheme" role="tab" aria-selected="false">Theme</button>
+    <button type="button" class="tb-switch-btn" id="tbViewNotifications" role="tab" aria-selected="false">Alerts</button>
   </div>
 </header>
 
+<main id="notifView" class="notif-view">
+  <div class="notif-wrap">
+    <div class="notif-head">
+      <div><div class="notif-title">Notifications</div><div class="hint">Automation results and companion alerts</div></div>
+      <button type="button" class="small" id="notifClear">Clear all</button>
+    </div>
+    <div id="notifList" class="notif-list"><div class="hint">Loading…</div></div>
+  </div>
+</main>
 <main id="setup" class="app">
   <div class="shell">
     <section class="hero">

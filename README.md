@@ -90,6 +90,12 @@ The Android APK uses a committed public debug-grade keystore so sideloaded
 updates install over each other. It is not intended for Play Store
 distribution.
 
+## Assistant access
+
+If the signed-in key does not have the Chat assistant permission, the companion
+shows a clear **Chat access not enabled** page with Retry and Connection
+settings actions instead of loading the farm dashboard or showing API errors.
+
 ## Desktop updates
 
 Windows, macOS, and Linux builds have an **Update** button in the companion

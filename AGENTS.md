@@ -191,3 +191,12 @@ Use the farm's custom llama logo everywhere: `desktop/build/icon.png` /
 `icon.ico` / `icon.icns`, `desktop/assets/logo.png` in the shell, and Android
 `mipmap-*/ic_launcher.png` via `@mipmap/ic_launcher`. Do not fall back to the
 default Electron icon or the old chat-bubble SVG.
+
+
+## 2026-12-03 assistant gate screen
+
+- After the farm view loads, `checkAssistantAccess()` calls
+  `/api/auth/me` in the farm session. If `features.assistant === false`,
+  `showBlocked()` removes the farm view and shows the local blocked page.
+- The blocked page is not an API error: it explains that the key needs Chat
+  assistant access and offers Retry + Connection settings.

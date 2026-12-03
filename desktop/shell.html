@@ -164,6 +164,20 @@
   .notif-card .notif-sum { color:var(--text-2); font-size:12.5px; line-height:1.4; margin-top:3px; white-space:pre-wrap; }
   .notif-card .notif-meta { color:var(--muted); font-size:11px; margin-top:4px; }
   .notif-card .notif-actions { display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; }
+
+  .blocked-view { display:none; position:fixed; top:52px; left:0; right:0; bottom:0; overflow:auto; padding:24px; background:var(--bg); align-items:center; justify-content:center; }
+  body.blocked .blocked-view { display:flex; }
+  body.blocked .app, body.blocked .notif-view, body.blocked .error-wrap { display:none !important; }
+  body.blocked #toolbar { display:flex; }
+  .blocked-card {
+    width:min(620px, 94vw); border:1px solid var(--border); border-radius:18px;
+    background:color-mix(in srgb, var(--surface) 94%, transparent);
+    padding:28px; box-shadow:0 24px 70px rgba(0,0,0,.4); text-align:center;
+  }
+  .blocked-card img { width:64px; height:64px; margin-bottom:12px; }
+  .blocked-card h1 { margin:0 0 8px; font-size:22px; letter-spacing:-.02em; }
+  .blocked-card p { margin:0 auto 14px; max-width:48ch; color:var(--muted); font-size:13px; line-height:1.6; }
+  .blocked-actions { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:18px; }
 </style>
 </head>
 <body>
@@ -190,6 +204,18 @@
       <button type="button" class="small" id="notifClear">Clear all</button>
     </div>
     <div id="notifList" class="notif-list"><div class="hint">Loading…</div></div>
+  </div>
+</main>
+<main id="blockedView" class="blocked-view">
+  <div class="blocked-card">
+    <img src="assets/logo.png" alt="">
+    <h1>Chat access not enabled</h1>
+    <p id="blockedMsg">Your account key does not include the Chat assistant. Contact your farm administrator to grant Assistant access, then reconnect.</p>
+    <p class="hint" id="blockedHost"></p>
+    <div class="blocked-actions">
+      <button type="button" class="small" id="blockedRetry" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Retry connection</button>
+      <button type="button" class="small" id="blockedSetup">Connection settings</button>
+    </div>
   </div>
 </main>
 <main id="setup" class="app">

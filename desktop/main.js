@@ -317,6 +317,7 @@ function wireFarm(wc) {
   wc.on('will-redirect', guard);
   wc.on('did-finish-load', () => {
     wc.executeJavaScript(COMPANION_JS).catch(() => {});
+    checkAssistantAccess(wc).catch(() => {});
   });
   wc.on('did-start-loading', () => sendState({ loading: true }));
   wc.on('did-stop-loading', () => {
@@ -329,6 +330,30 @@ function wireFarm(wc) {
     }
   });
   wc.on('render-process-gone', () => showError('The farm view stopped responding.'));
+}
+async function checkAssistantAccess(wc) {
+  if (!wc || wc.isDestroyed()) return;
+  let me = null;
+  try {
+    me = await wc.executeJavaScript(
+      "fetch('/api/auth/me',{credentials:'include'}).then(r=>r.ok?r.json():null).catch(()=>null)");
+  } catch (_) {}
+  if (!me || !me.features) return;
+  if (farmView && farmView.webContents === wc && me.features.assistant === false) {
+    showBlocked(me);
+  }
+}
+function showBlocked(me) {
+  stopHarness();
+  removeFarmView();
+  const s = setupState();
+  const user = (me && (me.user || me.name)) || '';
+  currentState = {
+    mode: 'blocked', url: s.url, host: originOf(s.url || '').replace(/^https?:\/\//, ''),
+    message: (user ? `Signed in as ${user}. ` : '') +
+      'Your account does not include the Chat assistant. Contact your farm administrator to grant Assistant access, then reconnect.',
+  };
+  sendState({});
 }
 async function readAccent() {
   if (!farmView) return;

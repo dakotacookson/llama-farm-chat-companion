@@ -32,6 +32,31 @@ let harnessToken = 0;
 let harnessRunning = false;
 let harnessSocket = null;
 let pendingPair = null;
+const SERVICE_MODE = process.argv.includes('--service') ||
+  process.env.COMPANION_SERVICE === '1';
+
+function serviceStatusPath() { return userPath('service.json'); }
+function serviceActive() {
+  try {
+    const d = JSON.parse(fs.readFileSync(serviceStatusPath(), 'utf8'));
+    if (!d || !d.pid) return false;
+    process.kill(Number(d.pid), 0);
+    return Number(d.pid) !== process.pid;
+  } catch (_) { return false; }
+}
+function markService(active) {
+  try {
+    if (active) {
+      fs.mkdirSync(app.getPath('userData'), { recursive: true });
+      fs.writeFileSync(serviceStatusPath(), JSON.stringify({
+        pid: process.pid, ts: Date.now(),
+      }));
+    } else if (fs.existsSync(serviceStatusPath())) {
+      const d = JSON.parse(fs.readFileSync(serviceStatusPath(), 'utf8'));
+      if (Number(d.pid) === process.pid) fs.rmSync(serviceStatusPath(), { force: true });
+    }
+  } catch (_) {}
+}
 
 const { COMPANION_JS } = require("./lib/companion");
 
@@ -348,7 +373,7 @@ async function connectSaved(base, cfg) {
   } else {
     setAuthHeader(base, '');
   }
-  await applyHarness(base, cfg.harness !== false);
+  if (!serviceActive()) await applyHarness(base, cfg.harness !== false);
   showFarm(base);
 }
 
@@ -1106,7 +1131,7 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => 
     workspace: String(workspace || '').trim(),
   });
   setAuthHeader(base, useKey);
-  await applyHarness(base, useHarness);
+  if (!serviceActive()) await applyHarness(base, useHarness);
   pendingPair = null;
   showFarm(base);
   return { ok: true, message: 'Connected' };
@@ -1123,7 +1148,7 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
       workspace: String(workspace || '').trim(), key: {},
     });
     setAuthHeader(base, '');
-    await applyHarness(base, useHarness);
+    if (!serviceActive()) await applyHarness(base, useHarness);
     pendingPair = null;
     showFarm(base);
     return { ok: true, message: 'Logged in' };
@@ -1176,10 +1201,10 @@ app.on('before-quit', (e) => {
   Promise.race([
     sendHarnessDisconnect(base),
     new Promise((r) => setTimeout(r, 700)),
-  ]).finally(() => app.quit());
+  ]).finally(() => { markService(false); app.quit(); });
 });
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = SERVICE_MODE || app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -1200,6 +1225,19 @@ if (!gotLock) {
     pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || [],
       { notify: pluginNotify });
     setupPermissions();
+    if (SERVICE_MODE) {
+      try { app.dock?.hide(); } catch (_) {}
+      markService(true);
+      const cfg = readConfig();
+      const base = normalizeUrl(cfg.url);
+      if (base && (cfg.harness !== false)) {
+        await applyHarness(base, true);
+      } else {
+        console.log('[companion-service] no farm connection configured');
+      }
+      console.log('[companion-service] running pid', process.pid);
+      return;
+    }
     buildMenu();
     createWindow();
     const cfg = readConfig();
@@ -1215,6 +1253,6 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (!SERVICE_MODE && process.platform !== 'darwin') app.quit();
   });
 }

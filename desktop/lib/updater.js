@@ -112,11 +112,21 @@ async function download(asset, destDir) {
   return { path: dest, size: buf.length };
 }
 
+function windowsInstallScript(assetPath, delay = 4) {
+  const quoted = "'" + String(assetPath).replace(/'/g, "''") + "'";
+  return "Start-Sleep -Seconds " + Number(delay || 4) +
+    "; Start-Process -FilePath " + quoted +
+    " -ArgumentList '/S' -Wait";
+}
+
 function install(assetPath, opts = {}) {
   const platform = opts.platform || process.platform;
   const env = opts.env || process.env;
   if (platform === "win32") {
-    const p = spawn(assetPath, ["/S"], { detached: true, stdio: "ignore", windowsHide: true });
+    const p = spawn("powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+       "-Command", windowsInstallScript(assetPath)],
+      { detached: true, stdio: "ignore", windowsHide: true });
     p.unref();
     return { action: "run-installer", restart: true };
   }
@@ -140,4 +150,5 @@ function install(assetPath, opts = {}) {
   return { action: "open", openPath: assetPath, restart: false };
 }
 
-module.exports = { compareVersions, releaseVersion, assetFor, latestRelease, check, download, install };
+module.exports = { compareVersions, releaseVersion, assetFor, latestRelease,
+  check, download, install, windowsInstallScript };

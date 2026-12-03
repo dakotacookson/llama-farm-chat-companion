@@ -249,7 +249,7 @@ function setView(view) {
   $('tbViewChat').setAttribute('aria-selected', chat ? 'true' : 'false');
   $('tbViewTheme').setAttribute('aria-selected', theme ? 'true' : 'false');
   $('tbViewNotifications').setAttribute('aria-selected', notif ? 'true' : 'false');
-  document.body.classList.toggle('notif-view', notif);
+  document.body.classList.toggle('alerts-open', notif);
   try { window.companion.setView(view); } catch (_) {}
   if (notif) loadNotifications();
 }
@@ -269,7 +269,7 @@ $('notifClear').addEventListener('click', async () => {
   renderNotifications(await window.companion.clearNotifications());
 });
 window.companion.onNotifications((items) => {
-  if (document.body.classList.contains('notif-view')) renderNotifications(items);
+  if (document.body.classList.contains('alerts-open')) renderNotifications(items);
 });
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());

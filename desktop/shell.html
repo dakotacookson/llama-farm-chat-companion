@@ -152,8 +152,8 @@
   .error-card .row { grid-template-columns:1fr 1fr; }
 
   .notif-view { display:none; position:fixed; top:52px; left:0; right:0; bottom:0; overflow:auto; padding:20px; background:var(--bg); }
-  body.notif-view .notif-view { display:block; }
-  body.notif-view .app, body.notif-view .error-wrap { display:none !important; }
+  body.alerts-open .notif-view { display:block; }
+  body.alerts-open .app, body.alerts-open .error-wrap { display:none !important; }
   .notif-wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
   .notif-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .notif-title { font-size:20px; font-weight:700; }

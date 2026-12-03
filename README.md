@@ -328,6 +328,14 @@ tests cover the shared URL normalizer. Both run before packaging in release CI.
 
 AGPL-3.0. See [LICENSE](LICENSE).
 
+## Acknowledgements
+
+The Harness terminal and companion chat design are heavily inspired by
+[OpenCode](https://opencode.ai) and its terminal harness. We did not copy or
+bundle OpenCode source code — our implementation is independent. Thanks to the
+OpenCode team and community for the design inspiration.
+
+
 ## Recent companion capabilities (2026-12-02)
 
 - Persistent WebSocket harness with automatic HTTP fallback.
@@ -343,9 +351,18 @@ AGPL-3.0. See [LICENSE](LICENSE).
 
 ## Harness terminal command
 
-The desktop app can install the standalone `harness` TUI (short alias **`lrf`**)
-from the latest farm release. Use **Terminal** in the connected toolbar, **Install Harness terminal
-command** on the setup screen, or the Companion menu. It downloads the matching
-Linux/macOS/Windows binary and installs it to `~/.local/bin/harness` plus the `lrf` alias (Windows:
-`%LOCALAPPDATA%\Programs\Harness\harness.exe` plus `lrf.exe`).
+![LRF Harness terminal welcome](docs/screenshots/lrf-welcome.png)
+
+Desktop installers bundle the matching `harness` TUI (short alias **`lrf`**) for
+the platform. On launch the companion installs that bundled binary to
+`~/.local/bin/harness` plus the `lrf` alias (Windows:
+`%LOCALAPPDATA%\Programs\Harness\harness.exe` plus `lrf.exe`) and adds the
+folder to your shell PATH. It no longer needs to download `harness` from the
+farm release. A release download remains only as a fallback if the bundled
+binary is missing.
+
+![LRF Harness chat with tool cards](docs/screenshots/lrf-chat.png)
+
+![LRF Harness expanded tool output](docs/screenshots/lrf-chat-tools.png)
+
 

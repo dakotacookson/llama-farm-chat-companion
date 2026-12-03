@@ -32,3 +32,8 @@ test("terminal alias is lrf", () => {
   assert.equal(path.basename(h.aliasPath("linux")), "lrf");
   assert.equal(path.basename(h.aliasPath("win32")), "lrf.exe");
 });
+
+
+test("bundled harness lookup is available", () => {
+  assert.equal(typeof h.bundledHarnessPath, "function");
+});

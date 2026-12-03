@@ -117,22 +117,42 @@ async function findRelease(asset) {
   return found;
 }
 
+function bundledHarnessPath(asset = assetName()) {
+  const roots = [];
+  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "harness", asset));
+  roots.push(path.join(__dirname, "..", "resources", "harness", asset));
+  for (const p of roots) {
+    try { if (fs.existsSync(p)) return p; } catch (_) {}
+  }
+  return "";
+}
+
 async function installHarness() {
   const asset = assetName();
-  const { data, entry } = await findRelease(asset);
-  const tmp = path.join(os.tmpdir(), "harness-" + process.pid + (process.platform === "win32" ? ".exe" : ""));
-  await download(entry.browser_download_url, tmp);
-  try {
-    const sums = (data.assets || []).find(a => a.name === asset + ".sha256");
-    if (sums) {
-      const r = await fetch(sums.browser_download_url);
-      if (r.ok) {
-        const text = await r.text();
-        const expected = (text.trim().split(/\s+/)[0] || "").toLowerCase();
-        const actual = await sha256File(tmp);
-        if (expected && expected !== actual) throw new Error("checksum mismatch");
+  let tmp = bundledHarnessPath(asset);
+  let cleanup = false;
+  if (!tmp) {
+    const { data, entry } = await findRelease(asset);
+    tmp = path.join(os.tmpdir(), "harness-" + process.pid + (process.platform === "win32" ? ".exe" : ""));
+    await download(entry.browser_download_url, tmp);
+    cleanup = true;
+    try {
+      const sums = (data.assets || []).find(a => a.name === asset + ".sha256");
+      if (sums) {
+        const r = await fetch(sums.browser_download_url);
+        if (r.ok) {
+          const text = await r.text();
+          const expected = (text.trim().split(/\s+/)[0] || "").toLowerCase();
+          const actual = await sha256File(tmp);
+          if (expected && expected !== actual) throw new Error("checksum mismatch");
+        }
       }
+    } catch (e) {
+      try { await fsp.unlink(tmp); } catch (_) {}
+      throw e;
     }
+  }
+  try {
     const dest = installPath();
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     await fsp.copyFile(tmp, dest);
@@ -148,7 +168,7 @@ async function installHarness() {
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: true, path: dest, alias };
   } finally {
-    try { await fsp.unlink(tmp); } catch (_) {}
+    if (cleanup) { try { await fsp.unlink(tmp); } catch (_) {} }
   }
 }
 
@@ -165,4 +185,4 @@ async function ensureHarness() {
 }
 
 module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
-  releaseForAsset, addToUserPath, addToUnixPath };
+  releaseForAsset, addToUserPath, addToUnixPath, bundledHarnessPath };

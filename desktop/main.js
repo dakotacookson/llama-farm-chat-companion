@@ -1198,6 +1198,13 @@ function buildMenu() {
           syncFarmPlugins(readConfig().url || '');
         } },
         { label: 'Check for updates…', click: () => runUpdate() },
+        { label: 'Acknowledgements…', click: () => dialog.showMessageBox(win, {
+          type: 'info', title: 'Acknowledgements',
+          message: 'Design inspired by OpenCode',
+          detail: 'The Harness terminal and chat design are heavily inspired by OpenCode (https://opencode.ai). '
+            + 'No OpenCode source code is copied or bundled; this is an independent implementation. '
+            + 'Thanks to the OpenCode team and community.',
+        }) },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },

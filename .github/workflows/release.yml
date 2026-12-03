@@ -106,7 +106,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            harness_asset: harness-linux-amd64
+          - os: windows-latest
+            harness_asset: harness-windows-amd64.exe
+          - os: macos-latest
+            harness_asset: harness-darwin-arm64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -125,6 +131,11 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
+      - name: Bundle Harness TUI
+        run: node scripts/fetch-harness.js
+        env:
+          HARNESS_ASSET: ${{ matrix.harness_asset }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build installers
         run: npx electron-builder --publish never
         env:
@@ -161,6 +172,11 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
+      - name: Bundle Harness TUI
+        run: node scripts/fetch-harness.js
+        env:
+          HARNESS_ASSET: harness-linux-arm64
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build Raspberry Pi (arm64) installers
         run: npx electron-builder --linux AppImage deb --arm64 --publish never
         env:

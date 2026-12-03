@@ -20,19 +20,32 @@ android {
         versionName = companionVersionName
     }
 
+    val releaseStore = System.getenv("ANDROID_KEYSTORE_PATH")
+    val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+    val releaseSigningReady = !releaseStore.isNullOrBlank() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
     signingConfigs {
-        create("companion") {
-            storeFile = file("../keystore/companion.keystore")
-            storePassword = "android"
-            keyAlias = "companion"
-            keyPassword = "android"
+        if (releaseSigningReady) {
+            create("companion") {
+                storeFile = file(releaseStore!!)
+                storePassword = releaseStorePassword!!
+                keyAlias = releaseKeyAlias!!
+                keyPassword = releaseKeyPassword!!
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("companion")
+            if (releaseSigningReady) {
+                signingConfig = signingConfigs.getByName("companion")
+            }
         }
     }
 

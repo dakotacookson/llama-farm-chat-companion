@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- LAN/Tailscale companions often use plain HTTP on a trusted network.
-         Prefer Tailscale HTTPS; this only relaxes cleartext for the app. -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Android requires HTTPS. Self-signed farm certificates must be pinned
+         in setup; loopback HTTP is allowed only for local development. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

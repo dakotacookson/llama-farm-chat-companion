@@ -73,6 +73,17 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+      - name: Decode Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 secret is required for signed releases" >&2
+            exit 1
+          fi
+          mkdir -p keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > keystore/companion-release.keystore
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -86,6 +97,10 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/keystore/companion-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: >-
           gradle assembleRelease --no-daemon --stacktrace
           -PcompanionVersionName="$VERSION"
@@ -94,6 +109,9 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: cp app/build/outputs/apk/release/app-release.apk "../llama-farm-chat-companion-${VERSION}-android.apk"
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f keystore/companion-release.keystore
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -137,9 +155,19 @@ jobs:
           HARNESS_ASSET: ${{ matrix.harness_asset }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build installers
-        run: npx electron-builder --publish never
+        shell: bash
+        run: |
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v:-}" ]; then unset "$v"; fi
+          done
+          npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_LINK || matrix.os == 'macos-latest' && secrets.MACOS_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_KEY_PASSWORD || matrix.os == 'macos-latest' && secrets.MACOS_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.os }}
@@ -206,10 +234,20 @@ jobs:
           COMMIT: ${{ needs.prepare.outputs.commit }}
           ANDROID_COMMIT: ${{ needs.prepare.outputs.android_commit }}
           DESKTOP_COMMIT: ${{ needs.prepare.outputs.desktop_commit }}
+          RELEASE_SIGNING_KEY_B64: ${{ secrets.RELEASE_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
           cd dist
+          if [ -z "${RELEASE_SIGNING_KEY_B64:-}" ]; then
+            echo "RELEASE_SIGNING_KEY_B64 secret is required" >&2
+            exit 1
+          fi
+          cp "$GITHUB_WORKSPACE/release-signing-public.pem" ./release-signing-public.pem
           sha256sum ./* > SHA256SUMS.txt
+          printf '%s' "$RELEASE_SIGNING_KEY_B64" | base64 -d > /tmp/release-signing-key.pem
+          openssl pkeyutl -sign -rawin -inkey /tmp/release-signing-key.pem \
+            -in SHA256SUMS.txt -out SHA256SUMS.sig
+          rm -f /tmp/release-signing-key.pem
           cat > release-manifest.json <<EOF
           {
             "release_version": "${VERSION}",

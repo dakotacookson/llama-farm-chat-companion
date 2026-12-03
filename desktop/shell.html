@@ -259,8 +259,14 @@
 
       <div class="field">
         <label for="url">Server URL</label>
-        <input id="url" type="url" placeholder="http://100.x.y.z:8199" autocomplete="off" spellcheck="false">
+        <input id="url" type="url" placeholder="https://100.x.y.z:8199" autocomplete="off" spellcheck="false">
         <div class="hint">Tailscale (100.x.y.z) or LAN IP. Port 8199 is the farm UI.</div>
+      </div>
+
+      <div class="field">
+        <label for="tlsPin">TLS fingerprint (optional)</label>
+        <input id="tlsPin" placeholder="SHA-256 certificate fingerprint" autocomplete="off" spellcheck="false">
+        <div class="hint">Only needed for a self-signed farm certificate. Pairing links can fill this automatically.</div>
       </div>
 
       <div id="pane-key" class="pane">

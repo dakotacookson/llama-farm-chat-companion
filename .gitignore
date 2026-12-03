@@ -14,3 +14,5 @@ __pycache__/
 
 desktop/resources/harness/*
 !desktop/resources/harness/.gitkeep
+
+android/keystore/

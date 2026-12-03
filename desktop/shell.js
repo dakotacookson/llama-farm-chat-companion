@@ -42,7 +42,7 @@ async function connect() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, key, $('harness').checked, $('workspace').value.trim());
+    const r = await window.companion.connect(url, key, $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -55,7 +55,7 @@ async function test() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Testing…');
   try {
-    const r = await window.companion.test(url, key);
+    const r = await window.companion.test(url, key, $('tlsPin').value.trim());
     setStatus(r.message || (r.ok ? 'Connected' : 'Failed'), r.ok ? 'ok' : 'bad');
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -70,7 +70,7 @@ async function login() {
   if (!u || !p) { setStatus('Enter username and password', 'bad'); return; }
   setBusy(true, 'Signing in…');
   try {
-    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim());
+    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
     if (!r.ok) { setStatus(r.message || 'Login failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -82,7 +82,7 @@ async function noauth() {
   if (!url) { setStatus('Enter a server URL', 'bad'); return; }
   setBusy(true, 'Connecting…');
   try {
-    const r = await window.companion.connect(url, '', $('harness').checked, $('workspace').value.trim());
+    const r = await window.companion.connect(url, '', $('harness').checked, $('workspace').value.trim(), $('tlsPin').value.trim());
     if (!r.ok) { setStatus(r.message || 'Connection failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -102,6 +102,7 @@ $('pair-copy')?.addEventListener('click', async () => {
     key: $('key').value.trim(),
     harness: $('harness').checked,
     workspace: $('workspace').value.trim(),
+    pin: $('tlsPin').value.trim(),
   });
   try {
     await navigator.clipboard.writeText(link);
@@ -181,10 +182,12 @@ function renderState() {
     if (state.hasKey) $('key').placeholder = '•••• saved — leave blank to keep';
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
+    if (state.pin && $('tlsPin') && !$('tlsPin').value) $('tlsPin').value = state.pin;
     if (state.pair) {
       if (!$('url').value && state.pair.url) $('url').value = state.pair.url;
       if (!$('key').value && state.pair.key) $('key').value = state.pair.key;
       if (!$('workspace').value && state.pair.workspace) $('workspace').value = state.pair.workspace;
+      if (!$('tlsPin').value && state.pair.pin) $('tlsPin').value = state.pair.pin;
       if ($('harness')) $('harness').checked = state.pair.harness !== false;
     }
     if (state.authMode === 'session') showTab('login');

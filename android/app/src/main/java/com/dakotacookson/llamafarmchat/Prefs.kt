@@ -42,5 +42,10 @@ object Prefs {
         get() = p().getString("auth_mode", "none") ?: "none"
         set(v) { p().edit().putString("auth_mode", v).apply() }
 
+    /** Optional SHA-256 fingerprint for a self-signed farm certificate. */
+    var tlsPin: String
+        get() = p().getString("tls_pin", "") ?: ""
+        set(v) { p().edit().putString("tls_pin", v).apply() }
+
     fun clear() { p().edit().clear().apply() }
 }

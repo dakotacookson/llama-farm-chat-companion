@@ -4,6 +4,7 @@ const fsp = fs.promises;
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { execFile } = require("child_process");
 
 const REPO = process.env.HARNESS_REPO || "dakotacookson/Llama-RPC-Farm";
 
@@ -27,6 +28,32 @@ function installPath(platform = process.platform) {
 function aliasPath(platform = process.platform) {
   const dest = installPath(platform);
   return path.join(path.dirname(dest), platform === "win32" ? "lrf.exe" : "lrf");
+}
+
+function addToUserPath(dir) {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  const quoted = String(dir).replace(/'/g, "''");
+  const script = [
+    "$d='" + quoted + "';",
+    "$p=[Environment]::GetEnvironmentVariable('Path','User');",
+    "if($null -eq $p){$p=''};",
+    "$parts=$p -split ';' | Where-Object {$_ -ne ''};",
+    "if($parts -notcontains $d){",
+    "[Environment]::SetEnvironmentVariable('Path', (($parts + $d) -join ';'), 'User')",
+    "}",
+  ].join(" ");
+  return new Promise((resolve, reject) => {
+    execFile("powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { windowsHide: true },
+      (err) => err ? reject(err) : resolve(true));
+  });
+}
+
+async function addToCurrentPath(dir) {
+  if (process.platform !== "win32") return;
+  const parts = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  if (!parts.includes(dir)) process.env.PATH = parts.concat(dir).join(path.delimiter);
 }
 
 async function sha256File(file) {
@@ -91,6 +118,10 @@ async function installHarness() {
     } catch (_) {
       try { await fsp.copyFile(dest, alias); } catch (_) {}
     }
+    if (process.platform === "win32") {
+      try { await addToUserPath(path.dirname(dest)); } catch (_) {}
+      await addToCurrentPath(path.dirname(dest));
+    }
     return { ok: true, installed: true, path: dest, alias };
   } finally {
     try { await fsp.unlink(tmp); } catch (_) {}
@@ -101,10 +132,15 @@ async function ensureHarness() {
   const dest = installPath();
   try {
     await fsp.access(dest);
+    if (process.platform === "win32") {
+      try { await addToUserPath(path.dirname(dest)); } catch (_) {}
+      await addToCurrentPath(path.dirname(dest));
+    }
     return { ok: true, installed: false, path: dest, alias: aliasPath() };
   } catch (_) {
     return installHarness();
   }
 }
 
-module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath, releaseForAsset };
+module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
+  releaseForAsset, addToUserPath };

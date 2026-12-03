@@ -62,7 +62,13 @@ async function latestRelease(channel = "stable") {
     if (!Array.isArray(rows)) throw new Error("bad release response");
     return rows.find((r) => r && r.prerelease && String(r.tag_name || "").startsWith("stage-")) || null;
   }
-  return await fetchJson(`${API}/latest`);
+  const rel = await fetchJson(`${API}/latest`);
+  if (rel && String(rel.tag_name || "").startsWith("release-")) return rel;
+  // Never fall through to main-latest or a stage prerelease.
+  const rows = await fetchJson(`${API}?per_page=30`);
+  return (Array.isArray(rows) ? rows : []).find(
+    (r) => r && !r.prerelease && !r.draft &&
+      String(r.tag_name || "").startsWith("release-")) || null;
 }
 
 function releaseVersion(release) {

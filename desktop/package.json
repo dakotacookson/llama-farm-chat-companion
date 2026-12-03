@@ -1,7 +1,7 @@
 {
   "name": "llama-farm-chat-companion",
   "version": "1.0.0",
-  "description": "Desktop companion for the Llama RPC Farm Chat Assistant",
+  "description": "Desktop companion for the Llama RPC Farm Harness",
   "main": "main.js",
   "author": {
     "name": "dakotacookson",
@@ -21,7 +21,7 @@
   "build": {
     "appId": "com.dakotacookson.llamafarmchat",
     "icon": "build/icon.png",
-    "productName": "Llama Farm Chat Companion",
+    "productName": "Llama Farm Harness",
     "asar": true,
     "directories": {
       "output": "dist"

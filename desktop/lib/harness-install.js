@@ -1,0 +1,83 @@
+"use strict";
+const fs = require("fs");
+const fsp = fs.promises;
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const REPO = process.env.HARNESS_REPO || "dakotacookson/Llama-RPC-Farm";
+
+function assetName(platform = process.platform, arch = process.arch) {
+  const a = arch === "x64" ? "amd64" : arch === "arm64" ? "arm64" : "";
+  if (!a) throw new Error("unsupported architecture: " + arch);
+  if (platform === "win32") return "harness-windows-amd64.exe";
+  if (platform === "linux") return "harness-linux-" + a;
+  if (platform === "darwin") return "harness-darwin-" + a;
+  throw new Error("unsupported platform: " + platform);
+}
+
+function installPath(platform = process.platform) {
+  if (platform === "win32") {
+    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(base, "Programs", "Harness", "harness.exe");
+  }
+  return path.join(os.homedir(), ".local", "bin", "harness");
+}
+
+async function sha256File(file) {
+  const h = crypto.createHash("sha256");
+  const stream = fs.createReadStream(file);
+  for await (const chunk of stream) h.update(chunk);
+  return h.digest("hex");
+}
+
+async function download(url, out) {
+  const r = await fetch(url, { redirect: "follow" });
+  if (!r.ok) throw new Error("download HTTP " + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  await fsp.mkdir(path.dirname(out), { recursive: true });
+  await fsp.writeFile(out, buf);
+}
+
+async function installHarness() {
+  const asset = assetName();
+  const rel = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    headers: { "User-Agent": "llama-farm-companion" },
+  });
+  if (!rel.ok) throw new Error("release lookup HTTP " + rel.status);
+  const data = await rel.json();
+  const entry = (data.assets || []).find(a => a.name === asset);
+  if (!entry) throw new Error("could not find " + asset + " in the latest farm release");
+  const tmp = path.join(os.tmpdir(), "harness-" + process.pid + (process.platform === "win32" ? ".exe" : ""));
+  await download(entry.browser_download_url, tmp);
+  try {
+    const sums = (data.assets || []).find(a => a.name === asset + ".sha256");
+    if (sums) {
+      const r = await fetch(sums.browser_download_url);
+      if (r.ok) {
+        const text = await r.text();
+        const expected = (text.trim().split(/\s+/)[0] || "").toLowerCase();
+        const actual = await sha256File(tmp);
+        if (expected && expected !== actual) throw new Error("checksum mismatch");
+      }
+    }
+    const dest = installPath();
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await fsp.copyFile(tmp, dest);
+    if (process.platform !== "win32") await fsp.chmod(dest, 0o755);
+    const alias = process.platform === "win32"
+      ? path.join(path.dirname(dest), "lrf.exe")
+      : path.join(path.dirname(dest), "lrf");
+    try {
+      if (process.platform === "win32") await fsp.copyFile(dest, alias);
+      else await fsp.symlink(path.basename(dest), alias);
+    } catch (_) {
+      try { await fsp.copyFile(dest, alias); } catch (_) {}
+    }
+    return { ok: true, path: dest, alias };
+  } finally {
+    try { await fsp.unlink(tmp); } catch (_) {}
+  }
+}
+
+module.exports = { installHarness, assetName, installPath };

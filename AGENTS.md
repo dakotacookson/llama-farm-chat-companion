@@ -183,3 +183,11 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
 - Linux AppImage replaces `$APPIMAGE` after a short delay and relaunches.
 - macOS dmg and Linux deb open the OS installer flow.
 - Android remains sideload-only.
+
+
+## App icon
+
+Use the farm's custom llama logo everywhere: `desktop/build/icon.png` /
+`icon.ico` / `icon.icns`, `desktop/assets/logo.png` in the shell, and Android
+`mipmap-*/ic_launcher.png` via `@mipmap/ic_launcher`. Do not fall back to the
+default Electron icon or the old chat-bubble SVG.

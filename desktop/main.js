@@ -99,6 +99,7 @@ async function handlePairUrl(raw) {
   showSetup();
 }
 app.setAsDefaultProtocolClient('llamafarm-companion');
+try { app.setAppUserModelId('com.dakotacookson.llamafarmchat'); } catch (_) {}
 app.on('open-url', (e, url) => { e.preventDefault(); handlePairUrl(url); });
 
 // ---------- config / secret storage ----------
@@ -986,6 +987,7 @@ function createWindow() {
     width: saved.width || 1100, height: saved.height || 820,
     minWidth: 1000, minHeight: 640,
     show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
+    icon: path.join(__dirname, 'assets', 'logo.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,

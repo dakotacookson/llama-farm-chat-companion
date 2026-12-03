@@ -102,6 +102,7 @@ class LspClient {
       });
       this.proc.stdout.on("data", (b) => this._onData(b));
       this.proc.stderr.on("data", (b) => { this.stderr += b.toString(); });
+      this.proc.stdin.on("error", () => {});
       this._request("initialize", {
         processId: process.pid,
         rootUri: pathToFileURL(this.root).href,
@@ -120,9 +121,11 @@ class LspClient {
   }
 
   _write(obj) {
+    const p = this.proc;
+    if (!p || !p.stdin || p.stdin.destroyed || !p.stdin.writable) return;
     const body = Buffer.from(JSON.stringify(obj), "utf8");
     const head = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
-    this.proc.stdin.write(Buffer.concat([head, body]));
+    try { p.stdin.write(Buffer.concat([head, body])); } catch (_) {}
   }
 
   _onData(chunk) {
@@ -268,10 +271,11 @@ class LspClient {
   }
 
   async stop() {
-    try { if (this.proc) this._request("shutdown", null).catch(() => {}); } catch (_) {}
-    try { if (this.proc) this._notify("exit", null); } catch (_) {}
-    try { if (this.proc) this.proc.kill(); } catch (_) {}
+    const p = this.proc;
     this.proc = null;
+    if (!p) return;
+    try { if (p.stdin && !p.stdin.destroyed && p.stdin.writable) p.stdin.end(); } catch (_) {}
+    try { p.kill(); } catch (_) {}
   }
 }
 

@@ -2,7 +2,7 @@ name: Companion rolling release
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
@@ -175,6 +175,7 @@ jobs:
 
   publish:
     name: Publish release
+    if: github.ref == 'refs/heads/main'
     needs: [prepare, android, desktop, linux-arm64]
     runs-on: ubuntu-latest
     steps:
@@ -231,3 +232,51 @@ jobs:
             --title "Llama Farm Chat Companion (main latest)" \
             --notes "Newest rolling build: [Companion ${VERSION}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/release-${VERSION}). This pointer carries no assets."
           gh release edit "$tag" --latest
+
+  stage-publish:
+    name: Publish staging build
+    if: github.ref == 'refs/heads/staging'
+    needs: [prepare, android, desktop, linux-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and stage manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./* > SHA256SUMS.txt
+          cat > stage-manifest.json <<EOF
+          {
+            "stage_version": "${VERSION}",
+            "commit": "${COMMIT}",
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+      - name: Publish stage prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          TAG="stage-${VERSION}-${GITHUB_RUN_NUMBER}"
+          {
+            echo "# Llama Farm Chat Companion — staging ${VERSION}"
+            echo
+            echo "Test build from \`staging\`. **Not a production release.**"
+            echo
+            echo "- Commit: \`${COMMIT}\`"
+            echo "- Stage tag: \`${TAG}\`"
+            echo "- Production tags and \`main-latest\` are not touched."
+            echo
+            echo "Download and test the installers below before promoting staging to main."
+          } > stage-notes.md
+          gh release create "$TAG" --target "$COMMIT"             --title "Companion staging ${VERSION} (${GITHUB_RUN_NUMBER})"             --prerelease --notes-file stage-notes.md
+          gh release upload "$TAG" dist/* --clobber

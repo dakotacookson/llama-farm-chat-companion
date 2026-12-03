@@ -84,6 +84,16 @@
   .reveal { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
     border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 6px; font-size: 11px; }
   .reveal:hover { color: var(--text); background: var(--raised); }
+  .small {
+    background: var(--raised); border: 1px solid var(--border);
+    color: var(--text-2); border-radius: 6px; padding: 2px 7px;
+    font: inherit; font-size: 10.5px; font-weight: 600;
+    cursor: pointer; line-height: 1.5; transition: border-color .15s, color .15s, background .15s;
+  }
+  .small:hover { color: var(--text); border-color: var(--accent); }
+  .small:disabled { opacity: .5; cursor: default; }
+  .tb-update, #tbHarness { min-height: 24px; padding: 2px 9px; }
+  .notif-head .small, .notif-actions .small { background: var(--raised); }
   .btn { width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--raised); color: var(--text); font-size: 13.5px; font-weight: 650; cursor: pointer;
     transition: .15s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
@@ -190,6 +200,7 @@
   <span class="tb-status" id="tbStatus"></span>
   <span class="tb-spacer"></span>
   <button type="button" class="small tb-update" id="tbUpdate" title="Check for updates">Update</button>
+  <button type="button" class="small" id="tbHarness" title="Install the Harness terminal command">Terminal</button>
   <div class="tb-switch" role="tablist" aria-label="Chat or theme">
     <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Harness</button>
     <button type="button" class="tb-switch-btn" id="tbViewTheme" role="tab" aria-selected="false">Theme</button>
@@ -287,6 +298,7 @@
       </div>
       <button type="button" class="btn ghost" id="noauth" style="margin-top:10px">Continue without auth (show farm login)</button>
       <button type="button" class="btn ghost" id="pair-copy" aria-label="Copy pairing link" style="margin-top:10px">Copy pairing link</button>
+      <button type="button" class="btn ghost" id="installHarness" style="margin-top:10px">Install Harness terminal command</button>
       <label class="check" style="margin-top:16px">
         <input type="checkbox" id="harness" checked>
         <span>Use this device as the terminal harness</span>

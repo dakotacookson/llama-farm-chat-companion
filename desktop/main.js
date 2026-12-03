@@ -19,6 +19,7 @@ const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
 const nodeRuntime = require('./lib/node_runtime');
 const terminal = require('./lib/terminal');
+const harnessInstall = require('./lib/harness-install');
 let pluginHost = null;
 let artifactsCache = { root: null, ts: 0, data: null };
 const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
@@ -574,6 +575,9 @@ async function runFsJob(job) {
   if (root && !path.isAbsolute(root)) root = path.resolve(os.homedir(), root);
   const pluginOnly = op === 'plugin_catalog' || op === 'plugin_transform' ||
     op === 'set_workspace';
+  const artifactOps = new Set(['artifacts_list', 'read_many', 'delete_path',
+    'delete_paths', 'read']);
+  if (!root && artifactOps.has(op)) root = os.homedir();
   if (!root && !pluginOnly) throw new Error('desktop workspace is not configured');
   if (root && !fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
   const a = job.args || {};
@@ -1134,6 +1138,27 @@ async function runUpdate() {
 }
 
 // ---------- menu ----------
+async function installHarnessTerminal() {
+  try {
+    const res = await harnessInstall.installHarness();
+    await dialog.showMessageBox(win, {
+      type: 'info', title: 'Harness terminal installed',
+      message: 'Installed ' + res.path,
+      detail: process.platform === 'win32'
+        ? 'Open a new terminal and run harness. If the command is not found, add its folder to PATH.'
+        : 'Open a new terminal and run harness. If needed, add ~/.local/bin to PATH.',
+    });
+    return res;
+  } catch (e) {
+    await dialog.showMessageBox(win, {
+      type: 'error', title: 'Harness terminal install failed',
+      message: 'Could not install the Harness terminal.',
+      detail: String(e && e.message || e),
+    });
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -1162,6 +1187,7 @@ function buildMenu() {
           syncFarmPlugins(readConfig().url || '');
         } },
         { label: 'Check for updates…', click: () => runUpdate() },
+        { label: 'Install Harness terminal…', click: () => installHarnessTerminal() },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },
@@ -1319,6 +1345,7 @@ ipcMain.handle('app:open-theme', () => openTheme());
 ipcMain.handle('app:open-chat', () => openChat());
 ipcMain.handle('app:logout', () => logout());
 ipcMain.handle('update:run', () => runUpdate());
+ipcMain.handle('harness:install', () => installHarnessTerminal());
 
 // ---------- lifecycle ----------
 let quitting = false;

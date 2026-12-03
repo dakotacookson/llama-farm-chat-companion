@@ -340,3 +340,12 @@ AGPL-3.0. See [LICENSE](LICENSE).
   sandbox artifacts, with batched delete and ZIP download.
 - Android refreshes chats/messages/harness/tasks/artifacts/agents on resume.
 - Batch chat deletion and safer first-message persistence on Android.
+
+## Harness terminal command
+
+The desktop app can install the standalone `harness` TUI (short alias **`lrf`**)
+from the latest farm release. Use **Terminal** in the connected toolbar, **Install Harness terminal
+command** on the setup screen, or the Companion menu. It downloads the matching
+Linux/macOS/Windows binary and installs it to `~/.local/bin/harness` plus the `lrf` alias (Windows:
+`%LOCALAPPDATA%\Programs\Harness\harness.exe` plus `lrf.exe`).
+

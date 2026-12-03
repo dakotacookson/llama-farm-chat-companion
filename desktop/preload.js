@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('companion', {
   },
   openChat: () => ipcRenderer.invoke('app:open-chat'),
   runUpdate: () => ipcRenderer.invoke('update:run'),
+  installHarness: () => ipcRenderer.invoke('harness:install'),
   logout: () => ipcRenderer.invoke('app:logout'),
   onState: (cb) => {
     const handler = (_e, state) => { try { cb(state); } catch (_) {} };

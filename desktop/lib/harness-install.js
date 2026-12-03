@@ -30,8 +30,34 @@ function aliasPath(platform = process.platform) {
   return path.join(path.dirname(dest), platform === "win32" ? "lrf.exe" : "lrf");
 }
 
+const PATH_MARKER = "# Added by Llama Farm Harness";
+
+function unixProfile() {
+  const shell = path.basename(process.env.SHELL || "").toLowerCase();
+  if (shell === "zsh") return ".zshrc";
+  if (shell === "fish") return path.join(".config", "fish", "config.fish");
+  if (shell === "bash") return ".bashrc";
+  return process.platform === "darwin" ? ".zshrc" : ".bashrc";
+}
+
+async function addToUnixPath(dir) {
+  const home = os.homedir();
+  const bin = path.join(home, ".local", "bin");
+  if (dir !== bin) return false;
+  const profile = path.join(home, unixProfile());
+  let text = "";
+  try { text = await fsp.readFile(profile, "utf8"); } catch (_) {}
+  if (text.includes(PATH_MARKER)) return false;
+  const line = profile.endsWith("config.fish")
+    ? `\nfish_add_path $HOME/.local/bin ${PATH_MARKER}\n`
+    : `\nexport PATH="$HOME/.local/bin:$PATH" ${PATH_MARKER}\n`;
+  await fsp.mkdir(path.dirname(profile), { recursive: true });
+  await fsp.appendFile(profile, (text && !text.endsWith("\n") ? "\n" : "") + line);
+  return true;
+}
+
 function addToUserPath(dir) {
-  if (process.platform !== "win32") return Promise.resolve(false);
+  if (process.platform !== "win32") return addToUnixPath(dir);
   const quoted = String(dir).replace(/'/g, "''");
   const script = [
     "$d='" + quoted + "';",
@@ -118,10 +144,8 @@ async function installHarness() {
     } catch (_) {
       try { await fsp.copyFile(dest, alias); } catch (_) {}
     }
-    if (process.platform === "win32") {
-      try { await addToUserPath(path.dirname(dest)); } catch (_) {}
-      await addToCurrentPath(path.dirname(dest));
-    }
+    try { await addToUserPath(path.dirname(dest)); } catch (_) {}
+    await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: true, path: dest, alias };
   } finally {
     try { await fsp.unlink(tmp); } catch (_) {}
@@ -132,10 +156,8 @@ async function ensureHarness() {
   const dest = installPath();
   try {
     await fsp.access(dest);
-    if (process.platform === "win32") {
-      try { await addToUserPath(path.dirname(dest)); } catch (_) {}
-      await addToCurrentPath(path.dirname(dest));
-    }
+    try { await addToUserPath(path.dirname(dest)); } catch (_) {}
+    await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: false, path: dest, alias: aliasPath() };
   } catch (_) {
     return installHarness();
@@ -143,4 +165,4 @@ async function ensureHarness() {
 }
 
 module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
-  releaseForAsset, addToUserPath };
+  releaseForAsset, addToUserPath, addToUnixPath };

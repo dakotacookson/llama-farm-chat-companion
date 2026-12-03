@@ -12,6 +12,7 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
 const workfs = require('./lib/workfs');
+const { LspManager, installHint } = require('./lib/lsp');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
@@ -574,6 +575,21 @@ async function runFsJob(job) {
     case 'code_outline': result = workfs.codeOutline(root, a.path, a.limit); break;
     case 'code_symbols': result = workfs.codeSymbols(root, a.query || a.pattern, a.limit); break;
     case 'code_references': result = workfs.codeReferences(root, a.symbol, a); break;
+    case 'lsp_symbols':
+    case 'lsp_workspace_symbols':
+    case 'lsp_definition':
+    case 'lsp_references':
+    case 'lsp_hover':
+    case 'lsp_diagnostics':
+      try {
+        result = await lspManager.call(op, root, a);
+      } catch (e) {
+        const msg = String(e && e.message || e);
+        const m = /LSP ([^ ]+) exited|spawn ([^ ]+) ENOENT/.exec(msg);
+        const cmd = m ? (m[1] || m[2]) : '';
+        throw new Error(cmd ? msg + ' — install: ' + installHint(cmd) : msg);
+      }
+      break;
     case 'write': result = withSnap(workfs.writeFile(root, a.path, a.content, a)); break;
     case 'edit': result = withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all)); break;
     case 'patch': result = withSnap(workfs.applyPatch(root, a.patch)); break;
@@ -589,6 +605,7 @@ async function runFsJob(job) {
       if (!fs.existsSync(next)) throw new Error('workspace does not exist: ' + next);
       const cfg = readConfig();
       writeConfig({ ...cfg, workspace: next });
+      await lspManager.stopAll();
       artifactsCache = { root: null, ts: 0, data: null };
       result = { workspace: next };
       break;
@@ -1273,6 +1290,7 @@ if (!gotLock) {
     });
   });
 
+  app.on('will-quit', () => { lspManager.stopAll(); });
   app.on('window-all-closed', () => {
     if (!SERVICE_MODE && process.platform !== 'darwin') app.quit();
   });

@@ -6,8 +6,9 @@ import org.junit.Test
 class CompanionUtilTest {
     @Test fun addsHttpsScheme() {
         assertEquals("https://100.64.0.5:8199", CompanionUtil.normalizeUrl("100.64.0.5:8199"))
-        assertEquals("http://localhost:8199", CompanionUtil.normalizeUrl("localhost:8199"))
-        assertEquals("http://127.0.0.1:8199", CompanionUtil.normalizeUrl("127.0.0.1:8199"))
+        assertEquals("https://localhost:8199", CompanionUtil.normalizeUrl("localhost:8199"))
+        assertEquals("https://127.0.0.1:8199", CompanionUtil.normalizeUrl("127.0.0.1:8199"))
+        assertEquals("http://localhost:8199", CompanionUtil.normalizeUrl("http://localhost:8199"))
     }
 
     @Test fun keepsHttpsAndStripsTrailingSlashes() {

@@ -198,12 +198,60 @@ window.companion.current().then((s) => {
   renderState();
 }).catch(() => {});
 
+function _notifTime(ts) {
+  try { return new Date(Number(ts) || 0).toLocaleString(); } catch (_) { return ""; }
+}
+
+function renderNotifications(items) {
+  const host = $('notifList');
+  if (!host) return;
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) {
+    host.innerHTML = '<div class="hint">No notifications yet.</div>';
+    return;
+  }
+  host.innerHTML = list.map((n) => `
+    <div class="notif-card" data-notif-id="${String(n.id || '')}">
+      <div class="notif-main">
+        <div class="notif-name">${((n.name || n.title || 'Automation') + '').replace(/[<>&]/g, '')}</div>
+        <div class="notif-sum">${((n.summary || n.message || n.status || '') + '').replace(/[<>&]/g, '')}</div>
+        <div class="notif-meta">${((n.status || '') + ' · ' + (n.outcome || '') + ' · ' + _notifTime(n.ts)).replace(/[<>&]/g, '')}</div>
+      </div>
+      <div class="notif-actions">
+        <button type="button" class="small" data-notif-open>Open chat</button>
+        <button type="button" class="small" data-notif-dismiss>Dismiss</button>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-notif-id]").forEach((card) => {
+    const n = list.find(x => String(x.id) === card.dataset.notifId);
+    card.querySelector("[data-notif-open]")?.addEventListener("click", async () => {
+      await window.companion.openNotification(n);
+      setView('chat');
+    });
+    card.querySelector("[data-notif-dismiss]")?.addEventListener("click", async () => {
+      renderNotifications(await window.companion.removeNotification(card.dataset.notifId));
+    });
+  });
+}
+
+async function loadNotifications() {
+  try { renderNotifications(await window.companion.notifications()); }
+  catch (_) { renderNotifications([]); }
+}
+
 function setView(view) {
-  const chat = view !== 'theme';
+  const chat = view === 'chat';
+  const theme = view === 'theme';
+  const notif = view === 'notifications';
   $('tbViewChat').classList.toggle('active', chat);
-  $('tbViewTheme').classList.toggle('active', !chat);
+  $('tbViewTheme').classList.toggle('active', theme);
+  $('tbViewNotifications').classList.toggle('active', notif);
   $('tbViewChat').setAttribute('aria-selected', chat ? 'true' : 'false');
-  $('tbViewTheme').setAttribute('aria-selected', chat ? 'false' : 'true');
+  $('tbViewTheme').setAttribute('aria-selected', theme ? 'true' : 'false');
+  $('tbViewNotifications').setAttribute('aria-selected', notif ? 'true' : 'false');
+  document.body.classList.toggle('notif-view', notif);
+  try { window.companion.setView(view); } catch (_) {}
+  if (notif) loadNotifications();
 }
 $('tbViewChat').addEventListener('click', () => {
   setView('chat');
@@ -212,6 +260,16 @@ $('tbViewChat').addEventListener('click', () => {
 $('tbViewTheme').addEventListener('click', () => {
   setView('theme');
   window.companion.openTheme();
+});
+$('tbViewNotifications').addEventListener('click', () => {
+  setView('notifications');
+  loadNotifications();
+});
+$('notifClear').addEventListener('click', async () => {
+  renderNotifications(await window.companion.clearNotifications());
+});
+window.companion.onNotifications((items) => {
+  if (document.body.classList.contains('notif-view')) renderNotifications(items);
 });
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());

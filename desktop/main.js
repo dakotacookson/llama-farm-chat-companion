@@ -75,6 +75,39 @@ app.on('open-url', (e, url) => { e.preventDefault(); handlePairUrl(url); });
 
 // ---------- config / secret storage ----------
 function userPath(name) { return path.join(app.getPath('userData'), name); }
+
+function notificationList() {
+  try { return JSON.parse(fs.readFileSync(userPath('notifications.json'), 'utf8')) || []; }
+  catch (_) { return []; }
+}
+
+function notificationSave(items) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
+  } catch (_) {}
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send('app:notifications', notificationList());
+  } catch (_) {}
+}
+
+function pushNotification(n) {
+  if (!n || typeof n !== 'object') return;
+  const items = notificationList();
+  const item = Object.assign({
+    id: crypto.randomUUID(), ts: Date.now(), read: false,
+  }, n);
+  items.unshift(item);
+  notificationSave(items);
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: String(n.name || n.title || 'Llama Farm automation'),
+        body: String(n.summary || n.message || n.status || '').slice(0, 300),
+      }).show();
+    }
+  } catch (_) {}
+}
 function readConfig() {
   try { return JSON.parse(fs.readFileSync(userPath('config.json'), 'utf8')); }
   catch (_) { return {}; }
@@ -778,15 +811,15 @@ async function runHarnessWs(base, token) {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'ping') { send({ type: 'ping' }); return; }
       if (msg.type === 'event' && msg.event) {
-        if (pluginHost) pluginHost.emitEvent(msg.event).catch(() => {});
+        if (msg.event.type === 'notification' && msg.event.notification) {
+          pushNotification(msg.event.notification);
+        } else if (pluginHost) {
+          pluginHost.emitEvent(msg.event).catch(() => {});
+        }
         return;
       }
       if (msg.type === 'notification' && msg.notification) {
-        const n = msg.notification;
-        pluginNotify({
-          title: 'Llama Farm · ' + String(n.name || 'Automation'),
-          message: String(n.summary || n.status || ''),
-        });
+        pushNotification(msg.notification);
         return;
       }
       if (msg.type === 'job' && msg.job && msg.job.id) {
@@ -1103,6 +1136,31 @@ ipcMain.handle('app:open-setup', () => showSetup());
 ipcMain.handle('app:open-external', (_e, url) => {
   safeExternal(url || readConfig().url || '');
   return true;
+});
+ipcMain.handle('notifications:list', () => notificationList());
+ipcMain.handle('notifications:clear', () => { notificationSave([]); return []; });
+ipcMain.handle('notifications:remove', (_e, id) => {
+  notificationSave(notificationList().filter(n => n.id !== id));
+  return notificationList();
+});
+ipcMain.handle('notifications:open', async (_e, n) => {
+  if (farmView) { try { farmView.setVisible(true); } catch (_) {} }
+  if (!farmView) return;
+  const job = String(n?.name || n?.job_id || 'Automation');
+  const summary = String(n?.summary || n?.status || '');
+  try {
+    await farmView.webContents.executeJavaScript(`(function(){
+      try { switchToTab('assistant'); } catch(e) {}
+      setTimeout(function(){
+        var i=document.getElementById('asst-input');
+        if(i){ i.value=${JSON.stringify("Scheduled automation: " + job + "\n" + summary + "\n\nInvestigate this and suggest the next step.")}; i.focus(); }
+      }, 250);
+    })();`);
+  } catch (_) {}
+});
+ipcMain.handle('view:set', (_e, view) => {
+  if (farmView) { try { farmView.setVisible(view !== 'notifications'); } catch (_) {} }
+  return { ok: true };
 });
 ipcMain.handle('app:open-theme', () => openTheme());
 ipcMain.handle('app:open-chat', () => openChat());

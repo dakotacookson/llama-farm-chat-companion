@@ -28,3 +28,11 @@ test("asset selection by platform", () => {
   assert.equal(u.assetFor(release, "linux", "arm64").name,
     "llama-farm-chat-companion-3.0.1-linux-arm64.AppImage");
 });
+
+
+test("windows updater delays installer until after app exit", () => {
+  const script = u.windowsInstallScript("C:\\Temp\\it's setup.exe", 5);
+  assert.match(script, /Start-Sleep -Seconds 5/);
+  assert.match(script, /Start-Process -FilePath 'C:\\Temp\\it''s setup\.exe'/);
+  assert.match(script, /-ArgumentList '\/S'/);
+});

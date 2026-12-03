@@ -34,6 +34,13 @@
       "lib/**",
       "assets/**"
     ],
+    "extraResources": [
+      {
+        "from": "resources/harness",
+        "to": "harness",
+        "filter": ["**/*"]
+      }
+    ],
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
     "linux": {
       "icon": "build/icon.png",

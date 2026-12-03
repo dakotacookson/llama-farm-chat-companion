@@ -1,0 +1,65 @@
+"use strict";
+const fs = require("fs");
+const fsp = fs.promises;
+const path = require("path");
+const crypto = require("crypto");
+
+const REPO = process.env.HARNESS_REPO || "dakotacookson/Llama-RPC-Farm";
+
+function assetFor() {
+  if (process.env.HARNESS_ASSET) return process.env.HARNESS_ASSET;
+  const arch = process.arch === "x64" ? "amd64" : process.arch;
+  if (process.platform === "win32") return "harness-windows-amd64.exe";
+  if (process.platform === "linux") return "harness-linux-" + arch;
+  if (process.platform === "darwin") return "harness-darwin-" + arch;
+  throw new Error("unsupported build platform: " + process.platform + "/" + process.arch);
+}
+
+async function sha256(file) {
+  const h = crypto.createHash("sha256");
+  const stream = fs.createReadStream(file);
+  for await (const chunk of stream) h.update(chunk);
+  return h.digest("hex");
+}
+
+async function fetchJson(url) {
+  const headers = { "User-Agent": "llama-farm-companion-build" };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = "Bearer " + process.env.GITHUB_TOKEN;
+  const r = await fetch(url, { headers });
+  if (!r.ok) throw new Error("GitHub HTTP " + r.status);
+  return r.json();
+}
+
+async function main() {
+  const asset = assetFor();
+  const releases = await fetchJson(`https://api.github.com/repos/${REPO}/releases?per_page=30`);
+  let found = null;
+  for (const rel of releases || []) {
+    if (!rel || rel.draft) continue;
+    const entry = (rel.assets || []).find(a => a.name === asset);
+    if (entry) { found = { rel, entry }; break; }
+  }
+  if (!found) throw new Error("could not find " + asset + " in a farm release");
+  const outDir = path.join(__dirname, "..", "resources", "harness");
+  const out = path.join(outDir, asset);
+  await fsp.mkdir(outDir, { recursive: true });
+  const r = await fetch(found.entry.browser_download_url, {
+    headers: { "User-Agent": "llama-farm-companion-build" }, redirect: "follow",
+  });
+  if (!r.ok) throw new Error("download HTTP " + r.status);
+  await fsp.writeFile(out, Buffer.from(await r.arrayBuffer()));
+  const sums = (found.rel.assets || []).find(a => a.name === asset + ".sha256");
+  if (sums) {
+    const sr = await fetch(sums.browser_download_url, { redirect: "follow" });
+    if (sr.ok) {
+      const expected = (await sr.text()).trim().split(/\s+/)[0].toLowerCase();
+      const actual = await sha256(out);
+      if (expected && expected !== actual) throw new Error("checksum mismatch for " + asset);
+    }
+  }
+  if (!out.endsWith(".exe")) await fsp.chmod(out, 0o755);
+  const st = await fsp.stat(out);
+  console.log(`Bundled ${asset} from ${found.rel.tag_name} (${st.size} bytes) -> ${out}`);
+}
+
+main().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

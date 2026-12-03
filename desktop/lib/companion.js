@@ -18,6 +18,16 @@ const COMPANION_JS = `(function(){
       document.head.appendChild(st);
     }
   } catch (e) {}
+  try {
+    var _hideLogin = function () {
+      if (!localStorage.getItem('farm-access-key')) return;
+      var lm = document.getElementById('login-modal');
+      if (lm && !lm.classList.contains('hidden')) lm.classList.add('hidden');
+      document.body.classList.remove('login-open', 'login-locked');
+    };
+    _hideLogin();
+    for (var _i = 0; _i < 40; _i++) setTimeout(_hideLogin, _i * 250);
+  } catch (e) {}
   try { switchToTab('assistant'); } catch (e) {}
 })();`;
 

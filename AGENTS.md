@@ -1,0 +1,151 @@
+# AGENTS.md — Llama Farm Chat Companion
+
+Public repo for the **Llama Farm Chat Companion** clients for the
+[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
+This repo builds thin GUI clients; the models, tools, memory, and agents run on
+the farm.
+
+## Layout
+
+- `desktop/` — Electron app (Windows/Linux/macOS incl. Linux ARM64/Raspberry Pi).
+  - `main.js` — window shell, farm `WebContentsView`, auth/session/cookies,
+    navigation/permission hardening, window state, menus, native terminal harness.
+  - `shell.html` / `shell.js` — local connection/setup UI, Chat/Theme toolbar,
+    error/offline states.
+  - `preload.js` — narrow `contextBridge` API for the local shell only.
+  - `lib/companion.js` — shared companion framing CSS/JS (desktop + preview).
+- `android/` — Kotlin WebView app (universal APK; no native shell harness — an
+  ordinary app can run only UID-sandboxed commands; system management needs
+  root, ADB/Shizuku, device-owner, or an OEM API).
+- `tools/preview-server.js` — proxies the farm and injects the companion
+  framing for local/Playwright testing (see README). `--android` also
+  simulates the native top bar and drawer footer; keep `ANDROID_CSS` /
+  `ANDROID_JS` in sync with `activity_main.xml` and `MainActivity.kt`.
+  - `MainActivity.kt` — WebView, framing injection, permissions/file chooser,
+    menu, session handling.
+  - `SetupActivity.kt` — URL + API key or web login, secure prefs.
+- `.github/workflows/` — `release.yml` (rolling immutable `release-*` builds
+  for APK + desktop matrix incl. linux-arm64), `ci.yml` (PR tests only).
+  No tag-triggered releases.
+- `VERSION` — floor for the rolling version line; `scripts/next_version.py`
+  computes the next immutable release version.
+- `android/keystore/companion.keystore` — public debug-grade signing key so
+  sideload updates install over each other. Not a secret; not for Play Store.
+
+## Contract with the farm
+
+- Clients set a server URL + API key or use the farm web login.
+- Desktop companion sets `farm_companion=1` for the farm origin when its terminal
+  harness is enabled and sends the effective local workspace on the WebSocket
+  (HTTP poll fallback). The farm exposes `desktop_agent` / `desktop_agent_connected` /
+  `desktop_agent_workspace` from `/api/assistant/config`; all desktop-agent
+  features are gated on those fields.
+- It long-polls
+  `POST /api/assistant/companion/harness/poll` (long-poll, `timeout` query) and
+  submits `POST /api/assistant/companion/harness/result`.
+- Farm broker: `src/companion_harness.py`; detection/routing:
+  `routes/assistant.py` (`_is_companion`, `_assistant_tool_specs`,
+  `_execute_tool_text`). Main chat + sub-agents route `run_terminal` to the
+  harness; Open Terminal is not used while the harness is active.
+- The farm UI is loaded into a sandboxed remote view with no preload/Node. The
+  API key is attached by the main process (session header/cookie), never put in
+  URLs or injected into the page.
+- Keep cookie names, endpoint names, and job/result shapes compatible with the
+  farm. If the farm changes Assistant/terminal/theme contracts, update both.
+
+## Framing
+
+- The companion is chat-first. It hides the farm sidebar/nav and keeps the
+  Assistant active; the Theme action opens the farm's Settings → Theme panel.
+- Desktop `main.js` injects the framing CSS into the farm view
+  (`COMPANION_JS`). Android `MainActivity.companionJs` must stay in sync with it.
+- Android has a native top bar with a Chat/Theme pill only. Connection,
+  Reload, and Log out live in the Assistant drawer footer via
+  `companionActionsJs`/`LlamaCompanion`; keep the pill and desktop toolbar in
+  sync and do not reintroduce a visible overflow button.
+- Android downloads use `DownloadBridge` + `downloadJs`: blob/same-origin
+  `a[download]` clicks are fetched in JS and streamed in base64 chunks to
+  Downloads. Keep the bridge and JS in sync.
+- Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
+  Windows/Linux native menu bar is hidden.
+
+## Desktop plugins
+
+- `desktop/lib/plugins.js` loads the farm-synced plugin cache
+  (`userData/farm-plugins`); sources come from the farm Farm Addons plugin store,
+  including OpenCode-style packages via `desktop/lib/opencode_adapter.js`.
+- Plugins are trusted local Node code; only farm admins should install them.
+- Plugin tools are exposed to the farm only in desktop-agent mode and go
+  through the permission policy.
+
+## Tests
+
+Run and extend these before proposing a change:
+
+```bash
+cd desktop && npm test          # node:test — lib/util.js URL/auth-cookie helpers
+cd android && gradle testReleaseUnitTest --no-daemon
+```
+
+- Desktop tests live in `desktop/test/`; pure helpers are in `desktop/lib/util.js`
+  (URL normalization, origin, session cookie parsing) so they are testable
+  without Electron. CI runs `npm test` in every desktop job.
+- Android JVM tests live in `android/app/src/test/` (`CompanionUtilTest`); CI
+  runs `testReleaseUnitTest` before building the APK.
+- Add a regression test when changing URL validation, auth/cookie handling, or
+  the harness job/result shapes. Keep the farm broker
+  (`src/companion_harness.py`) contract in sync.
+
+## Build / release
+
+```bash
+# Android (needs Android SDK + JDK 17); release APK
+cd android && gradle assembleRelease --no-daemon
+
+# Desktop
+cd desktop && npm ci && npm run dist
+```
+
+Every push to `main` builds and publishes one immutable `release-<version>`
+plus a moving `main-latest` pointer; versioning, assets, and signing are
+documented in `docs/release.md`. The Windows local install can be refreshed by replacing
+`win-unpacked/resources/app.asar` from a local `asar pack` of the desktop files
+(keep `package.json` `main: main.js`).
+
+## Verification
+
+- `node --check desktop/main.js desktop/preload.js desktop/shell.js \
+    desktop/lib/companion.js tools/preview-server.js`
+- Android: Gradle compile via CI (syntax errors fail the APK workflow).
+- Smoke test: `/api/version`, setup/login, Assistant loads, Theme opens farm
+  Settings → Theme, and harness terminal commands return output.
+- Do not bypass certificate errors or disable `webSecurity`/sandbox.
+
+## 2026-12-02 transport/plugin/Android update
+
+- **WebSocket harness:** `desktop/main.js` connects to
+  `/api/assistant/companion/harness/ws` with `harness_id`, `harness_name`, and
+  effective workspace. Jobs arrive as `{type:"job"}`, results go back as
+  `{type:"result"}`, and farm events as `{type:"event"}`. After repeated WS
+  failures it falls back to the HTTP poll/result contract. Keep both paths.
+- **Workspace:** blank workspace now means the user home. The companion menu has
+  **Choose workspace…** and **Use home folder as workspace**; both restart the
+  harness so the farm sees the new path. Paths are sent with each poll/job.
+- **Plugins:** sync farm bundle into `userData/farm-plugins`; locally install
+  declared deps with `--ignore-scripts`, sanitize `workspace:`/dev/peer fields,
+  skip `@opencode-ai/sdk` + `@opencode-ai/plugin` deps, and provide shims.
+  Adapter supports function-style plugins, tools, commands, agents, providers,
+  storage, session IDs, context/prompt hooks, `tool.execute.before/after`, core
+  events, toasts, and worktree events. OpenCode runtime is not required.
+- **Artifacts:** `artifacts_list`, `read_many`, `delete_path`, and
+  `delete_paths` harness ops; listing cached 5s. Farm lists companion artifacts
+  alongside sandbox artifacts and can batch delete/ZIP them.
+- **Android:** `onResume` calls `window.farmCompanionResume()` to refresh chats,
+  current messages, harness state, tasks, artifacts, and agents. Android is a
+  WebView only — no native shell harness.
+- **Security/repo:** companion `main` is protected like the farm (PR, 1 review,
+  CODEOWNERS, linear history, no force-push/delete). Keep release workflow
+  green; failures from macOS runner capacity are infrastructure, not code.
+- **Tests added/expanded:** plugin shims/function plugins/events/toasts, terminal
+  shell selection, node runtime asset mapping, VCS worktree path normalization,
+  effective workspace default. CI runs Linux/macOS/Windows.

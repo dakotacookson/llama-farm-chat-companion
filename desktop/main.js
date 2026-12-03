@@ -1,0 +1,1279 @@
+const {
+  app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
+  safeStorage, nativeTheme, screen, dialog, Notification,
+} = require('electron');
+const path = require('path');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const { execFile } = require('child_process');
+const WebSocket = require('ws');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
+const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
+const workfs = require('./lib/workfs');
+const snapshots = require('./lib/snapshots');
+const vcs = require('./lib/vcs');
+const plugins = require('./lib/plugins');
+const nodeRuntime = require('./lib/node_runtime');
+const terminal = require('./lib/terminal');
+let pluginHost = null;
+let artifactsCache = { root: null, ts: 0, data: null };
+const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
+
+const TOOLBAR_H = 52;
+let win = null;
+let farmView = null;
+let farmViewDetached = false;
+let farmSession = null;
+let currentState = { mode: 'setup' };
+let accentTimer = null;
+let stateSaveTimer = null;
+let harnessToken = 0;
+let harnessRunning = false;
+let harnessSocket = null;
+let pendingPair = null;
+const SERVICE_MODE = process.argv.includes('--service') ||
+  process.env.COMPANION_SERVICE === '1';
+
+function serviceStatusPath() { return userPath('service.json'); }
+function serviceActive() {
+  try {
+    const d = JSON.parse(fs.readFileSync(serviceStatusPath(), 'utf8'));
+    if (!d || !d.pid) return false;
+    process.kill(Number(d.pid), 0);
+    return Number(d.pid) !== process.pid;
+  } catch (_) { return false; }
+}
+function markService(active) {
+  try {
+    if (active) {
+      fs.mkdirSync(app.getPath('userData'), { recursive: true });
+      fs.writeFileSync(serviceStatusPath(), JSON.stringify({
+        pid: process.pid, ts: Date.now(),
+      }));
+    } else if (fs.existsSync(serviceStatusPath())) {
+      const d = JSON.parse(fs.readFileSync(serviceStatusPath(), 'utf8'));
+      if (Number(d.pid) === process.pid) fs.rmSync(serviceStatusPath(), { force: true });
+    }
+  } catch (_) {}
+}
+
+const { COMPANION_JS } = require("./lib/companion");
+
+
+
+function parsePairUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    if (u.protocol !== 'llamafarm-companion:') return null;
+    return {
+      url: u.searchParams.get('url') || '',
+      key: u.searchParams.get('key') || '',
+      harness: u.searchParams.get('harness') !== '0',
+      workspace: u.searchParams.get('workspace') || '',
+      pair: u.searchParams.get('pair') || '',
+    };
+  } catch (_) { return null; }
+}
+async function handlePairUrl(raw) {
+  const p = parsePairUrl(raw);
+  if (!p) return;
+  if (p.pair && p.url) {
+    try {
+      const r = await fetch(p.url.replace(/\/+$/, '') +
+        '/api/companion/pair/exchange', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: p.pair }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        p.url = d.url || p.url;
+        p.key = d.key || p.key;
+      }
+    } catch (_) {}
+  }
+  pendingPair = p;
+  showSetup();
+}
+app.setAsDefaultProtocolClient('llamafarm-companion');
+app.on('open-url', (e, url) => { e.preventDefault(); handlePairUrl(url); });
+
+// ---------- config / secret storage ----------
+function userPath(name) { return path.join(app.getPath('userData'), name); }
+
+function notificationList() {
+  try { return JSON.parse(fs.readFileSync(userPath('notifications.json'), 'utf8')) || []; }
+  catch (_) { return []; }
+}
+
+function notificationSave(items) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
+  } catch (_) {}
+  try {
+    if (win && !win.isDestroyed()) win.webContents.send('app:notifications', notificationList());
+  } catch (_) {}
+}
+
+function pushNotification(n) {
+  if (!n || typeof n !== 'object') return;
+  const items = notificationList();
+  const item = Object.assign({
+    id: crypto.randomUUID(), ts: Date.now(), read: false,
+  }, n);
+  items.unshift(item);
+  notificationSave(items);
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: String(n.name || n.title || 'Llama Farm automation'),
+        body: String(n.summary || n.message || n.status || '').slice(0, 300),
+      }).show();
+    }
+  } catch (_) {}
+}
+function readConfig() {
+  try { return JSON.parse(fs.readFileSync(userPath('config.json'), 'utf8')); }
+  catch (_) { return {}; }
+}
+function writeConfig(cfg) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2));
+  } catch (_) {}
+}
+function harnessIdentity() {
+  const cfg = readConfig();
+  const host = os.hostname() || "Companion";
+  let changed = false;
+  if (!cfg.harness_id) {
+    cfg.harness_id = crypto.randomUUID();
+    changed = true;
+  }
+  const name = String(cfg.harness_name || "").trim();
+  if (!name || ["default", "unknown", "companion"].includes(name.toLowerCase())) {
+    cfg.harness_name = host;
+    changed = true;
+  }
+  if (changed) writeConfig(cfg);
+  return { id: cfg.harness_id, name: cfg.harness_name };
+}
+
+function encryptKey(key) {
+  if (!key) return {};
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return { enc: safeStorage.encryptString(key).toString('base64') };
+    }
+  } catch (_) {}
+  return { plain: key };
+}
+function decryptKey(cfg) {
+  if (!cfg || !cfg.key) return '';
+  if (cfg.key.enc) {
+    try { return safeStorage.decryptString(Buffer.from(cfg.key.enc, 'base64')); }
+    catch (_) { return ''; }
+  }
+  return cfg.key.plain || '';
+}
+function secureStoreAvailable() {
+  try { return safeStorage.isEncryptionAvailable(); } catch (_) { return false; }
+}
+
+// ---------- URL validation ----------
+function isFarmUrl(url) {
+  const cfg = readConfig();
+  const base = normalizeUrl(cfg.url);
+  if (!base) return false;
+  return originOf(base) === originOf(url);
+}
+function safeExternal(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') shell.openExternal(u.toString());
+  } catch (_) {}
+}
+
+// ---------- state / IPC ----------
+function sendState(patch) {
+  currentState = Object.assign({}, currentState, patch || {});
+  if (win && !win.isDestroyed() && win.webContents) {
+    win.webContents.send('app:state', currentState);
+  }
+}
+function setupState() {
+  const cfg = readConfig();
+  const key = decryptKey(cfg);
+  return {
+    mode: currentState.mode || 'setup',
+    url: cfg.url || '',
+    authMode: cfg.authMode || 'none',
+    hasKey: !!key,
+    harness: cfg.harness !== false,
+    workspace: cfg.workspace || '',
+    pair: pendingPair,
+    secure: secureStoreAvailable(),
+  };
+}
+
+// ---------- farm session ----------
+function setAuthHeader(base, key) {
+  if (!farmSession) return;
+  try { farmSession.webRequest.onBeforeSendHeaders(null); } catch (_) {}
+  if (!key) return;
+  const origin = originOf(base);
+  if (!origin) return;
+  farmSession.webRequest.onBeforeSendHeaders(
+    { urls: [origin + '/*'] },
+    (details, callback) => {
+      details.requestHeaders['Authorization'] = 'Bearer ' + key;
+      callback({ requestHeaders: details.requestHeaders });
+    }
+  );
+}
+function setupPermissions() {
+  const allowed = new Set([
+    'media', 'audioCapture', 'videoCapture',
+    'clipboard-read', 'clipboard-sanitized-write',
+  ]);
+  farmSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const url = (details && details.requestingUrl) || wc.getURL();
+    callback(allowed.has(permission) && isFarmUrl(url));
+  });
+  farmSession.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+    allowed.has(permission) && isFarmUrl(requestingOrigin));
+}
+
+async function testConnection(base, key) {
+  try {
+    const v = await fetch(base + '/api/version');
+    if (v.status >= 400) return { ok: false, message: 'Server returned HTTP ' + v.status };
+    if (key) {
+      const me = await fetch(base + '/api/auth/me', { headers: { Authorization: 'Bearer ' + key } });
+      if (me.status === 401 || me.status === 403) return { ok: false, message: 'API key rejected' };
+      if (me.status >= 400) return { ok: false, message: 'Auth check HTTP ' + me.status };
+    }
+    return { ok: true, message: 'Connected' };
+  } catch (e) {
+    return { ok: false, message: (e && e.message) || String(e) };
+  }
+}
+
+
+async function login(base, username, password) {
+  const r = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  if (r.status < 200 || r.status >= 300) throw new Error('Login failed (HTTP ' + r.status + ')');
+  const pair = sessionCookieFrom(r);
+  if (!pair) throw new Error('Login succeeded but no session cookie was returned');
+  const value = pair.slice(pair.indexOf('=') + 1);
+  await farmSession.cookies.set({
+    url: base, name: 'farm_session', value, path: '/', httpOnly: true, sameSite: 'lax',
+  });
+  try { await farmSession.cookies.flushStore(); } catch (_) {}
+}
+
+// ---------- farm view ----------
+function layoutFarm() {
+  if (!win || win.isDestroyed() || !farmView) return;
+  const b = win.getContentBounds();
+  farmView.setBounds({
+    x: 0, y: TOOLBAR_H,
+    width: b.width, height: Math.max(0, b.height - TOOLBAR_H),
+  });
+}
+function attachFarmView() {
+  if (!win || !farmView || !farmViewDetached) return;
+  try { win.contentView.addChildView(farmView); farmViewDetached = false; layoutFarm(); } catch (_) {}
+}
+function removeFarmView() {
+  if (!farmView) return;
+  try { win.contentView.removeChildView(farmView); } catch (_) {}
+  try { farmView.webContents.close(); } catch (_) {}
+  farmView = null;
+  farmViewDetached = false;
+  if (accentTimer) { clearInterval(accentTimer); accentTimer = null; }
+}
+function wireFarm(wc) {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isFarmUrl(url)) return { action: 'allow' };
+    safeExternal(url);
+    return { action: 'deny' };
+  });
+  const guard = (event, url) => {
+    if (isFarmUrl(url)) return;
+    event.preventDefault();
+    safeExternal(url);
+  };
+  wc.on('will-navigate', guard);
+  wc.on('will-redirect', guard);
+  wc.on('did-finish-load', () => {
+    wc.executeJavaScript(COMPANION_JS).catch(() => {});
+  });
+  wc.on('did-start-loading', () => sendState({ loading: true }));
+  wc.on('did-stop-loading', () => {
+    sendState({ loading: false });
+    readAccent();
+  });
+  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (isMainFrame && code !== -3) {
+      showError('Could not load the farm (' + code + ').\n' + (desc || '') + '\n' + (url || ''));
+    }
+  });
+  wc.on('render-process-gone', () => showError('The farm view stopped responding.'));
+}
+async function readAccent() {
+  if (!farmView) return;
+  try {
+    const accent = await farmView.webContents.executeJavaScript(
+      "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+    if (accent && accent !== currentState.accent) sendState({ accent });
+  } catch (_) {}
+}
+function showFarm(base) {
+  const cfg = readConfig();
+  currentState = {
+    mode: 'connected', url: base, host: originOf(base).replace(/^https?:\/\//, ''),
+    loading: true, authMode: cfg.authMode || 'none',
+  };
+  if (!farmView) {
+    farmView = new WebContentsView({
+      webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false,
+        partition: 'persist:farm', spellcheck: true,
+      },
+    });
+    win.contentView.addChildView(farmView);
+    wireFarm(farmView.webContents);
+  }
+  attachFarmView();
+  layoutFarm();
+  farmView.webContents.loadURL(base + '/');
+  sendState({});
+  if (accentTimer) clearInterval(accentTimer);
+  accentTimer = setInterval(readAccent, 2500);
+}
+function showSetup() {
+  stopHarness();
+  removeFarmView();
+  const s = setupState();
+  currentState = Object.assign({}, s, { mode: 'setup' });
+  sendState({});
+}
+function showError(message) {
+  stopHarness();
+  removeFarmView();
+  const s = setupState();
+  currentState = { mode: 'error', url: s.url, message: message || 'The farm did not respond.' };
+  sendState({});
+}
+async function connectSaved(base, cfg) {
+  const key = decryptKey(cfg);
+  if ((cfg.authMode || 'none') === 'key') {
+    if (!key) { showSetup(); return; }
+    setAuthHeader(base, key);
+  } else {
+    setAuthHeader(base, '');
+  }
+  if (!serviceActive()) await applyHarness(base, cfg.harness !== false);
+  showFarm(base);
+}
+
+// ---------- companion terminal harness ----------
+async function setCompanionCookie(base, on) {
+  if (!farmSession || !base) return;
+  try {
+    if (on) {
+      await farmSession.cookies.set({
+        url: base, name: 'farm_companion', value: '1', path: '/', sameSite: 'lax',
+      });
+    } else {
+      await farmSession.cookies.remove(base, 'farm_companion');
+    }
+    try { await farmSession.cookies.flushStore(); } catch (_) {}
+  } catch (_) {}
+}
+async function harnessHeaders(base) {
+  const cfg = readConfig();
+  const key = decryptKey(cfg);
+  if ((cfg.authMode || 'none') === 'key' && key) {
+    return { Authorization: 'Bearer ' + key };
+  }
+  try {
+    const cookies = await farmSession.cookies.get({ url: base, name: 'farm_session' });
+    if (cookies && cookies.length) {
+      return { Cookie: 'farm_session=' + cookies[0].value };
+    }
+  } catch (_) {}
+  return {};
+}
+async function ensurePluginDeps(pd, p) {
+  const pkgPath = path.join(pd, 'package.json');
+  let pkg = null;
+  try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')); } catch (_) {}
+  if (!pkg) return;
+  const deps = Object.assign({}, pkg.dependencies || {}, pkg.optionalDependencies || {});
+  if (!p.npm_install && !Object.keys(deps).length) return;
+  const clean = Object.assign({}, pkg);
+  for (const key of ["devDependencies", "peerDependencies", "scripts",
+    "workspaces", "packageManager"]) delete clean[key];
+  const shimmed = new Set(["@opencode-ai/sdk", "@opencode-ai/plugin",
+    "@opencode/plugin"]);
+  for (const group of ["dependencies", "optionalDependencies"]) {
+    if (!clean[group]) continue;
+    clean[group] = Object.fromEntries(Object.entries(clean[group])
+      .filter(([name, v]) => !shimmed.has(name) &&
+        !String(v).startsWith("workspace:")));
+  }
+  try { fs.writeFileSync(pkgPath, JSON.stringify(clean, null, 2)); } catch (_) {}
+  const marker = path.join(pd, '.farm-npm-installed');
+  const want = String(p.version || p.package || '') + ':' + String(pkg.version || '');
+  let have = '';
+  try { have = fs.readFileSync(marker, 'utf8').trim(); } catch (_) {}
+  const installDeps = Object.assign({}, clean.dependencies || {},
+    clean.optionalDependencies || {});
+  const missing = Object.keys(installDeps).filter((name) => {
+    const depPath = path.join(pd, 'node_modules', ...String(name).split('/'));
+    return !fs.existsSync(depPath);
+  });
+  if (have === want && !missing.length &&
+      fs.existsSync(path.join(pd, 'node_modules'))) return;
+  const st = await nodeRuntime.status(app.getPath('userData'));
+  if (!st.npm) throw new Error('Node.js/npm is not installed; use Install Node.js');
+  await execFileAsync(st.npm, ['install', '--omit=dev', '--ignore-scripts',
+    '--no-audit', '--no-fund'], {
+    cwd: pd, timeout: 240000, maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true, shell: process.platform === 'win32',
+  });
+  fs.writeFileSync(marker, want);
+}
+
+async function syncFarmPlugins(base) {
+  const b = normalizeUrl(base || readConfig().url);
+  if (!b) return;
+  try {
+    const headers = Object.assign({ 'Content-Type': 'application/json' },
+      await harnessHeaders(b));
+    const r = await fetch(b + '/api/addons/plugins/bundle',
+      { headers, cache: 'no-store' });
+    if (!r.ok) return;
+    const data = await r.json();
+    const dir = FARM_PLUGIN_DIR();
+    fs.mkdirSync(dir, { recursive: true });
+    const live = new Set();
+    for (const p of (data.plugins || [])) {
+      const pid = String(p.id || '').replace(/[^A-Za-z0-9._-]+/g, '-');
+      if (!pid) continue;
+      live.add(pid);
+      const pd = path.join(dir, pid);
+      fs.mkdirSync(pd, { recursive: true });
+      fs.writeFileSync(path.join(pd, 'plugin.json'), JSON.stringify({
+        id: pid, name: p.name || pid, version: p.version || '',
+        enabled: p.enabled !== false, timeout_ms: p.timeout_ms || 60000,
+        format: p.format || 'farm', main: p.main || 'index.js',
+      }, null, 2));
+      if (Array.isArray(p.files) && p.files.length) {
+        for (const f of p.files) {
+          const rel = String(f.path || '').replace(/\\/g, '/');
+          if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) continue;
+          const dst = path.join(pd, rel);
+          if (!dst.startsWith(pd + path.sep)) continue;
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.writeFileSync(dst, Buffer.from(String(f.data || ''), 'base64'));
+        }
+      } else {
+        fs.writeFileSync(path.join(pd, 'index.js'), String(p.code || ''));
+      }
+      if (p.format === 'opencode' && p.type && !fs.existsSync(path.join(pd, 'package.json'))) {
+        fs.writeFileSync(path.join(pd, 'package.json'), JSON.stringify({
+          name: pid, type: p.type, main: p.main || 'index.js',
+          keywords: ['opencode-plugin'],
+        }, null, 2));
+      }
+      try {
+        await ensurePluginDeps(pd, p);
+      } catch (e) {
+        console.error('[plugin] npm install failed for ' + pid + ':', e.message);
+      }
+    }
+    for (const name of fs.readdirSync(dir)) {
+      if (!live.has(name)) {
+        try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+    pluginHost = await plugins.load(dir, readConfig().plugins_disabled || [],
+      { notify: pluginNotify });
+  } catch (e) {
+    console.error('[plugin] farm sync failed:', e.message);
+  }
+}
+
+function sendHarnessDisconnect(base) {
+  const b = normalizeUrl(base || readConfig().url);
+  if (!b) return Promise.resolve();
+  const ident = harnessIdentity();
+  return harnessHeaders(b).then((headers) => fetch(
+    b + '/api/assistant/companion/harness/disconnect', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+      body: JSON.stringify({ id: ident.id }),
+      keepalive: true,
+    })).catch(() => {});
+}
+
+function stopHarness(baseOverride) {
+  harnessRunning = false;
+  harnessToken++;
+  if (harnessSocket) {
+    try { harnessSocket.close(); } catch (_) {}
+    harnessSocket = null;
+  }
+  const base = normalizeUrl(baseOverride || readConfig().url);
+  if (base) {
+    sendHarnessDisconnect(base);
+    setCompanionCookie(base, false);
+  }
+}
+async function runFsJob(job) {
+  const op = String(job.op || '');
+  let root = job.workspace || readConfig().workspace || '';
+  if (root && !path.isAbsolute(root)) root = path.resolve(os.homedir(), root);
+  const pluginOnly = op === 'plugin_catalog' || op === 'plugin_transform' ||
+    op === 'set_workspace';
+  if (!root && !pluginOnly) throw new Error('desktop workspace is not configured');
+  if (root && !fs.existsSync(root)) throw new Error('workspace does not exist: ' + root);
+  const a = job.args || {};
+  const snapRoot = path.join(app.getPath('userData'), 'snapshots');
+  const changeOps = new Set(['write', 'edit', 'patch', 'worktree_create',
+    'worktree_remove']);
+  if (changeOps.has(op) && pluginHost) {
+    const h = await pluginHost.runHook('beforeChange', {
+      op, args: a, workspace: root,
+    });
+    if (h && h.allow === false) throw new Error(h.reason || 'blocked by plugin');
+  }
+  let snapshot = null;
+  if (op === 'write' || op === 'edit') {
+    if (a.path) snapshot = snapshots.snapshot(root, [a.path], snapRoot);
+  } else if (op === 'patch') {
+    const paths = workfs.pathsInPatch(a.patch);
+    if (paths.length) snapshot = snapshots.snapshot(root, paths, snapRoot);
+  }
+  const withSnap = (data) => Object.assign({}, data || {}, snapshot ? { snapshot } : {});
+  let result;
+  switch (op) {
+    case 'read': result = workfs.readFile(root, a.path, a.max_bytes); break;
+    case 'list_dir': result = workfs.listDir(root, a.path || '', a.limit); break;
+    case 'glob': result = workfs.globFiles(root, a.pattern, a.limit); break;
+    case 'grep': result = workfs.grepFiles(root, a.pattern, a); break;
+    case 'code_outline': result = workfs.codeOutline(root, a.path, a.limit); break;
+    case 'code_symbols': result = workfs.codeSymbols(root, a.query || a.pattern, a.limit); break;
+    case 'code_references': result = workfs.codeReferences(root, a.symbol, a); break;
+    case 'write': result = withSnap(workfs.writeFile(root, a.path, a.content, a)); break;
+    case 'edit': result = withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all)); break;
+    case 'patch': result = withSnap(workfs.applyPatch(root, a.patch)); break;
+    case 'snapshot_list': result = snapshots.list(root, snapRoot, a.limit); break;
+    case 'snapshot_restore': result = snapshots.restore(root, a.id, snapRoot, a.paths); break;
+    case 'project_context': result = workfs.projectContext(root, a); break;
+    case 'set_workspace': {
+      const raw = String(a.path || '').trim();
+      const base = os.homedir();
+      const next = raw
+        ? (path.isAbsolute(raw) ? raw : path.resolve(base, raw))
+        : os.homedir();
+      if (!fs.existsSync(next)) throw new Error('workspace does not exist: ' + next);
+      const cfg = readConfig();
+      writeConfig({ ...cfg, workspace: next });
+      artifactsCache = { root: null, ts: 0, data: null };
+      result = { workspace: next };
+      break;
+    }
+    case 'artifacts_list': {
+      const fresh = artifactsCache.root === root &&
+        Date.now() - artifactsCache.ts < 5000;
+      if (fresh) result = artifactsCache.data;
+      else {
+        result = workfs.listArtifacts(root, a.limit);
+        artifactsCache = { root, ts: Date.now(), data: result };
+      }
+      break;
+    }
+    case 'read_many': {
+      const paths = Array.isArray(a.paths) ? a.paths.slice(0, 200) : [];
+      const files = [];
+      let total = 0;
+      for (const p of paths) {
+        try {
+          const f = workfs.readFile(root, p, 8 * 1024 * 1024);
+          const buf = f.encoding === 'base64'
+            ? Buffer.from(String(f.content || ''), 'base64')
+            : Buffer.from(String(f.content || ''), 'utf8');
+          total += buf.length;
+          if (total > 40 * 1024 * 1024) break;
+          files.push({ path: p, data: buf.toString('base64') });
+        } catch (_) {}
+      }
+      result = { files };
+      break;
+    }
+    case 'delete_path':
+      artifactsCache = { root: null, ts: 0, data: null };
+      result = workfs.deletePath(root, a.path);
+      break;
+    case 'delete_paths': {
+      const paths = Array.isArray(a.paths) ? a.paths : [];
+      const deleted = [];
+      const errors = [];
+      for (const p of paths) {
+        try { deleted.push(workfs.deletePath(root, p).deleted); }
+        catch (e) { errors.push({ path: p, error: e.message }); }
+      }
+      artifactsCache = { root: null, ts: 0, data: null };
+      result = { deleted, errors };
+      break;
+    }
+    case 'vcs_status': result = await vcs.status(root); break;
+    case 'vcs_diff': result = await vcs.diff(root, a); break;
+    case 'vcs_branch_list': result = await vcs.branches(root); break;
+    case 'worktree_list': result = await vcs.worktreeList(root); break;
+    case 'worktree_create': result = await vcs.worktreeCreate(root, a); break;
+    case 'worktree_remove': result = await vcs.worktreeRemove(root, a); break;
+    case 'plugin_catalog': result = pluginHost ? pluginHost.catalog() : { tools: [], commands: [], agents: [] }; break;
+    case 'plugin_transform':
+      if (!pluginHost) result = Object.assign({ allow: true }, a.payload || {});
+      else result = await pluginHost.runTransform(a.stage, a.payload || {});
+      break;
+    case 'plugin_tool':
+      if (!pluginHost) throw new Error('plugin host is not loaded');
+      result = await pluginHost.runTool(a.plugin, a.tool, a.args || {}, {
+        workspace: root,
+      });
+      break;
+    default: throw new Error('unknown fs op: ' + op);
+  }
+  if (changeOps.has(op) && pluginHost) {
+    await pluginHost.runHook('afterChange', {
+      op, args: a, workspace: root, result,
+    });
+  }
+  return result;
+}
+
+function notifyJob(job, exitCode, output) {
+  try {
+    if (!win || win.isDestroyed() || win.isFocused()) return;
+    if (!Notification.isSupported()) return;
+    const label = job.kind === 'fs'
+      ? ('file ' + (job.op || '')) : ('command');
+    const body = String(output || (exitCode ? '[failed]' : 'done')).slice(0, 140);
+    new Notification({
+      title: 'Companion ' + label + (exitCode ? ' failed' : ' finished'),
+      body,
+    }).show();
+  } catch (_) {}
+}
+
+async function sendHarnessResult(base, job, exitCode, output, data) {
+  try {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
+    await fetch(base + '/api/assistant/companion/harness/result', {
+      method: 'POST', headers,
+      body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
+    });
+  } catch (_) {}
+}
+
+function pluginNotify(toast) {
+  try {
+    if (!Notification.isSupported()) return;
+    new Notification({
+      title: String((toast || {}).title || "Companion plugin"),
+      body: String((toast || {}).message || "").slice(0, 300),
+    }).show();
+  } catch (_) {}
+}
+
+async function emitPluginEvent(event) {
+  if (!pluginHost) return;
+  try { await pluginHost.emitEvent(event); } catch (_) {}
+}
+
+async function runHarnessJob(base, job, sendFn = null) {
+  const reply = sendFn || ((j, code, out, data) =>
+    sendHarnessResult(base, j, code, out, data));
+  const toolName = job && job.kind === 'fs'
+    ? String(job.op || 'fs') : 'terminal';
+  const eventBase = {
+    sessionID: String((job && job.session_id) || 'farm'),
+    callID: String((job && job.id) || ''),
+    tool: toolName,
+    args: (job && job.args) || (job && job.command
+      ? { command: job.command } : {}),
+  };
+  await emitPluginEvent({ type: 'tool.execute.before', properties: eventBase });
+  if (pluginHost) {
+    try {
+      await pluginHost.runToolHook('before',
+        { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+        { args: eventBase.args });
+    } catch (_) {}
+  }
+  let exitCode = 0;
+  let output = '';
+  let data = null;
+  if (job && job.kind === 'fs') {
+    try {
+      data = await runFsJob(job);
+      output = `[fs ${job.op} ok]`;
+    } catch (e) {
+      exitCode = 1;
+      data = { error: (e && e.message) || String(e) };
+      output = '[error] ' + data.error;
+    }
+    await emitPluginEvent({ type: 'tool.execute.after',
+      properties: Object.assign({}, eventBase, { exitCode, output: String(output).slice(0, 2000) }) });
+    if (pluginHost) {
+      try {
+        await pluginHost.runToolHook('after',
+          { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+          { args: eventBase.args, output: String(output).slice(0, 2000) });
+      } catch (_) {}
+    }
+    if (job.op === 'worktree_create' && exitCode === 0) {
+      await emitPluginEvent({ type: 'worktree.created',
+        properties: { path: (data || {}).path || '' } });
+    } else if (job.op === 'worktree_remove' && exitCode === 0) {
+      await emitPluginEvent({ type: 'worktree.removed',
+        properties: { path: (job.args || {}).path || '' } });
+    }
+    await reply(job, exitCode, output, data);
+    if (job.kind === 'fs' && ['write', 'edit', 'patch', 'plugin_tool'].includes(job.op)) {
+      notifyJob(job, exitCode, output);
+    }
+    return;
+  }
+  const shell = terminal.shellSpec();
+  const args = shell.args.concat([shell.wrap(String(job.command || ''))]);
+  const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
+  const timeout = Math.min(120, Math.max(1, Number(job.timeout) || 60)) * 1000;
+  if (pluginHost) {
+    const h = await pluginHost.runHook('beforeCommand', {
+      command: String(job.command || ''), cwd,
+    });
+    if (h && h.allow === false) {
+      exitCode = 1; output = '[blocked by plugin] ' + (h.reason || '');
+      await emitPluginEvent({ type: 'tool.execute.after',
+        properties: Object.assign({}, eventBase, { exitCode, output }) });
+      return reply(job, exitCode, output, data);
+    }
+  }
+  try {
+    const r = await execFileAsync(shell.file, args, {
+      cwd, timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+    });
+    output = String(r.stdout || '');
+    if (r.stderr) output += '\n' + String(r.stderr);
+  } catch (e) {
+    exitCode = typeof e.code === 'number' ? e.code : 1;
+    output = String(e.stdout || '') + String(e.stderr || '');
+    if (e.killed) output += '\n[timeout]';
+  }
+  output = output.slice(0, 20000);
+  if (pluginHost) {
+    await pluginHost.runHook('afterCommand', {
+      command: String(job.command || ''), cwd, exitCode, output,
+    });
+  }
+  await emitPluginEvent({ type: 'tool.execute.after',
+    properties: Object.assign({}, eventBase, { exitCode,
+      output: String(output).slice(0, 2000) }) });
+  if (pluginHost) {
+    try {
+      await pluginHost.runToolHook('after',
+        { tool: toolName, sessionID: eventBase.sessionID, callID: eventBase.callID },
+        { args: eventBase.args, output: String(output).slice(0, 2000) });
+    } catch (_) {}
+  }
+  await reply(job, exitCode, output, data);
+  notifyJob(job, exitCode, output);
+}
+function harnessWsUrl(base, ident, workspace) {
+  const wsBase = base.replace(/^http/i, 'ws');
+  const q = new URLSearchParams({
+    harness_id: ident.id,
+    harness_name: ident.name,
+  });
+  if (workspace) q.set('workspace', workspace);
+  q.set('platform', process.platform);
+  q.set('arch', process.arch);
+  return wsBase + '/api/assistant/companion/harness/ws?' + q.toString();
+}
+
+async function runHarnessWs(base, token) {
+  const ident = harnessIdentity();
+  const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
+  const headers = await harnessHeaders(base);
+  return new Promise((resolve) => {
+    let settled = false;
+    let opened = false;
+    let chain = Promise.resolve();
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (harnessSocket === ws) harnessSocket = null;
+      resolve(opened);
+    };
+    let ws;
+    try {
+      ws = new WebSocket(harnessWsUrl(base, ident, workspace), { headers });
+      harnessSocket = ws;
+    } catch (_) { finish(); return; }
+    const send = (obj) => {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+      } catch (_) {}
+    };
+    ws.on('open', () => {
+      opened = true;
+      if (!harnessRunning || token !== harnessToken) { try { ws.close(); } catch (_) {} }
+    });
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ping') { send({ type: 'ping' }); return; }
+      if (msg.type === 'event' && msg.event) {
+        if (msg.event.type === 'notification' && msg.event.notification) {
+          pushNotification(msg.event.notification);
+        } else if (pluginHost) {
+          pluginHost.emitEvent(msg.event).catch(() => {});
+        }
+        return;
+      }
+      if (msg.type === 'notification' && msg.notification) {
+        pushNotification(msg.notification);
+        return;
+      }
+      if (msg.type === 'job' && msg.job && msg.job.id) {
+        chain = chain.then(() => runHarnessJob(base, msg.job,
+          (j, code, out, data) => send({
+            type: 'result', id: j.id, exit_code: code, output: out, data,
+          }))).catch(() => {});
+      }
+    });
+    ws.on('close', finish);
+    ws.on('error', () => { try { ws.terminate(); } catch (_) {} finish(); });
+  });
+}
+
+async function runHarnessHttpLoop(base, token) {
+  let lastPluginSync = Date.now();
+  while (harnessRunning && token === harnessToken) {
+    try {
+      if (Date.now() - lastPluginSync > 60000) {
+        lastPluginSync = Date.now();
+        syncFarmPlugins(base);
+      }
+      const headers = Object.assign({ 'Content-Type': 'application/json' },
+        await harnessHeaders(base));
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 32000);
+      const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
+      const ident = harnessIdentity();
+      const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
+        + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
+        + '&harness_id=' + encodeURIComponent(ident.id)
+        + '&harness_name=' + encodeURIComponent(ident.name)
+        + '&platform_name=' + encodeURIComponent(process.platform)
+        + '&arch=' + encodeURIComponent(process.arch);
+      const r = await fetch(pollUrl, {
+        method: 'POST', headers, body: '{}', signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!r.ok) throw new Error('poll HTTP ' + r.status);
+      const data = await r.json().catch(() => ({}));
+      const job = data && data.job;
+      if (job && job.id) await runHarnessJob(base, job);
+    } catch (_) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+}
+
+async function startHarness(base) {
+  stopHarness(base);
+  await setCompanionCookie(base, true);
+  await syncFarmPlugins(base);
+  harnessRunning = true;
+  const token = harnessToken;
+  (async () => {
+    let failures = 0;
+    while (harnessRunning && token === harnessToken) {
+      try {
+        const ok = await runHarnessWs(base, token);
+        failures = ok ? 0 : failures + 1;
+      } catch (_) {
+        failures += 1;
+      }
+      if (failures >= 3 && harnessRunning && token === harnessToken) {
+        await runHarnessHttpLoop(base, token);
+        failures = 0;
+        continue;
+      }
+      if (harnessRunning && token === harnessToken) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  })();
+}
+async function applyHarness(base, on) {
+  stopHarness(base);
+  if (!base) return;
+  if (on) await startHarness(base);
+  else await setCompanionCookie(base, false);
+}
+
+// ---------- window ----------
+function loadWindowState() {
+  try { return JSON.parse(fs.readFileSync(userPath('window-state.json'), 'utf8')); }
+  catch (_) { return {}; }
+}
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
+    fs.writeFileSync(userPath('window-state.json'), JSON.stringify({
+      x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized(),
+    }));
+  } catch (_) {}
+}
+function clampBounds(b) {
+  const displays = screen.getAllDisplays();
+  const ok = displays.some((d) => {
+    const a = d.workArea;
+    return b.x < a.x + a.width && b.x + b.width > a.x &&
+      b.y < a.y + a.height && b.y + b.height > a.y;
+  });
+  if (!ok) { delete b.x; delete b.y; }
+  return b;
+}
+function createWindow() {
+  const saved = clampBounds(loadWindowState());
+  const winOpts = {
+    width: saved.width || 1100, height: saved.height || 820,
+    minWidth: 1000, minHeight: 640,
+    show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      spellcheck: false,
+    },
+  };
+  if (saved.x != null) winOpts.x = saved.x;
+  if (saved.y != null) winOpts.y = saved.y;
+  win = new BrowserWindow(winOpts);
+  if (process.platform !== 'darwin') {
+    win.setAutoHideMenuBar(true);
+    win.setMenuBarVisibility(false);
+  }
+  win.loadFile('shell.html');
+  win.once('ready-to-show', () => {
+    if (saved.maximized) win.maximize();
+    win.show();
+  });
+  win.on('resize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('move', saveWindowStateSoon);
+  win.on('maximize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('unmaximize', () => { layoutFarm(); saveWindowStateSoon(); });
+  win.on('close', () => {
+    sendHarnessDisconnect(readConfig().url);
+    saveWindowState();
+  });
+  win.on('closed', () => { win = null; farmView = null; });
+  win.webContents.on('did-finish-load', () => {
+    if (win && !win.isDestroyed()) win.webContents.send('app:state', currentState);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { safeExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) { e.preventDefault(); safeExternal(url); }
+  });
+}
+function saveWindowStateSoon() {
+  clearTimeout(stateSaveTimer);
+  stateSaveTimer = setTimeout(saveWindowState, 300);
+}
+
+async function chooseWorkspace() {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose desktop agent workspace',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return;
+  const cfg = readConfig();
+  writeConfig({ ...cfg, workspace: r.filePaths[0] });
+  sendState({ workspace: r.filePaths[0] });
+  if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
+}
+
+async function useHomeWorkspace() {
+  const cfg = readConfig();
+  writeConfig({ ...cfg, workspace: '' });
+  sendState({ workspace: '' });
+  if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
+}
+
+// ---------- menu ----------
+function buildMenu() {
+  const isMac = process.platform === 'darwin';
+  const template = [
+    ...(isMac ? [{ role: 'appMenu' }] : []),
+    {
+      label: 'Companion',
+      submenu: [
+        { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
+        { label: 'Choose workspace…', click: () => chooseWorkspace() },
+        { label: 'Use home folder as workspace', click: () => useHomeWorkspace() },
+        { label: 'Farm theme settings', click: () => openTheme() },
+        { label: 'Reload farm', click: () => reload() },
+        { label: 'Open in browser', click: () => safeExternal(readConfig().url || '') },
+        { label: 'Open workspace folder', click: async () => {
+          const ws = readConfig().workspace || '';
+          if (ws) { try { await shell.openPath(ws); } catch (_) {} }
+        } },
+        { label: 'Open workspace in editor', click: async () => {
+          const ws = readConfig().workspace || '';
+          if (!ws) return;
+          const editor = process.env.COMPANION_EDITOR || 'code';
+          try { execFile(editor, [ws], { windowsHide: true }, () => {}); }
+          catch (_) { try { await shell.openPath(ws); } catch (_) {} }
+        } },
+        { label: 'Reload plugins', click: () => {
+          syncFarmPlugins(readConfig().url || '');
+        } },
+        { type: 'separator' },
+        { label: 'Log out', click: () => logout() },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [
+      { label: 'Reload farm', accelerator: 'CmdOrCtrl+R', click: () => reload() },
+      { label: 'Toggle Developer Tools', role: 'toggleDevTools' },
+      { type: 'separator' },
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ] },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function openTheme() {
+  if (!farmView) { showSetup(); return; }
+  try {
+    await farmView.webContents.executeJavaScript(`(function(){
+      try { switchToTab('settings'); } catch (e) {}
+      setTimeout(function () {
+        var el = document.getElementById('theme-grid');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        var g = document.getElementById('theme-genre');
+        if (g) { try { g.focus({ preventScroll: true }); } catch (e) {} }
+      }, 350);
+    })();`);
+  } catch (_) {}
+  setTimeout(readAccent, 900);
+}
+async function openChat() {
+  if (!farmView) return;
+  try { await farmView.webContents.executeJavaScript("try{switchToTab('assistant');}catch(e){}"); } catch (_) {}
+}
+function reload() {
+  if (farmView) { farmView.webContents.reload(); return; }
+  const cfg = readConfig();
+  const base = normalizeUrl(cfg.url);
+  if (base && (cfg.authMode || 'none') !== 'none') connectSaved(base, cfg);
+  else showSetup();
+}
+async function logout() {
+  try {
+    if (farmSession) await farmSession.clearStorageData({
+      storages: ['cookies', 'localstorage', 'cachestorage', 'serviceworkers'],
+    });
+  } catch (_) {}
+  const cfg = readConfig();
+  writeConfig({ url: cfg.url || '', authMode: 'none', harness: false });
+  setAuthHeader('', '');
+  showSetup();
+}
+
+// ---------- IPC ----------
+ipcMain.handle('setup:current', () => setupState());
+ipcMain.handle('setup:test', async (_e, { url, key }) => {
+  const base = normalizeUrl(url);
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
+  return testConnection(base, key);
+});
+ipcMain.handle('node:status', () => nodeRuntime.status(app.getPath('userData')));
+ipcMain.handle('node:install', () => nodeRuntime.install(app.getPath('userData')));
+ipcMain.handle('workspace:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose desktop agent workspace',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return (!r.canceled && r.filePaths && r.filePaths[0]) ? r.filePaths[0] : '';
+});
+ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => {
+  const base = normalizeUrl(url);
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
+  const old = readConfig();
+  const useKey = String(key || '').trim() || decryptKey(old);
+  if (useKey) {
+    const t = await testConnection(base, useKey);
+    if (!t.ok) return t;
+  }
+  const useHarness = harness !== false;
+  writeConfig({
+    ...old,
+    url: base, authMode: useKey ? 'key' : 'none',
+    key: encryptKey(useKey), harness: useHarness,
+    workspace: String(workspace || '').trim(),
+  });
+  setAuthHeader(base, useKey);
+  if (!serviceActive()) await applyHarness(base, useHarness);
+  pendingPair = null;
+  showFarm(base);
+  return { ok: true, message: 'Connected' };
+});
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace }) => {
+  const base = normalizeUrl(url);
+  if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
+  try {
+    await login(base, username, password);
+    const useHarness = harness !== false;
+    writeConfig({
+      ...readConfig(),
+      url: base, authMode: 'session', harness: useHarness,
+      workspace: String(workspace || '').trim(), key: {},
+    });
+    setAuthHeader(base, '');
+    if (!serviceActive()) await applyHarness(base, useHarness);
+    pendingPair = null;
+    showFarm(base);
+    return { ok: true, message: 'Logged in' };
+  } catch (e) {
+    return { ok: false, message: (e && e.message) || String(e) };
+  }
+});
+ipcMain.handle('app:reload', () => reload());
+ipcMain.handle('app:open-setup', () => showSetup());
+ipcMain.handle('app:open-external', (_e, url) => {
+  safeExternal(url || readConfig().url || '');
+  return true;
+});
+ipcMain.handle('notifications:list', () => notificationList());
+ipcMain.handle('notifications:clear', () => { notificationSave([]); return []; });
+ipcMain.handle('notifications:remove', (_e, id) => {
+  notificationSave(notificationList().filter(n => n.id !== id));
+  return notificationList();
+});
+ipcMain.handle('notifications:open', async (_e, n) => {
+  if (!farmView) return;
+  attachFarmView();
+  const job = String(n?.name || n?.job_id || 'Automation');
+  const summary = String(n?.summary || n?.status || '');
+  try {
+    await farmView.webContents.executeJavaScript(`(function(){
+      try { switchToTab('assistant'); } catch(e) {}
+      setTimeout(function(){
+        var i=document.getElementById('asst-input');
+        if(i){ i.value=${JSON.stringify("Scheduled automation: " + job + "\n" + summary + "\n\nInvestigate this and suggest the next step.")}; i.focus(); }
+      }, 250);
+    })();`);
+  } catch (_) {}
+});
+ipcMain.handle('view:set', (_e, view) => {
+  if (!win || !farmView) return { ok: true };
+  if (view === 'notifications') {
+    if (!farmViewDetached) {
+      try { win.contentView.removeChildView(farmView); farmViewDetached = true; } catch (_) {}
+    }
+  } else {
+    attachFarmView();
+  }
+  return { ok: true };
+});
+ipcMain.handle('app:open-theme', () => openTheme());
+ipcMain.handle('app:open-chat', () => openChat());
+ipcMain.handle('app:logout', () => logout());
+
+// ---------- lifecycle ----------
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting) return;
+  quitting = true;
+  e.preventDefault();
+  const base = readConfig().url || '';
+  Promise.race([
+    sendHarnessDisconnect(base),
+    new Promise((r) => setTimeout(r, 700)),
+  ]).finally(() => { markService(false); app.quit(); });
+});
+
+const gotLock = SERVICE_MODE || app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    const pairArg = (argv || []).find((a) => String(a).startsWith('llamafarm-companion:'));
+    if (pairArg) handlePairUrl(pairArg);
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    nativeTheme.themeSource = 'dark';
+    nodeRuntime.applyPath(app.getPath('userData'));
+    farmSession = session.fromPartition('persist:farm');
+    pluginHost = await plugins.load(FARM_PLUGIN_DIR(), readConfig().plugins_disabled || [],
+      { notify: pluginNotify });
+    setupPermissions();
+    if (SERVICE_MODE) {
+      try { app.dock?.hide(); } catch (_) {}
+      markService(true);
+      const cfg = readConfig();
+      const base = normalizeUrl(cfg.url);
+      if (base && (cfg.harness !== false)) {
+        await applyHarness(base, true);
+      } else {
+        console.log('[companion-service] no farm connection configured');
+      }
+      console.log('[companion-service] running pid', process.pid);
+      return;
+    }
+    buildMenu();
+    createWindow();
+    const cfg = readConfig();
+    const base = normalizeUrl(cfg.url);
+    if (base && (cfg.authMode || 'none') !== 'none') {
+      await connectSaved(base, cfg);
+    } else {
+      showSetup();
+    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (!SERVICE_MODE && process.platform !== 'darwin') app.quit();
+  });
+}

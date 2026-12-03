@@ -1,0 +1,72 @@
+{
+  "name": "llama-farm-chat-companion",
+  "version": "1.0.0",
+  "description": "Desktop companion for the Llama RPC Farm Chat Assistant",
+  "main": "main.js",
+  "author": {
+    "name": "dakotacookson",
+    "email": "dakotacookson@users.noreply.github.com"
+  },
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "test": "node --test",
+    "preview": "node ../tools/preview-server.js"
+  },
+  "devDependencies": {
+    "electron": "^31.3.1",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.dakotacookson.llamafarmchat",
+    "productName": "Llama Farm Chat Companion",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "shell.html",
+      "shell.js",
+      "lib/**",
+      "assets/**"
+    ],
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "artifactName": "${name}-${version}-${os}-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${name}-${version}-${os}-${arch}-portable.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.utilities"
+    }
+  },
+  "homepage": "https://github.com/dakotacookson/llama-farm-chat-companion",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dakotacookson/llama-farm-chat-companion.git"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}

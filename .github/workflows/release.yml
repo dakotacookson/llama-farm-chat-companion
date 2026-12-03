@@ -1,0 +1,233 @@
+name: Companion rolling release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: companion-release
+  # Batch quick merges into one release instead of one release per merge.
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Compute version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      commit: ${{ steps.meta.outputs.commit }}
+      android_commit: ${{ steps.meta.outputs.android_commit }}
+      desktop_commit: ${{ steps.meta.outputs.desktop_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: meta
+        name: Component build commits
+        run: |
+          set -euo pipefail
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "android_commit=$(git log -1 --format=%H -- android)" >> "$GITHUB_OUTPUT"
+          echo "desktop_commit=$(git log -1 --format=%H -- desktop)" >> "$GITHUB_OUTPUT"
+      - name: Debounce burst merges
+        env:
+          DEBOUNCE_SECONDS: ${{ vars.RELEASE_DEBOUNCE_SECONDS || 30 }}
+        run: |
+          set -euo pipefail
+          echo "Waiting ${DEBOUNCE_SECONDS}s for a possible newer merge..."
+          sleep "$DEBOUNCE_SECONDS"
+      - id: version
+        name: Compute next patch version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=$(tr -d '[:space:]' < VERSION)
+          if ! printf '%s' "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "VERSION must be MAJOR.MINOR.PATCH (got: ${base})" >&2
+            exit 1
+          fi
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/release-" --paginate \
+            --jq '.[].ref' 2>/dev/null \
+            | sed 's#refs/tags/release-##' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -1 || true)
+          out=$(python3 scripts/next_version.py "$base" "$latest")
+          version=${out%% *}
+          code=${out##* }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${code}" >> "$GITHUB_OUTPUT"
+          echo "Computed ${version} (versionCode ${code}; base ${base}; last ${latest:-none})"
+
+  android:
+    name: Build Android
+    needs: prepare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Unit tests
+        run: gradle testReleaseUnitTest --no-daemon --stacktrace
+      - name: Build release APK
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: >-
+          gradle assembleRelease --no-daemon --stacktrace
+          -PcompanionVersionName="$VERSION"
+          -PcompanionVersionCode="$VERSION_CODE"
+      - name: Collect APK
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: cp app/build/outputs/apk/release/app-release.apk "../llama-farm-chat-companion-${VERSION}-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: llama-farm-chat-companion-*-android.apk
+          if-no-files-found: error
+
+  desktop:
+    name: Build desktop (${{ matrix.os }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: npm test
+      - name: Build installers
+        run: npx electron-builder --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+          if-no-files-found: error
+
+  linux-arm64:
+    name: Build desktop (linux-arm64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: npm test
+      - name: Build Raspberry Pi (arm64) installers
+        run: npx electron-builder --linux AppImage deb --arm64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-arm64
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [prepare, android, desktop, linux-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          ANDROID_COMMIT: ${{ needs.prepare.outputs.android_commit }}
+          DESKTOP_COMMIT: ${{ needs.prepare.outputs.desktop_commit }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./* > SHA256SUMS.txt
+          cat > release-manifest.json <<EOF
+          {
+            "release_version": "${VERSION}",
+            "commit": "${COMMIT}",
+            "android_commit": "${ANDROID_COMMIT}",
+            "desktop_commit": "${DESKTOP_COMMIT}"
+          }
+          EOF
+          ls -lh
+      - name: Create immutable release + main-latest pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          tag="release-${VERSION}"
+          {
+            echo "Companion ${VERSION}"
+            echo
+            echo "Commit: ${COMMIT}"
+            echo
+            echo "Artifacts:"
+            echo
+            ls -1 dist | sed 's/^/- /'
+            echo
+            echo "Verify downloads with \`SHA256SUMS.txt\`."
+            echo "Android is a universal APK; Linux includes ARM64/Raspberry Pi builds."
+          } > notes.md
+          gh release create "$tag" --target "$COMMIT" \
+            --title "Llama Farm Chat Companion ${VERSION}" \
+            --notes-file notes.md
+          gh release upload "$tag" dist/* --clobber
+          gh release delete main-latest --yes --cleanup-tag || true
+          gh release create main-latest --target "$COMMIT" \
+            --title "Llama Farm Chat Companion (main latest)" \
+            --notes "Newest rolling build: [Companion ${VERSION}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/release-${VERSION}). This pointer carries no assets."
+          gh release edit "$tag" --latest

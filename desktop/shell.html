@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Llama Farm Chat Companion</title>
+<title>Llama Farm Harness</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';">
 <style>
   :root {
@@ -184,14 +184,14 @@
 
 <header id="toolbar">
   <img src="assets/logo.png" alt="">
-  <div class="tb-title">Llama Farm <span>Chat</span></div>
+  <div class="tb-title">Llama Farm <span>Harness</span></div>
   <div class="tb-host" id="tbHost"></div>
   <span class="tb-dot" id="tbDot"></span>
   <span class="tb-status" id="tbStatus"></span>
   <span class="tb-spacer"></span>
   <button type="button" class="small tb-update" id="tbUpdate" title="Check for updates">Update</button>
   <div class="tb-switch" role="tablist" aria-label="Chat or theme">
-    <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Chat</button>
+    <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Harness</button>
     <button type="button" class="tb-switch-btn" id="tbViewTheme" role="tab" aria-selected="false">Theme</button>
     <button type="button" class="tb-switch-btn" id="tbViewNotifications" role="tab" aria-selected="false">Alerts</button>
   </div>
@@ -210,7 +210,7 @@
   <div class="blocked-card">
     <img src="assets/logo.png" alt="">
     <h1>Chat access not enabled</h1>
-    <p id="blockedMsg">Your account key does not include the Chat assistant. Contact your farm administrator to grant Assistant access, then reconnect.</p>
+    <p id="blockedMsg">Your account key does not include the Harness. Contact your farm administrator to grant Harness access, then reconnect.</p>
     <p class="hint" id="blockedHost"></p>
     <div class="blocked-actions">
       <button type="button" class="small" id="blockedRetry" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Retry connection</button>
@@ -224,11 +224,11 @@
       <div class="brand">
         <img src="assets/logo.png" alt="">
         <div>
-          <h1>Llama Farm <span>Chat Companion</span></h1>
+          <h1>Llama Farm <span>Harness</span></h1>
           <p>Desktop client for your private farm</p>
         </div>
       </div>
-      <p class="lede">A focused window into your Llama RPC Farm Chat Assistant.
+      <p class="lede">A focused window into your Llama RPC Farm Harness.
         Your models, tools, memory, agents, and files stay on your farm; this app is the glass.</p>
       <ul class="features">
         <li><span class="dot">01</span><span>Connect over LAN or Tailscale with an API key or web login.</span></li>

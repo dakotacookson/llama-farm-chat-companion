@@ -163,7 +163,7 @@ function renderState() {
   $('errorView').hidden = m !== 'error';
   if (m === 'error') $('errMsg').textContent = state.message || 'The farm did not respond.';
   if (m === 'blocked') {
-    $('blockedMsg').textContent = state.message || 'Your account does not include the Chat assistant. Contact your farm administrator to grant Assistant access.';
+    $('blockedMsg').textContent = state.message || 'Your account does not include the Harness. Contact your farm administrator to grant Harness access.';
     $('blockedHost').textContent = state.host || state.url || '';
     $('tbHost').textContent = state.host || state.url || '';
     $('tbStatus').textContent = 'No chat access';

@@ -1,7 +1,7 @@
-# AGENTS.md — Llama Farm Chat Companion
+# AGENTS.md — Llama Farm Harness
 
-Public repo for the **Llama Farm Chat Companion** clients for the
-[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Chat Assistant.
+Public repo for the **Llama Farm Harness** clients for the
+[Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm) Harness.
 This repo builds thin GUI clients; the models, tools, memory, and agents run on
 the farm.
 
@@ -55,16 +55,16 @@ the farm.
   API key is attached by the main process (session header/cookie), never put in
   URLs or injected into the page.
 - Keep cookie names, endpoint names, and job/result shapes compatible with the
-  farm. If the farm changes Assistant/terminal/theme contracts, update both.
+  farm. If the farm changes Harness/terminal/theme contracts, update both.
 
 ## Framing
 
 - The companion is chat-first. It hides the farm sidebar/nav and keeps the
-  Assistant active; the Theme action opens the farm's Settings → Theme panel.
+  Harness active; the Theme action opens the farm's Settings → Theme panel.
 - Desktop `main.js` injects the framing CSS into the farm view
   (`COMPANION_JS`). Android `MainActivity.companionJs` must stay in sync with it.
 - Android has a native top bar with a Chat/Theme pill only. Connection,
-  Reload, and Log out live in the Assistant drawer footer via
+  Reload, and Log out live in the Harness drawer footer via
   `companionActionsJs`/`LlamaCompanion`; keep the pill and desktop toolbar in
   sync and do not reintroduce a visible overflow button.
 - Android downloads use `DownloadBridge` + `downloadJs`: blob/same-origin
@@ -121,7 +121,7 @@ documented in `docs/release.md`. The Windows local install can be refreshed by r
 - `node --check desktop/main.js desktop/preload.js desktop/shell.js \
     desktop/lib/companion.js tools/preview-server.js`
 - Android: Gradle compile via CI (syntax errors fail the APK workflow).
-- Smoke test: `/api/version`, setup/login, Assistant loads, Theme opens farm
+- Smoke test: `/api/version`, setup/login, Harness loads, Theme opens farm
   Settings → Theme, and harness terminal commands return output.
 - Do not bypass certificate errors or disable `webSecurity`/sandbox.
 
@@ -195,7 +195,7 @@ default Electron icon or the old chat-bubble SVG.
 
 ## 2026-12-03 assistant gate screen
 
-- After the farm view loads, `checkAssistantAccess()` calls
+- After the farm view loads, `checkHarnessAccess()` calls
   `/api/auth/me` in the farm session. If `features.assistant === false`,
   `showBlocked()` removes the farm view and shows the local blocked page.
 - The blocked page is not an API error: it explains that the key needs Chat

@@ -1,29 +1,29 @@
-# Llama Farm Chat Companion
+# Llama Farm Harness
 
 [![Release](https://img.shields.io/github/v/release/dakotacookson/llama-farm-chat-companion?style=flat-square)](https://github.com/dakotacookson/llama-farm-chat-companion/releases)
 [![CI](https://github.com/dakotacookson/llama-farm-chat-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/dakotacookson/llama-farm-chat-companion/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/dakotacookson/llama-farm-chat-companion?style=flat-square)](LICENSE)
 
-**The Assistant, in your pocket and on your desktop.** Native-feeling
+**The Harness, in your pocket and on your desktop.** Native-feeling
 companion clients for the [Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm)
-Chat Assistant — Android, Windows, Linux (including Raspberry Pi), and macOS.
+Harness — Android, Windows, Linux (including Raspberry Pi), and macOS.
 
 The companions are deliberately thin: they connect to your farm over LAN or
-Tailscale, load the Assistant, and hide the rest of the dashboard. Models,
+Tailscale, load the Harness, and hide the rest of the dashboard. Models,
 tools, memory, agents, files, and access control stay on the farm.
 
 **Main app:** [Llama RPC Farm](https://github.com/dakotacookson/Llama-RPC-Farm)
 · [Farm releases](https://github.com/dakotacookson/Llama-RPC-Farm/releases)
 · [Farm quick start](https://github.com/dakotacookson/Llama-RPC-Farm#quick-start)
 
-## Assistant
+## Harness
 
-The companion is a window into the same per-key Assistant as the farm web UI:
+The companion is a window into the same per-key Harness as the farm web UI:
 chat, vision, audio dictation, document memory, Skills, MCP tools, artifacts,
 todos, and sub-agents.
 
 <p align="center">
-  <img src="docs/img/assistant-chat.png" alt="Chat assistant with tool traces, memory, and sub-agents" width="90%">
+  <img src="docs/img/assistant-chat.png" alt="Harness with tool traces, memory, and sub-agents" width="90%">
 </p>
 
 ### Tools and MCP
@@ -33,7 +33,7 @@ conversation. The tool list and descriptions come from the farm; nothing is
 bundled or executed in the companion.
 
 <p align="center">
-  <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="320">
+  <img src="docs/img/assistant-tools.png" alt="Harness Tools panel with Skills and MCP servers" width="320">
 </p>
 
 ### Skills
@@ -42,12 +42,12 @@ Agent Skills are scoped per access key. Enable only the ones this chat should
 see; the model gets the selected names and descriptions in its system prompt.
 
 <p align="center">
-  <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="320">
+  <img src="docs/img/assistant-skills.png" alt="Harness Skills picker" width="320">
 </p>
 
 ### Language server code intelligence
 
-When a companion workspace is connected, the Assistant can use real LSP
+When a companion workspace is connected, the Harness can use real LSP
 servers for symbols, definitions, references, hover, and diagnostics
 (TypeScript/JavaScript, Python, Go, Rust, C/C++). Missing language servers
 return an install hint. Regex outline/symbol/reference tools remain as fallback.
@@ -59,17 +59,17 @@ own context and tool loop. The Agents panel shows live status, slots, context
 usage, and completed reports.
 
 <p align="center">
-  <img src="docs/img/assistant-agents.png" alt="Assistant Agents panel with sub-agent cards" width="320">
+  <img src="docs/img/assistant-agents.png" alt="Harness Agents panel with sub-agent cards" width="320">
 </p>
 
 ### Optional Ollama Cloud
 
-The Assistant can use local farm models or an admin-configured Ollama Cloud
+The Harness can use local farm models or an admin-configured Ollama Cloud
 provider. Cloud models are granted per access key, grouped under **Cloud** in
 the pickers, and the key stays in the farm's secrets vault.
 
 <p align="center">
-  <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="65%">
+  <img src="docs/img/assistant-cloud.png" alt="Harness settings: optional Ollama Cloud provider" width="65%">
 </p>
 
 ## Download
@@ -90,9 +90,9 @@ The Android APK uses a committed public debug-grade keystore so sideloaded
 updates install over each other. It is not intended for Play Store
 distribution.
 
-## Assistant access
+## Harness access
 
-If the signed-in key does not have the Chat assistant permission, the companion
+If the signed-in key does not have the Harness permission, the companion
 shows a clear **Chat access not enabled** page with Retry and Connection
 settings actions instead of loading the farm dashboard or showing API errors.
 
@@ -113,9 +113,9 @@ Android remains manual sideload-only.
 
 The desktop app is a single window:
 
-- A local connection/setup screen, then the farm Assistant framed below a
+- A local connection/setup screen, then the farm Harness framed below a
   slim Chat/Theme toolbar.
-- **Chat** returns to the Assistant; **Theme** opens the farm's Settings →
+- **Chat** returns to the Harness; **Theme** opens the farm's Settings →
   Theme panel, including theme variants, backgrounds, ribbon/glow/opacity,
   animations, and the custom theme builder.
 - The menu holds Connection settings, Reload farm, Open in browser, Log out,
@@ -125,7 +125,7 @@ The desktop app is a single window:
 
 ## Local wrapped preview
 
-Test the exact wrapped Assistant UI without installing the Electron/Android
+Test the exact wrapped Harness UI without installing the Electron/Android
 shell:
 
 ```bash
@@ -146,10 +146,10 @@ at `360x780`) behave like the companion instead of the raw farm dashboard.
 - A native **Chat | Theme** pill sits above the WebView, matching the desktop
   toolbar. Theme opens the farm's Settings → Theme panel.
 - There is no visible **⋮** menu. **Connection settings**, **Reload**, and
-  **Log out** live in the Assistant drawer footer.
+  **Log out** live in the Harness drawer footer.
 - Android **Back** from Theme returns to Chat; Back in Chat follows WebView
   history and then exits.
-- The Assistant's Chats/Tools/Artifacts/Agents panel is a modal drawer:
+- The Harness's Chats/Tools/Artifacts/Agents panel is a modal drawer:
   hamburger, scrim, edge swipe, and hardware Back all work.
 - Artifact/blob downloads stream through a native bridge into Android
   **Downloads** (MediaStore on Android 10+) instead of being dropped by the
@@ -158,7 +158,7 @@ at `360x780`) behave like the companion instead of the raw farm dashboard.
 ## Desktop agent workspace (desktop)
 
 Choose a **local workspace** on the connection screen. When the harness is
-enabled, the Assistant gets gated file tools (`read`, `glob`, `grep`, `edit`,
+enabled, the Harness gets gated file tools (`read`, `glob`, `grep`, `edit`,
 `write`, `patch`) that operate only inside that folder. Web and Android clients
 never receive these tools. Leave the workspace blank for chat-only use.
 
@@ -215,12 +215,12 @@ with a Share action.
 ### Plugin providers
 
 A trusted desktop plugin may export OpenAI-compatible `providers` with a base
-URL, key, models, and context. They are merged into the Assistant only while
+URL, key, models, and context. They are merged into the Harness only while
 the harness is connected.
 
 ## Native terminal harness (desktop)
 
-The desktop companion can be the Assistant's terminal instead of the farm's
+The desktop companion can be the Harness's terminal instead of the farm's
 Open Terminal sandbox.
 
 - Enable **Use this device as the terminal harness** on the connection screen.
@@ -336,7 +336,7 @@ AGPL-3.0. See [LICENSE](LICENSE).
 - OpenCode-style plugins without OpenCode installed: local shims for
   `@opencode-ai/plugin` and `@opencode-ai/sdk`; function-style plugins, commands,
   session IDs, core events, toasts, tool hooks, and worktree events.
-- Companion `artifacts/` files appear in the Assistant Artifacts tab alongside
+- Companion `artifacts/` files appear in the Harness Artifacts tab alongside
   sandbox artifacts, with batched delete and ZIP download.
 - Android refreshes chats/messages/harness/tasks/artifacts/agents on resume.
 - Batch chat deletion and safer first-message persistence on Android.

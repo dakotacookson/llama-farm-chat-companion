@@ -352,7 +352,7 @@ function showBlocked(me) {
   currentState = {
     mode: 'blocked', url: s.url, host: originOf(s.url || '').replace(/^https?:\/\//, ''),
     message: (user ? `Signed in as ${user}. ` : '') +
-      'Your account does not include the Chat assistant. Contact your farm administrator to grant Assistant access, then reconnect.',
+      'Your account does not include the Harness. Contact your farm administrator to grant Harness access, then reconnect.',
   };
   sendState({});
 }
@@ -1012,7 +1012,7 @@ function createWindow() {
   const winOpts = {
     width: saved.width || 1100, height: saved.height || 820,
     minWidth: 1000, minHeight: 640,
-    show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
+    show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Harness',
     icon: path.join(__dirname, 'assets', 'logo.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1085,7 +1085,7 @@ async function runUpdate() {
     }
     if (!res.updateAvailable) {
       await dialog.showMessageBox(win, { type: "info", title: "Up to date",
-        message: `Llama Farm Chat Companion ${res.current} is up to date.`,
+        message: `Llama Farm Harness ${res.current} is up to date.`,
         detail: `Latest stable: ${res.latest}` });
       return { ok: true, updateAvailable: false, current: res.current, latest: res.latest };
     }
@@ -1099,7 +1099,7 @@ async function runUpdate() {
     }
     const answer = await dialog.showMessageBox(win, {
       type: "info", title: "Update available",
-      message: `Llama Farm Chat Companion ${res.latest} is available.`,
+      message: `Llama Farm Harness ${res.latest} is available.`,
       detail: `You have ${res.current}. Download ${res.asset.name} and update now?`,
       buttons: ["Download & Install", "Later", "Release notes"],
       defaultId: 0, cancelId: 1,

@@ -1,6 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const os = require("node:os");
+const path = require("node:path");
 const h = require("../lib/harness-install");
 
 test("terminal asset names match farm release assets", () => {
@@ -12,10 +14,10 @@ test("terminal asset names match farm release assets", () => {
 });
 
 test("terminal install path is per-user", () => {
-  const p = h.installPath("linux");
-  assert.ok(p.endsWith("/.local/bin/harness"));
+  assert.equal(h.installPath("linux"), path.join(os.homedir(), ".local", "bin", "harness"));
 });
 
 test("terminal alias is lrf", () => {
-  assert.ok(h.installPath("linux").endsWith("/.local/bin/harness"));
+  assert.equal(path.basename(h.aliasPath("linux")), "lrf");
+  assert.equal(path.basename(h.aliasPath("win32")), "lrf.exe");
 });

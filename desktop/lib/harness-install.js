@@ -24,6 +24,11 @@ function installPath(platform = process.platform) {
   return path.join(os.homedir(), ".local", "bin", "harness");
 }
 
+function aliasPath(platform = process.platform) {
+  const dest = installPath(platform);
+  return path.join(path.dirname(dest), platform === "win32" ? "lrf.exe" : "lrf");
+}
+
 async function sha256File(file) {
   const h = crypto.createHash("sha256");
   const stream = fs.createReadStream(file);
@@ -65,9 +70,7 @@ async function installHarness() {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     await fsp.copyFile(tmp, dest);
     if (process.platform !== "win32") await fsp.chmod(dest, 0o755);
-    const alias = process.platform === "win32"
-      ? path.join(path.dirname(dest), "lrf.exe")
-      : path.join(path.dirname(dest), "lrf");
+    const alias = aliasPath();
     try {
       if (process.platform === "win32") await fsp.copyFile(dest, alias);
       else await fsp.symlink(path.basename(dest), alias);
@@ -80,4 +83,4 @@ async function installHarness() {
   }
 }
 
-module.exports = { installHarness, assetName, installPath };
+module.exports = { installHarness, assetName, installPath, aliasPath };

@@ -159,8 +159,16 @@ function renderState() {
   const m = state.mode || 'setup';
   document.body.classList.toggle('connected', m === 'connected');
   document.body.classList.toggle('error', m === 'error');
+  document.body.classList.toggle('blocked', m === 'blocked');
   $('errorView').hidden = m !== 'error';
   if (m === 'error') $('errMsg').textContent = state.message || 'The farm did not respond.';
+  if (m === 'blocked') {
+    $('blockedMsg').textContent = state.message || 'Your account does not include the Chat assistant. Contact your farm administrator to grant Assistant access.';
+    $('blockedHost').textContent = state.host || state.url || '';
+    $('tbHost').textContent = state.host || state.url || '';
+    $('tbStatus').textContent = 'No chat access';
+    $('tbDot').classList.remove('on');
+  }
   if (m === 'connected') {
     $('tbHost').textContent = state.host || state.url || '';
     $('tbStatus').textContent = state.loading ? 'Loading…' : 'Connected';
@@ -273,3 +281,14 @@ window.companion.onNotifications((items) => {
 });
 $('errRetry').addEventListener('click', () => window.companion.reload());
 $('errSetup').addEventListener('click', () => window.companion.openSetup());
+
+document.getElementById('blockedRetry')?.addEventListener('click', () => window.companion.reload());
+document.getElementById('blockedSetup')?.addEventListener('click', () => window.companion.openSetup());
+
+const tbUpdate = document.getElementById('tbUpdate');
+if (tbUpdate) tbUpdate.addEventListener('click', async () => {
+  tbUpdate.disabled = true;
+  tbUpdate.textContent = 'Checking…';
+  try { await window.companion.runUpdate(); }
+  finally { tbUpdate.disabled = false; tbUpdate.textContent = 'Update'; }
+});

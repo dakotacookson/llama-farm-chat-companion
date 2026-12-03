@@ -20,6 +20,7 @@
   },
   "build": {
     "appId": "com.dakotacookson.llamafarmchat",
+    "icon": "build/icon.png",
     "productName": "Llama Farm Chat Companion",
     "asar": true,
     "directories": {
@@ -35,6 +36,7 @@
     ],
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
     "linux": {
+      "icon": "build/icon.png",
       "target": [
         "AppImage",
         "deb"
@@ -42,18 +44,22 @@
       "category": "Utility"
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis",
         "portable"
       ]
     },
     "nsis": {
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
       "artifactName": "${name}-${version}-${os}-${arch}-setup.${ext}"
     },
     "portable": {
       "artifactName": "${name}-${version}-${os}-${arch}-portable.${ext}"
     },
     "mac": {
+      "icon": "build/icon.icns",
       "target": [
         "dmg",
         "zip"

@@ -12,6 +12,8 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
 const workfs = require('./lib/workfs');
+const { LspManager, installHint } = require('./lib/lsp');
+const updater = require('./lib/updater');
 const snapshots = require('./lib/snapshots');
 const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
@@ -28,6 +30,7 @@ let farmViewDetached = false;
 let farmSession = null;
 let currentState = { mode: 'setup' };
 let accentTimer = null;
+const lspManager = new LspManager({ timeout: 12000 });
 let stateSaveTimer = null;
 let harnessToken = 0;
 let harnessRunning = false;
@@ -97,6 +100,7 @@ async function handlePairUrl(raw) {
   showSetup();
 }
 app.setAsDefaultProtocolClient('llamafarm-companion');
+try { app.setAppUserModelId('com.dakotacookson.llamafarmchat'); } catch (_) {}
 app.on('open-url', (e, url) => { e.preventDefault(); handlePairUrl(url); });
 
 // ---------- config / secret storage ----------
@@ -314,6 +318,7 @@ function wireFarm(wc) {
   wc.on('will-redirect', guard);
   wc.on('did-finish-load', () => {
     wc.executeJavaScript(COMPANION_JS).catch(() => {});
+    checkAssistantAccess(wc).catch(() => {});
   });
   wc.on('did-start-loading', () => sendState({ loading: true }));
   wc.on('did-stop-loading', () => {
@@ -326,6 +331,30 @@ function wireFarm(wc) {
     }
   });
   wc.on('render-process-gone', () => showError('The farm view stopped responding.'));
+}
+async function checkAssistantAccess(wc) {
+  if (!wc || wc.isDestroyed()) return;
+  let me = null;
+  try {
+    me = await wc.executeJavaScript(
+      "fetch('/api/auth/me',{credentials:'include'}).then(r=>r.ok?r.json():null).catch(()=>null)");
+  } catch (_) {}
+  if (!me || !me.features) return;
+  if (farmView && farmView.webContents === wc && me.features.assistant === false) {
+    showBlocked(me);
+  }
+}
+function showBlocked(me) {
+  stopHarness();
+  removeFarmView();
+  const s = setupState();
+  const user = (me && (me.user || me.name)) || '';
+  currentState = {
+    mode: 'blocked', url: s.url, host: originOf(s.url || '').replace(/^https?:\/\//, ''),
+    message: (user ? `Signed in as ${user}. ` : '') +
+      'Your account does not include the Chat assistant. Contact your farm administrator to grant Assistant access, then reconnect.',
+  };
+  sendState({});
 }
 async function readAccent() {
   if (!farmView) return;
@@ -574,6 +603,21 @@ async function runFsJob(job) {
     case 'code_outline': result = workfs.codeOutline(root, a.path, a.limit); break;
     case 'code_symbols': result = workfs.codeSymbols(root, a.query || a.pattern, a.limit); break;
     case 'code_references': result = workfs.codeReferences(root, a.symbol, a); break;
+    case 'lsp_symbols':
+    case 'lsp_workspace_symbols':
+    case 'lsp_definition':
+    case 'lsp_references':
+    case 'lsp_hover':
+    case 'lsp_diagnostics':
+      try {
+        result = await lspManager.call(op, root, a);
+      } catch (e) {
+        const msg = String(e && e.message || e);
+        const m = /LSP ([^ ]+) exited|spawn ([^ ]+) ENOENT/.exec(msg);
+        const cmd = m ? (m[1] || m[2]) : '';
+        throw new Error(cmd ? msg + ' — install: ' + installHint(cmd) : msg);
+      }
+      break;
     case 'write': result = withSnap(workfs.writeFile(root, a.path, a.content, a)); break;
     case 'edit': result = withSnap(workfs.editFile(root, a.path, a.old_text, a.new_text, !!a.replace_all)); break;
     case 'patch': result = withSnap(workfs.applyPatch(root, a.patch)); break;
@@ -589,6 +633,7 @@ async function runFsJob(job) {
       if (!fs.existsSync(next)) throw new Error('workspace does not exist: ' + next);
       const cfg = readConfig();
       writeConfig({ ...cfg, workspace: next });
+      await lspManager.stopAll();
       artifactsCache = { root: null, ts: 0, data: null };
       result = { workspace: next };
       break;
@@ -968,6 +1013,7 @@ function createWindow() {
     width: saved.width || 1100, height: saved.height || 820,
     minWidth: 1000, minHeight: 640,
     show: false, autoHideMenuBar: true, backgroundColor: '#0e1218', title: 'Llama Farm Chat Companion',
+    icon: path.join(__dirname, 'assets', 'logo.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
@@ -1027,6 +1073,66 @@ async function useHomeWorkspace() {
   if (cfg.harness !== false && cfg.url) await applyHarness(normalizeUrl(cfg.url), true);
 }
 
+async function runUpdate() {
+  try {
+    if (win && !win.isDestroyed()) win.setProgressBar(2);
+    const res = await updater.check(app.getVersion(), "stable");
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    if (!res.ok) {
+      await dialog.showMessageBox(win, { type: "warning", title: "Update check failed",
+        message: "Could not check for updates.", detail: res.error || "" });
+      return { ok: false, error: res.error };
+    }
+    if (!res.updateAvailable) {
+      await dialog.showMessageBox(win, { type: "info", title: "Up to date",
+        message: `Llama Farm Chat Companion ${res.current} is up to date.`,
+        detail: `Latest stable: ${res.latest}` });
+      return { ok: true, updateAvailable: false, current: res.current, latest: res.latest };
+    }
+    if (!res.asset) {
+      const r = await dialog.showMessageBox(win, { type: "info", title: "Update available",
+        message: `Version ${res.latest} is available.`,
+        detail: "No installer matched this platform. Open the release page to download it manually.",
+        buttons: ["Open release page", "Later"], defaultId: 0, cancelId: 1 });
+      if (r.response === 0) safeExternal(res.url);
+      return { ok: true, updateAvailable: true, manual: true, url: res.url };
+    }
+    const answer = await dialog.showMessageBox(win, {
+      type: "info", title: "Update available",
+      message: `Llama Farm Chat Companion ${res.latest} is available.`,
+      detail: `You have ${res.current}. Download ${res.asset.name} and update now?`,
+      buttons: ["Download & Install", "Later", "Release notes"],
+      defaultId: 0, cancelId: 1,
+    });
+    if (answer.response === 2) { safeExternal(res.url); return { ok: true, cancelled: true }; }
+    if (answer.response !== 0) return { ok: true, cancelled: true };
+    const dir = path.join(app.getPath("temp"), "llama-farm-updates");
+    if (win && !win.isDestroyed()) win.setProgressBar(2);
+    const file = await updater.download(res.asset, dir);
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    const inst = updater.install(file.path);
+    if (inst.action === "run-installer" || inst.action === "replace-appimage") {
+      await dialog.showMessageBox(win, { type: "info", title: "Update started",
+        message: "The installer has started. The companion will close now.",
+        detail: "Reopen it after the installer finishes." });
+      setTimeout(() => app.quit(), 600);
+    } else if (inst.openPath) {
+      await shell.openPath(inst.openPath);
+      await dialog.showMessageBox(win, { type: "info", title: "Update downloaded",
+        message: "The installer was opened.",
+        detail: process.platform === "darwin"
+          ? "Drag the app to Applications to finish updating."
+          : "Follow the package manager prompt to finish updating." });
+    }
+    return { ok: true, updateAvailable: true, latest: res.latest, downloaded: file.path };
+  } catch (e) {
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    await dialog.showMessageBox(win, { type: "error", title: "Update failed",
+      message: "Could not update the companion.", detail: String(e && e.message || e) });
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
 // ---------- menu ----------
 function buildMenu() {
   const isMac = process.platform === 'darwin';
@@ -1055,6 +1161,7 @@ function buildMenu() {
         { label: 'Reload plugins', click: () => {
           syncFarmPlugins(readConfig().url || '');
         } },
+        { label: 'Check for updates…', click: () => runUpdate() },
         { type: 'separator' },
         { label: 'Log out', click: () => logout() },
         { role: 'quit' },
@@ -1211,6 +1318,7 @@ ipcMain.handle('view:set', (_e, view) => {
 ipcMain.handle('app:open-theme', () => openTheme());
 ipcMain.handle('app:open-chat', () => openChat());
 ipcMain.handle('app:logout', () => logout());
+ipcMain.handle('update:run', () => runUpdate());
 
 // ---------- lifecycle ----------
 let quitting = false;
@@ -1273,6 +1381,7 @@ if (!gotLock) {
     });
   });
 
+  app.on('will-quit', () => { lspManager.stopAll(); });
   app.on('window-all-closed', () => {
     if (!SERVICE_MODE && process.platform !== 'darwin') app.quit();
   });

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('companion', {
     return () => ipcRenderer.removeListener('app:notifications', handler);
   },
   openChat: () => ipcRenderer.invoke('app:open-chat'),
+  runUpdate: () => ipcRenderer.invoke('update:run'),
   logout: () => ipcRenderer.invoke('app:logout'),
   onState: (cb) => {
     const handler = (_e, state) => { try { cb(state); } catch (_) {} };

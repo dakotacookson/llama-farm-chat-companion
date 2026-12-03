@@ -45,6 +45,13 @@ see; the model gets the selected names and descriptions in its system prompt.
   <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="320">
 </p>
 
+### Language server code intelligence
+
+When a companion workspace is connected, the Assistant can use real LSP
+servers for symbols, definitions, references, hover, and diagnostics
+(TypeScript/JavaScript, Python, Go, Rust, C/C++). Missing language servers
+return an install hint. Regex outline/symbol/reference tools remain as fallback.
+
 ### Sub-agents
 
 Independent subtasks can run as background sub-agents on the farm, with their
@@ -82,6 +89,25 @@ Every merge to `main` publishes an immutable `release-<version>` plus a moving
 The Android APK uses a committed public debug-grade keystore so sideloaded
 updates install over each other. It is not intended for Play Store
 distribution.
+
+## Assistant access
+
+If the signed-in key does not have the Chat assistant permission, the companion
+shows a clear **Chat access not enabled** page with Retry and Connection
+settings actions instead of loading the farm dashboard or showing API errors.
+
+## Desktop updates
+
+Windows, macOS, and Linux builds have an **Update** button in the companion
+toolbar and **Companion → Check for updates…** in the menu. It checks the latest
+stable GitHub release, downloads the matching installer, and starts the
+platform update flow:
+
+- Windows: runs the NSIS setup silently, then closes so it can replace files.
+- Linux AppImage: replaces the running AppImage and relaunches.
+- Linux `.deb` / macOS `.dmg`: opens the installer/dmg for the OS prompt.
+
+Android remains manual sideload-only.
 
 ## Desktop UI
 

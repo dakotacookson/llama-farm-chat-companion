@@ -1,0 +1,143 @@
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const REPO = "dakotacookson/llama-farm-chat-companion";
+const API = `https://api.github.com/repos/${REPO}/releases`;
+
+function versionParts(v) {
+  const s = String(v || "").trim().replace(/^v/i, "").split("-")[0];
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(s);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+function compareVersions(a, b) {
+  const x = versionParts(a), y = versionParts(b);
+  for (let i = 0; i < 3; i++) {
+    if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function assetFor(release, platform = process.platform, arch = process.arch) {
+  const assets = (release && release.assets) || [];
+  const names = assets.map((a) => String(a.name || ""));
+  let pick = "";
+  if (platform === "win32") {
+    const a = arch === "arm64" ? "win-arm64" : "win-x64";
+    pick = names.find((n) => n.includes(a) && n.endsWith("-setup.exe")) ||
+           names.find((n) => n.includes(a) && n.endsWith("-portable.exe"));
+  } else if (platform === "darwin") {
+    const a = arch === "arm64" ? "mac-arm64" : "mac-x64";
+    pick = names.find((n) => n.includes(a) && n.endsWith(".dmg")) ||
+           names.find((n) => n.includes(a) && n.endsWith(".zip"));
+  } else if (platform === "linux") {
+    const a = arch === "arm64" ? "linux-arm64" : "linux-x86_64";
+    pick = names.find((n) => n.includes(a) && n.endsWith(".AppImage")) ||
+           names.find((n) => n.includes(a) && n.endsWith(".deb"));
+  }
+  return assets.find((a) => a.name === pick) || null;
+}
+
+async function fetchJson(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(url, {
+      headers: { "User-Agent": "llama-farm-companion-updater", "Accept": "application/vnd.github+json" },
+      signal: ctrl.signal,
+    });
+    if (!r.ok) throw new Error(`GitHub HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function latestRelease(channel = "stable") {
+  if (channel === "staging") {
+    const rows = await fetchJson(`${API}?per_page=30`);
+    if (!Array.isArray(rows)) throw new Error("bad release response");
+    return rows.find((r) => r && r.prerelease && String(r.tag_name || "").startsWith("stage-")) || null;
+  }
+  const rel = await fetchJson(`${API}/latest`);
+  if (rel && String(rel.tag_name || "").startsWith("release-")) return rel;
+  // Never fall through to main-latest or a stage prerelease.
+  const rows = await fetchJson(`${API}?per_page=30`);
+  return (Array.isArray(rows) ? rows : []).find(
+    (r) => r && !r.prerelease && !r.draft &&
+      String(r.tag_name || "").startsWith("release-")) || null;
+}
+
+function releaseVersion(release) {
+  return String((release && (release.tag_name || release.name)) || "")
+    .replace(/^stage-/, "").replace(/^release-/, "").replace(/^v/, "");
+}
+
+async function check(current, channel = "stable") {
+  const rel = await latestRelease(channel);
+  if (!rel) return { ok: false, error: "No release found" };
+  const latest = releaseVersion(rel);
+  const asset = assetFor(rel);
+  return {
+    ok: true,
+    current: String(current || ""),
+    latest,
+    updateAvailable: compareVersions(latest, current) > 0,
+    tag: rel.tag_name,
+    url: rel.html_url,
+    publishedAt: rel.published_at,
+    notes: rel.body || "",
+    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: asset.size } : null,
+    channel,
+  };
+}
+
+async function download(asset, destDir) {
+  if (!asset || !asset.url) throw new Error("No installer available for this platform");
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, path.basename(asset.name || "companion-update"));
+  const r = await fetch(asset.url, {
+    headers: { "User-Agent": "llama-farm-companion-updater" },
+    redirect: "follow",
+  });
+  if (!r.ok) throw new Error(`Download HTTP ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  fs.writeFileSync(dest, buf);
+  if (process.platform !== "win32") {
+    try { fs.chmodSync(dest, 0o755); } catch (_) {}
+  }
+  return { path: dest, size: buf.length };
+}
+
+function install(assetPath, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const env = opts.env || process.env;
+  if (platform === "win32") {
+    const p = spawn(assetPath, ["/S"], { detached: true, stdio: "ignore", windowsHide: true });
+    p.unref();
+    return { action: "run-installer", restart: true };
+  }
+  if (platform === "darwin") {
+    return { action: "open", openPath: assetPath, restart: false };
+  }
+  if (platform === "linux") {
+    if (assetPath.endsWith(".AppImage") && env.APPIMAGE) {
+      const script = [
+        "sleep 2",
+        `cp ${JSON.stringify(assetPath)} ${JSON.stringify(env.APPIMAGE)}`,
+        `chmod +x ${JSON.stringify(env.APPIMAGE)}`,
+        `nohup ${JSON.stringify(env.APPIMAGE)} >/dev/null 2>&1 &`,
+      ].join("; ");
+      const p = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" });
+      p.unref();
+      return { action: "replace-appimage", restart: true };
+    }
+    return { action: "open", openPath: assetPath, restart: false };
+  }
+  return { action: "open", openPath: assetPath, restart: false };
+}
+
+module.exports = { compareVersions, releaseVersion, assetFor, latestRelease, check, download, install };

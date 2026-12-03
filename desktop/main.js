@@ -24,6 +24,7 @@ const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins')
 const TOOLBAR_H = 52;
 let win = null;
 let farmView = null;
+let farmViewDetached = false;
 let farmSession = null;
 let currentState = { mode: 'setup' };
 let accentTimer = null;
@@ -286,11 +287,16 @@ function layoutFarm() {
     width: b.width, height: Math.max(0, b.height - TOOLBAR_H),
   });
 }
+function attachFarmView() {
+  if (!win || !farmView || !farmViewDetached) return;
+  try { win.contentView.addChildView(farmView); farmViewDetached = false; layoutFarm(); } catch (_) {}
+}
 function removeFarmView() {
   if (!farmView) return;
   try { win.contentView.removeChildView(farmView); } catch (_) {}
   try { farmView.webContents.close(); } catch (_) {}
   farmView = null;
+  farmViewDetached = false;
   if (accentTimer) { clearInterval(accentTimer); accentTimer = null; }
 }
 function wireFarm(wc) {
@@ -345,6 +351,7 @@ function showFarm(base) {
     win.contentView.addChildView(farmView);
     wireFarm(farmView.webContents);
   }
+  attachFarmView();
   layoutFarm();
   farmView.webContents.loadURL(base + '/');
   sendState({});
@@ -1173,8 +1180,8 @@ ipcMain.handle('notifications:remove', (_e, id) => {
   return notificationList();
 });
 ipcMain.handle('notifications:open', async (_e, n) => {
-  if (farmView) { try { farmView.setVisible(true); } catch (_) {} }
   if (!farmView) return;
+  attachFarmView();
   const job = String(n?.name || n?.job_id || 'Automation');
   const summary = String(n?.summary || n?.status || '');
   try {
@@ -1188,7 +1195,14 @@ ipcMain.handle('notifications:open', async (_e, n) => {
   } catch (_) {}
 });
 ipcMain.handle('view:set', (_e, view) => {
-  if (farmView) { try { farmView.setVisible(view !== 'notifications'); } catch (_) {} }
+  if (!win || !farmView) return { ok: true };
+  if (view === 'notifications') {
+    if (!farmViewDetached) {
+      try { win.contentView.removeChildView(farmView); farmViewDetached = true; } catch (_) {}
+    }
+  } else {
+    attachFarmView();
+  }
   return { ok: true };
 });
 ipcMain.handle('app:open-theme', () => openTheme());

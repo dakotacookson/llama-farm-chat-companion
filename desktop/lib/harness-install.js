@@ -174,8 +174,14 @@ async function installHarness() {
 
 async function ensureHarness() {
   const dest = installPath();
+  const bundled = bundledHarnessPath();
   try {
     await fsp.access(dest);
+    if (bundled) {
+      const [want, have] = await Promise.all([sha256File(bundled), sha256File(dest)]);
+      if (want !== have) return installHarness();
+    }
+    try { await fsp.access(aliasPath()); } catch (_) { return installHarness(); }
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: false, path: dest, alias: aliasPath() };

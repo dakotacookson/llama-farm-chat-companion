@@ -1,6 +1,6 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
-  safeStorage, nativeTheme, screen, dialog, Notification,
+  safeStorage, nativeTheme, screen, dialog, Notification, Tray, nativeImage,
 } = require('electron');
 const path = require('path');
 const crypto = require('crypto');
@@ -39,6 +39,8 @@ let harnessSocket = null;
 let pendingPair = null;
 const SERVICE_MODE = process.argv.includes('--service') ||
   process.env.COMPANION_SERVICE === '1';
+const HIDDEN_START = process.argv.includes('--hidden');
+let tray = null;
 
 function serviceStatusPath() { return userPath('service.json'); }
 function serviceActive() {
@@ -76,6 +78,7 @@ function parsePairUrl(raw) {
       key: u.searchParams.get('key') || '',
       harness: u.searchParams.get('harness') !== '0',
       workspace: u.searchParams.get('workspace') || '',
+      pin: u.searchParams.get('pin') || '',
       pair: u.searchParams.get('pair') || '',
     };
   } catch (_) { return null; }
@@ -218,6 +221,7 @@ function setupState() {
     hasKey: !!key,
     harness: cfg.harness !== false,
     workspace: cfg.workspace || '',
+    pin: cfg.pin_sha256 || '',
     pair: pendingPair,
     secure: secureStoreAvailable(),
   };
@@ -251,12 +255,46 @@ function setupPermissions() {
     allowed.has(permission) && isFarmUrl(requestingOrigin));
 }
 
-async function testConnection(base, key) {
+function normalizePin(pin) {
+  return String(pin || "").toLowerCase()
+    .replace(/^sha256\//, "").replace(/[^0-9a-f]/g, "");
+}
+
+function certificatePin(request) {
   try {
-    const v = await fetch(base + '/api/version');
+    if (request && request.certificate && request.certificate.data) {
+      return normalizePin(new crypto.X509Certificate(request.certificate.data).fingerprint256);
+    }
+    return normalizePin(request && request.certificate && request.certificate.fingerprint);
+  } catch (_) {
+    return normalizePin(request && request.certificate && request.certificate.fingerprint);
+  }
+}
+
+function applyCertificatePin(base, pin) {
+  const want = normalizePin(pin);
+  let host = "";
+  try { host = new URL(base).hostname; } catch (_) {}
+  const proc = want ? (request, callback) => {
+    if (host && request.hostname && request.hostname !== host) {
+      callback(-3);
+      return;
+    }
+    callback(certificatePin(request) === want ? 0 : -2);
+  } : null;
+  for (const sess of [farmSession, session.defaultSession]) {
+    try { sess.setCertificateVerifyProc(proc); } catch (_) {}
+  }
+}
+
+async function testConnection(base, key, pin = "") {
+  applyCertificatePin(base, pin);
+  const get = (u, opts) => farmSession.fetch(u, opts);
+  try {
+    const v = await get(base + '/api/version');
     if (v.status >= 400) return { ok: false, message: 'Server returned HTTP ' + v.status };
     if (key) {
-      const me = await fetch(base + '/api/auth/me', { headers: { Authorization: 'Bearer ' + key } });
+      const me = await get(base + '/api/auth/me', { headers: { Authorization: 'Bearer ' + key } });
       if (me.status === 401 || me.status === 403) return { ok: false, message: 'API key rejected' };
       if (me.status >= 400) return { ok: false, message: 'Auth check HTTP ' + me.status };
     }
@@ -267,8 +305,9 @@ async function testConnection(base, key) {
 }
 
 
-async function login(base, username, password) {
-  const r = await fetch(base + '/api/auth/login', {
+async function login(base, username, password, pin = "") {
+  applyCertificatePin(base, pin);
+  const r = await farmSession.fetch(base + '/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
@@ -367,6 +406,7 @@ async function readAccent() {
 }
 function showFarm(base) {
   const cfg = readConfig();
+  applyCertificatePin(base, cfg.pin_sha256 || "");
   currentState = {
     mode: 'connected', url: base, host: originOf(base).replace(/^https?:\/\//, ''),
     loading: true, authMode: cfg.authMode || 'none',
@@ -403,6 +443,7 @@ function showError(message) {
   sendState({});
 }
 async function connectSaved(base, cfg) {
+  applyCertificatePin(base, cfg.pin_sha256 || "");
   const key = decryptKey(cfg);
   if ((cfg.authMode || 'none') === 'key') {
     if (!key) { showSetup(); return; }
@@ -1013,6 +1054,7 @@ function clampBounds(b) {
 }
 function createWindow() {
   const saved = clampBounds(loadWindowState());
+  const startHidden = HIDDEN_START && !!normalizeUrl(readConfig().url);
   const winOpts = {
     width: saved.width || 1100, height: saved.height || 820,
     minWidth: 1000, minHeight: 640,
@@ -1034,15 +1076,17 @@ function createWindow() {
   win.loadFile('shell.html');
   win.once('ready-to-show', () => {
     if (saved.maximized) win.maximize();
-    win.show();
+    if (!startHidden) win.show();
   });
   win.on('resize', () => { layoutFarm(); saveWindowStateSoon(); });
   win.on('move', saveWindowStateSoon);
   win.on('maximize', () => { layoutFarm(); saveWindowStateSoon(); });
   win.on('unmaximize', () => { layoutFarm(); saveWindowStateSoon(); });
-  win.on('close', () => {
-    sendHarnessDisconnect(readConfig().url);
+  win.on('close', (e) => {
     saveWindowState();
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
   });
   win.on('closed', () => { win = null; farmView = null; });
   win.webContents.on('did-finish-load', () => {
@@ -1170,6 +1214,112 @@ async function installHarnessTerminal() {
   }
 }
 
+function showMainWindow() {
+  if (!win || win.isDestroyed()) createWindow();
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function linuxAutostartPath() {
+  return path.join(os.homedir(), ".config", "autostart", "llama-farm-harness.desktop");
+}
+
+function autostartEnabled() {
+  return !!readConfig().autostart;
+}
+
+async function setAutostart(enabled) {
+  const cfg = readConfig();
+  cfg.autostart = !!enabled;
+  writeConfig(cfg);
+  try {
+    if (process.platform === "win32" || process.platform === "darwin") {
+      app.setLoginItemSettings({
+        openAtLogin: !!enabled,
+        openAsHidden: true,
+        args: ["--hidden"],
+      });
+    } else {
+      const p = linuxAutostartPath();
+      if (enabled) {
+        const exe = process.env.APPIMAGE || app.getPath("exe");
+        const esc = String(exe).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, [
+          "[Desktop Entry]",
+          "Type=Application",
+          "Version=1.0",
+          "Name=Llama Farm Harness",
+          "Comment=Keep this machine available as a Harness backend",
+          `Exec="${esc}" --hidden`,
+          `TryExec=${exe}`,
+          "Terminal=false",
+          "X-GNOME-Autostart-enabled=true",
+          "",
+        ].join("\n"));
+      } else {
+        try { fs.unlinkSync(p); } catch (_) {}
+      }
+    }
+  } catch (e) {
+    console.warn("[companion] could not set autostart:", e && e.message || e);
+  }
+  refreshTrayMenu();
+}
+
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open Llama Farm Harness", click: showMainWindow },
+    { label: "Connection settings…", click: () => { showMainWindow(); showSetup(); } },
+    { type: "separator" },
+    { label: "Start automatically at login", type: "checkbox",
+      checked: autostartEnabled(), click: (item) => setAutostart(item.checked) },
+    { label: "Check for updates…", click: () => { showMainWindow(); runUpdate(); } },
+    { type: "separator" },
+    { label: "Quit Llama Farm Harness", click: () => app.quit() },
+  ]));
+}
+
+function createTray() {
+  if (tray || SERVICE_MODE) return;
+  try {
+    let icon = nativeImage.createFromPath(path.join(__dirname, "assets", "logo.png"));
+    if (icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, "build", "icon.png"));
+    if (icon.isEmpty()) return;
+    tray = new Tray(icon.resize({ width: 18, height: 18 }));
+    tray.setToolTip("Llama Farm Harness");
+    refreshTrayMenu();
+    tray.on("click", showMainWindow);
+    tray.on("double-click", showMainWindow);
+  } catch (e) {
+    console.warn("[companion] tray unavailable:", e && e.message || e);
+  }
+}
+
+async function maybePromptAutostart() {
+  const cfg = readConfig();
+  if (cfg.autostartPrompted) return;
+  let enabled = false;
+  try {
+    const r = await dialog.showMessageBox(win, {
+      type: "question", title: "Start automatically?",
+      message: "Start Llama Farm Harness automatically when you sign in?",
+      detail: "This keeps this machine available as a Harness backend and puts the window in the tray instead of quitting when closed. You can change this later from the tray menu.",
+      buttons: ["Start automatically", "Not now"],
+      defaultId: 0, cancelId: 1, noLink: true,
+    });
+    enabled = r.response === 0;
+  } catch (_) {}
+  const next = readConfig();
+  next.autostartPrompted = true;
+  next.autostart = enabled;
+  writeConfig(next);
+  await setAutostart(enabled);
+}
+
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -1198,6 +1348,8 @@ function buildMenu() {
           syncFarmPlugins(readConfig().url || '');
         } },
         { label: 'Check for updates…', click: () => runUpdate() },
+        { label: 'Start automatically at login', type: 'checkbox', checked: autostartEnabled(),
+          click: (item) => setAutostart(item.checked) },
         { label: 'Acknowledgements…', click: () => dialog.showMessageBox(win, {
           type: 'info', title: 'Acknowledgements',
           message: 'Design inspired by OpenCode',
@@ -1264,10 +1416,10 @@ async function logout() {
 
 // ---------- IPC ----------
 ipcMain.handle('setup:current', () => setupState());
-ipcMain.handle('setup:test', async (_e, { url, key }) => {
+ipcMain.handle('setup:test', async (_e, { url, key, pin }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
-  return testConnection(base, key);
+  return testConnection(base, key, pin || '');
 });
 ipcMain.handle('node:status', () => nodeRuntime.status(app.getPath('userData')));
 ipcMain.handle('node:install', () => nodeRuntime.install(app.getPath('userData')));
@@ -1278,13 +1430,14 @@ ipcMain.handle('workspace:pick', async () => {
   });
   return (!r.canceled && r.filePaths && r.filePaths[0]) ? r.filePaths[0] : '';
 });
-ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => {
+ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   const old = readConfig();
   const useKey = String(key || '').trim() || decryptKey(old);
-  if (useKey) {
-    const t = await testConnection(base, useKey);
+  const usePin = String(pin || '').trim() || old.pin_sha256 || '';
+  if (useKey || usePin) {
+    const t = await testConnection(base, useKey, usePin);
     if (!t.ok) return t;
   }
   const useHarness = harness !== false;
@@ -1292,6 +1445,7 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => 
     ...old,
     url: base, authMode: useKey ? 'key' : 'none',
     key: encryptKey(useKey), harness: useHarness,
+    pin_sha256: usePin,
     workspace: String(workspace || '').trim(),
   });
   setAuthHeader(base, useKey);
@@ -1300,15 +1454,18 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace }) => 
   showFarm(base);
   return { ok: true, message: 'Connected' };
 });
-ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace }) => {
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace, pin }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
   try {
-    await login(base, username, password);
+    const old = readConfig();
+    const usePin = String(pin || '').trim() || old.pin_sha256 || '';
+    await login(base, username, password, usePin);
     const useHarness = harness !== false;
     writeConfig({
-      ...readConfig(),
+      ...old,
       url: base, authMode: 'session', harness: useHarness,
+      pin_sha256: usePin,
       workspace: String(workspace || '').trim(), key: {},
     });
     setAuthHeader(base, '');
@@ -1384,11 +1541,7 @@ if (!gotLock) {
   app.on('second-instance', (_e, argv) => {
     const pairArg = (argv || []).find((a) => String(a).startsWith('llamafarm-companion:'));
     if (pairArg) handlePairUrl(pairArg);
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -1414,6 +1567,8 @@ if (!gotLock) {
     }
     buildMenu();
     createWindow();
+    createTray();
+    if (!HIDDEN_START) maybePromptAutostart();
     const cfg = readConfig();
     const base = normalizeUrl(cfg.url);
     if (base && (cfg.authMode || 'none') !== 'none') {
@@ -1423,11 +1578,12 @@ if (!gotLock) {
     }
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      else showMainWindow();
     });
   });
 
   app.on('will-quit', () => { lspManager.stopAll(); });
   app.on('window-all-closed', () => {
-    if (!SERVICE_MODE && process.platform !== 'darwin') app.quit();
+    // Closing the window keeps the machine backend alive in the tray.
   });
 }

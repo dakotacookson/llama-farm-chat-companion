@@ -39,6 +39,10 @@
         "from": "resources/harness",
         "to": "harness",
         "filter": ["**/*"]
+      },
+      {
+        "from": "build/EULA.txt",
+        "to": "EULA.txt"
       }
     ],
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
@@ -58,6 +62,7 @@
       ]
     },
     "nsis": {
+      "license": "build/EULA.txt",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "artifactName": "${name}-${version}-${os}-${arch}-setup.${ext}"

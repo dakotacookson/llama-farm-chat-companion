@@ -314,6 +314,15 @@ Versioning and signing details live in [`docs/release.md`](docs/release.md).
 Releases are rolling from the root `VERSION` file; no manual tag or upload is
 needed.
 
+Release checksums are signed. Verify before installing:
+
+```bash
+openssl pkeyutl -verify -rawin -pubin \
+  -inkey release-signing-public.pem \
+  -sigfile SHA256SUMS.sig -in SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
+
 ## Tests
 
 ```bash
@@ -326,14 +335,52 @@ tests cover the shared URL normalizer. Both run before packaging in release CI.
 
 ## License
 
-AGPL-3.0. See [LICENSE](LICENSE).
+AGPL-3.0. See [LICENSE](LICENSE) and the supplemental installer notice in
+[EULA.md](EULA.md). If the EULA and AGPL conflict, the AGPL controls.
+
+## Android signing
+
+Release APKs are signed with a private project release keystore supplied through
+GitHub Actions secrets. The debug key is no longer used. Rotating away from the
+old debug-signed packages requires a one-time uninstall/reinstall on already
+installed devices. Maintainers must keep an offline backup of the release
+keystore; losing it makes future in-place Android updates impossible.
+
+## Code signing
+
+The companion release workflow supports optional Authenticode and Apple
+Developer ID signing through repository secrets:
+
+- Windows: `WINDOWS_CSC_LINK`, `WINDOWS_CSC_KEY_PASSWORD`
+- macOS: `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`, `APPLE_ID`,
+  `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`
+
+Builds remain functional without them, but Windows SmartScreen and macOS
+Gatekeeper will warn. Companies can also deploy internal trust via MDM instead.
+
+## Tray and autostart
+
+Closing the companion window keeps the machine backend connected in the tray.
+Use the tray or Companion menu to reopen it, change connection settings, toggle
+start-at-login, or quit permanently. On first launch the companion asks whether
+to start automatically when you sign in.
 
 ## Acknowledgements
 
-The Harness terminal and companion chat design are heavily inspired by
-[OpenCode](https://opencode.ai) and its terminal harness. We did not copy or
-bundle OpenCode source code — our implementation is independent. Thanks to the
-OpenCode team and community for the design inspiration.
+### Thank you, OpenCode
+
+The Harness TUI and the companion chat experience owe a huge debt to
+**[OpenCode](https://opencode.ai)** and its terminal harness. OpenCode was the
+single biggest design inspiration for this project. Its calm terminal-first
+workflow, focused composer, session-first navigation, command palette, theme
+language, streaming thinking blocks, and clear tool activity showed us what a
+modern agent harness should feel like.
+
+We did **not** copy, vendor, or bundle OpenCode source code. Llama RPC Farm is
+an independent implementation, but its Harness UX would not exist in this shape
+without OpenCode's example. Thank you to the OpenCode team, contributors, and
+community for building something worth learning from and for pushing the
+terminal-agent experience forward.
 
 
 ## Recent companion capabilities (2026-12-02)

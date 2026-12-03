@@ -23,7 +23,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Connect to your farm over LAN or Tailscale. Use an API key or a web login."
+            android:text="Connect to your farm over HTTPS (Tailscale or a pinned self-signed certificate). Use an API key or a web login."
             android:textColor="@color/companion_muted"
             android:textSize="14sp" />
 
@@ -39,8 +39,24 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:autofillHints="url"
-            android:hint="http://100.x.y.z:8199"
+            android:hint="https://100.x.y.z:8199"
             android:inputType="textUri"
+            android:maxLines="1"
+            android:textColor="@color/companion_text"
+            android:textColorHint="@color/companion_muted" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="TLS fingerprint (optional)" />
+
+        <EditText
+            android:id="@+id/tlsPin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="SHA-256 certificate fingerprint"
+            android:inputType="text"
             android:maxLines="1"
             android:textColor="@color/companion_text"
             android:textColorHint="@color/companion_muted" />

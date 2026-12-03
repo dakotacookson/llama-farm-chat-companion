@@ -2,11 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('companion', {
   current: () => ipcRenderer.invoke('setup:current'),
-  test: (url, key) => ipcRenderer.invoke('setup:test', { url, key }),
-  connect: (url, apiKey, harness, workspace) =>
-    ipcRenderer.invoke('setup:connect', { url, apiKey, harness, workspace }),
-  login: (url, username, password, harness, workspace) =>
-    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace }),
+  test: (url, key, pin) => ipcRenderer.invoke('setup:test', { url, key, pin }),
+  connect: (url, apiKey, harness, workspace, pin) =>
+    ipcRenderer.invoke('setup:connect', { url, apiKey, harness, workspace, pin }),
+  login: (url, username, password, harness, workspace, pin) =>
+    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace, pin }),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   nodeStatus: () => ipcRenderer.invoke('node:status'),
   installNode: () => ipcRenderer.invoke('node:install'),
@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('companion', {
       key: String(data?.key || ''),
       harness: data?.harness === false ? '0' : '1',
       workspace: String(data?.workspace || ''),
+      pin: String(data?.pin || ''),
     });
     return 'llamafarm-companion://connect?' + q.toString();
   },

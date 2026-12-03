@@ -27,6 +27,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.net.http.SslError
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -338,6 +339,19 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(companionActionsJs, null)
                     view?.evaluateJavascript(companionJs, null)
                 }, 250)
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: SslError?) {
+                val actual = CompanionUtil.sslCertPin(error?.certificate)
+                if (CompanionUtil.matchesPin(Prefs.tlsPin, actual)) {
+                    handler?.proceed()
+                } else {
+                    handler?.cancel()
+                    errorText.text = "TLS certificate does not match the saved fingerprint."
+                    errorPanel.visibility = View.VISIBLE
+                    webView.visibility = View.GONE
+                    progress.visibility = View.GONE
+                }
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?,

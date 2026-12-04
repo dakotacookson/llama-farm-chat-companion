@@ -84,7 +84,7 @@ Every merge to `main` publishes an immutable `release-<version>` plus a moving
 | Windows | `...-win-x64-setup.exe` / `...-portable.exe` | Installer or portable |
 | Linux x64 | `...-linux-x86_64.AppImage` / `.deb` | AppImage or Debian package |
 | Linux arm64 | `...-linux-arm64.AppImage` / `.deb` | Raspberry Pi 4/5, 64-bit OS |
-| macOS | `...-mac-arm64.dmg` / `.zip` | Apple Silicon; unsigned |
+| macOS | `...-mac-arm64.dmg` / `.zip` | Apple Silicon; Developer ID signed + notarized |
 
 The Android APK is signed with the private project release keystore supplied
 through GitHub Actions secrets. Existing installs from the old debug-signed
@@ -354,15 +354,22 @@ Android updates impossible.
 
 ## Code signing
 
-The companion release workflow supports optional Authenticode and Apple
-Developer ID signing through repository secrets:
+The companion release workflow signs release artifacts with Developer ID /
+Authenticode certificates supplied through repository secrets:
 
 - Windows: `WINDOWS_CSC_LINK`, `WINDOWS_CSC_KEY_PASSWORD`
 - macOS: `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`, `APPLE_ID`,
   `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`
 
-Builds remain functional without them, but Windows SmartScreen and macOS
-Gatekeeper will warn. Companies can also deploy internal trust via MDM instead.
+macOS desktop releases require all five macOS secrets; the workflow fails
+instead of publishing an unsigned Gatekeeper-blocked `.dmg`. Windows
+remains optional, and companies can deploy internal trust via MDM.
+
+If macOS reports **"notarization indicates this code has been revoked"**,
+the fix is a new signed release (rotate the Developer ID certificate and
+`MACOS_CSC_LINK` if `notarytool` reports it revoked). Re-signing or
+clearing quarantine on an already-downloaded app does not clear a revoked
+notarization ticket. See [`docs/release.md`](docs/release.md#macos-app-is-damaged--notarization-revoked).
 
 ## Tray and autostart
 

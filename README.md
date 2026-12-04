@@ -314,7 +314,18 @@ cd android && gradle testReleaseUnitTest assembleRelease --no-daemon
 
 # Desktop
 cd desktop && npm ci && npm test && npm run dist
+
+# macOS without a Developer ID certificate (local self-signed fallback)
+cd desktop && npm run dist:local
 ```
+
+On macOS, `npm ci` clears the quarantine attribute from the downloaded Electron
+binary. A plain `npm run dist` without a Developer ID certificate still produces
+an app that Sonoma's AMFI/XProtect will refuse to launch — use
+`npm run dist:local`, which creates a local trusted code-signing certificate
+(sudo required once), signs the nested helpers/frameworks, strips quarantine,
+and verifies the bundle. See
+[`docs/release.md`](docs/release.md#building-on-macos-without-a-developer-id).
 
 Versioning and signing details live in [`docs/release.md`](docs/release.md).
 Releases are rolling from the root `VERSION` file; no manual tag or upload is

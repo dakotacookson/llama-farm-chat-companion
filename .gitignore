@@ -15,4 +15,6 @@ __pycache__/
 desktop/resources/harness/*
 !desktop/resources/harness/.gitkeep
 
+desktop/build/local-codesign/
+
 android/keystore/

@@ -3,6 +3,7 @@ const fs = require("fs");
 const fsp = fs.promises;
 const path = require("path");
 const crypto = require("crypto");
+const { execFileSync } = require("child_process");
 
 const REPO = process.env.HARNESS_REPO || "dakotacookson/Llama-RPC-Farm";
 const API = `https://api.github.com/repos/${REPO}/releases`;
@@ -83,6 +84,11 @@ async function main() {
     }
   }
   if (!out.endsWith(".exe")) await fsp.chmod(out, 0o755);
+  if (process.platform === "darwin") {
+    try {
+      execFileSync("xattr", ["-d", "com.apple.quarantine", out], { stdio: "ignore" });
+    } catch (_) {}
+  }
   // Record the pin so the runtime installer copies/downloads exactly this
   // release instead of whatever the farm happens to publish later.
   const manifest = {

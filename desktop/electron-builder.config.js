@@ -1,5 +1,6 @@
 "use strict";
 
+const path = require("path");
 const pkg = require("./package.json");
 const build = pkg.build || {};
 const mac = { ...(build.mac || {}) };
@@ -12,4 +13,5 @@ mac.notarize = teamId ? { teamId } : false;
 module.exports = {
   ...build,
   mac,
+  afterSign: path.join(__dirname, "scripts", "after-sign.js"),
 };

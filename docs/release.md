@@ -108,3 +108,35 @@ Fix it by shipping a new build from this workflow, never by patching the
 already-downloaded `.app`. Rotate the Developer ID Application certificate
 and `MACOS_CSC_LINK` secret if `security find-identity`/`notarytool` reports
 the certificate itself as revoked or expired, then cut a fresh release.
+
+### Building on macOS without a Developer ID
+
+A local `npm run dist` on a machine with no Developer ID identity produces an
+unsigned `.app`. On Apple Silicon, macOS's AMFI kernel check and XProtect will
+refuse to launch it with **"will damage your computer"**, and because the app
+is not Developer-ID signed there is no **Open Anyway** button. This is not
+Gatekeeper's `spctl` policy layer, so `sudo spctl --global-disable` does not
+help.
+
+Use the local self-signed fallback instead:
+
+```bash
+cd desktop
+npm ci                 # postinstall strips quarantine from Electron
+npm run dist:local     # creates a trusted local CA/leaf, signs, verifies
+```
+
+`dist:local` sets `MACOS_LOCAL_SIGN=1`, which runs
+`scripts/macos-dev-sign.sh` from the `afterSign` hook. The script:
+
+1. Creates a local CA and code-signing certificate in
+   `build/local-codesign/` (git-ignored).
+2. Imports it into the login keychain and trusts the CA system-wide
+   (`sudo` once).
+3. Signs nested Mach-O files, frameworks, and helper apps inside-out with the
+   hardened runtime, then signs the outer app and strips quarantine.
+4. Runs `codesign --verify --deep --strict`.
+
+This is for local builds only. Published releases must use the Developer ID
+secrets above and be notarized; the local certificate is not trusted by other
+machines.

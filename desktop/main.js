@@ -10,7 +10,7 @@ const { execFile } = require('child_process');
 const WebSocket = require('ws');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
-const { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
+const { normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const { LspManager, installHint } = require('./lib/lsp');
 const updater = require('./lib/updater');
@@ -579,7 +579,7 @@ function showFarm(base) {
   }
   attachFarmView();
   layoutFarm();
-  farmView.webContents.loadURL(base + '/');
+  farmView.webContents.loadURL(companionFarmUrl(base) || (base + '/'));
   sendState({});
   if (accentTimer) clearInterval(accentTimer);
   accentTimer = setInterval(readAccent, 2500);

@@ -21,6 +21,14 @@ function originOf(url) {
   try { return new URL(url).origin; } catch (_) { return ''; }
 }
 
+// Farm URL for companion clients: the ?companion=1 flag makes the farm boot
+// straight into the Harness instead of flashing the dashboard first.
+function companionFarmUrl(base) {
+  const b = normalizeUrl(base);
+  if (!b) return '';
+  return b + '/?companion=1';
+}
+
 function sessionCookieFrom(res) {
   let raw = [];
   try {
@@ -43,4 +51,4 @@ function effectiveWorkspace(workspace, home) {
   return require("path").isAbsolute(raw) ? raw : require("path").resolve(base, raw);
 }
 
-module.exports = { normalizeUrl, originOf, sessionCookieFrom, effectiveWorkspace };
+module.exports = { normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace };

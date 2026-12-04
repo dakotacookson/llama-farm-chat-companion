@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeUrl, originOf, sessionCookieFrom } = require('../lib/util');
+const { normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom } = require('../lib/util');
 
 test('normalizeUrl adds http:// when missing', () => {
   assert.equal(normalizeUrl('100.64.0.5:8199'), 'http://100.64.0.5:8199');
@@ -30,4 +30,11 @@ test('sessionCookieFrom falls back to set-cookie splitting', () => {
 });
 test('sessionCookieFrom returns null when absent', () => {
   assert.equal(sessionCookieFrom({ headers: { getSetCookie: () => [] } }), null);
+});
+
+test('companionFarmUrl adds the companion boot flag', () => {
+  assert.equal(companionFarmUrl('https://farm.example.com'), 'https://farm.example.com/?companion=1');
+  assert.equal(companionFarmUrl('https://farm.example.com/base/'), 'https://farm.example.com/base/?companion=1');
+  assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1');
+  assert.equal(companionFarmUrl(''), '');
 });

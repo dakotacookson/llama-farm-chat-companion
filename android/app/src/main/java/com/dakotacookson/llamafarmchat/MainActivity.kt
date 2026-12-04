@@ -419,7 +419,10 @@ class MainActivity : AppCompatActivity() {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
         }
 
-        webView.loadUrl(Prefs.serverUrl.trimEnd('/') + "/")
+        val companionUrl = CompanionUtil.companionUrl(Prefs.serverUrl)
+        webView.loadUrl(
+            if (companionUrl.isNotEmpty()) companionUrl
+            else Prefs.serverUrl.trimEnd('/') + "/")
     }
 
     private fun permFor(resource: String): String? = when (resource) {

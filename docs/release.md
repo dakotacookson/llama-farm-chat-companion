@@ -85,9 +85,11 @@ leaves the previous release untouched.
   installs need a one-time uninstall/reinstall.
 - Windows desktop builds are Authenticode-signed when
   `WINDOWS_CSC_LINK` / `WINDOWS_CSC_KEY_PASSWORD` are present.
-- macOS desktop builds are **required** to be signed and notarized. The
-  macOS job fails closed when `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`,
-  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, or `APPLE_TEAM_ID` is missing.
+- macOS desktop builds are signed and notarized when all of
+  `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`, `APPLE_ID`,
+  `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are present. Without
+  them the dedicated macOS job is skipped so the other platforms still
+  publish; an unsigned, Gatekeeper-blocked `.dmg` is never uploaded.
   `electron-builder.config.js` enables the hardened runtime, uses
   `build/entitlements.mac.plist` / `build/entitlements.mac.inherit.plist`,
   and notarizes with `notarytool` under `APPLE_TEAM_ID`. The workflow then

@@ -33,9 +33,14 @@ async function fetchJson(url) {
 async function main() {
   const asset = assetFor();
   const releases = await fetchJson(`https://api.github.com/repos/${REPO}/releases?per_page=30`);
+  // Sort newest-first: the API list order can put an older stable release ahead
+  // of a newer staging/main build, which would bundle a stale harness.
+  const releaseTime = (r) => Date.parse((r && (r.published_at || r.created_at)) || "") || 0;
+  const ordered = (releases || [])
+    .filter((r) => r && !r.draft)
+    .sort((a, b) => releaseTime(b) - releaseTime(a));
   let found = null;
-  for (const rel of releases || []) {
-    if (!rel || rel.draft) continue;
+  for (const rel of ordered) {
     const entry = (rel.assets || []).find(a => a.name === asset);
     if (entry) { found = { rel, entry }; break; }
   }

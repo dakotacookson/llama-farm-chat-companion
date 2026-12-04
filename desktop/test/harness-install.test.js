@@ -37,3 +37,26 @@ test("terminal alias is lrf", () => {
 test("bundled harness lookup is available", () => {
   assert.equal(typeof h.bundledHarnessPath, "function");
 });
+
+test("release lookup prefers the newest release by date", () => {
+  // API order can place an older stable release before a newer staging build.
+  const releases = [
+    { tag_name: "release-3.0.7", published_at: "2026-12-04T01:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+    { tag_name: "stage-3.0.8-461", published_at: "2026-12-04T05:27:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+  ];
+  const found = h.releaseForAsset(releases, "harness-linux-amd64");
+  assert.equal(found.data.tag_name, "stage-3.0.8-461");
+});
+
+test("release lookup ignores drafts when choosing newest", () => {
+  const releases = [
+    { tag_name: "draft-9", draft: true, published_at: "2026-12-04T09:00:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+    { tag_name: "release-3.0.8", published_at: "2026-12-04T06:00:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+  ];
+  const found = h.releaseForAsset(releases, "harness-linux-amd64");
+  assert.equal(found.data.tag_name, "release-3.0.8");
+});

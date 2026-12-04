@@ -97,9 +97,21 @@ async function download(url, out) {
   await fsp.writeFile(out, buf);
 }
 
+function releaseTime(rel) {
+  const t = Date.parse((rel && (rel.published_at || rel.created_at)) || "");
+  return Number.isFinite(t) ? t : 0;
+}
+
 function releaseForAsset(releases, asset) {
-  for (const data of releases || []) {
-    if (!data || data.draft) continue;
+  // GitHub's /releases list is NOT reliably newest-first (a stable release can
+  // appear ahead of a newer staging build), so order explicitly by date before
+  // picking the first release that carries the asset. Otherwise the companion
+  // can bundle/download a stale harness even when a newer one exists.
+  const ordered = (releases || [])
+    .filter((d) => d && !d.draft)
+    .slice()
+    .sort((a, b) => releaseTime(b) - releaseTime(a));
+  for (const data of ordered) {
     const entry = (data.assets || []).find(a => a.name === asset);
     if (entry) return { data, entry };
   }

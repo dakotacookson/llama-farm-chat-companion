@@ -372,9 +372,10 @@ Authenticode certificates supplied through repository secrets:
 - macOS: `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`, `APPLE_ID`,
   `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`
 
-macOS desktop releases require all five macOS secrets; the workflow fails
-instead of publishing an unsigned Gatekeeper-blocked `.dmg`. Windows
-remains optional, and companies can deploy internal trust via MDM.
+macOS desktop releases use all five macOS secrets when present; without
+them the macOS job is skipped and the other platforms still publish, rather
+than shipping an unsigned Gatekeeper-blocked `.dmg`. Windows remains
+optional, and companies can deploy internal trust via MDM.
 
 If macOS reports **"notarization indicates this code has been revoked"**,
 the fix is a new signed release (rotate the Developer ID certificate and

@@ -28,10 +28,31 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       android_commit: ${{ steps.meta.outputs.android_commit }}
       desktop_commit: ${{ steps.meta.outputs.desktop_commit }}
+      mac_signing: ${{ steps.maccfg.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - id: maccfg
+        name: Detect macOS signing secrets
+        env:
+          MACOS_CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          MACOS_CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [ -n "${MACOS_CSC_LINK:-}" ] \
+             && [ -n "${MACOS_CSC_KEY_PASSWORD:-}" ] \
+             && [ -n "${APPLE_ID:-}" ] \
+             && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] \
+             && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            enabled=true
+          fi
+          echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
+          echo "macOS signing enabled: ${enabled}"
       - id: meta
         name: Component build commits
         run: |
@@ -134,8 +155,6 @@ jobs:
             harness_asset: harness-linux-amd64
           - os: windows-latest
             harness_asset: harness-windows-amd64.exe
-          - os: macos-latest
-            harness_asset: harness-darwin-arm64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -160,45 +179,76 @@ jobs:
           HARNESS_ASSET: ${{ matrix.harness_asset }}
           HARNESS_TAG: ${{ github.event.inputs.harness_tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Require macOS signing secrets
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        env:
-          MACOS_CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-          MACOS_CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          missing=0
-          for v in MACOS_CSC_LINK MACOS_CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!v:-}" ]; then
-              echo "::error::macOS notarization requires the ${v} repository secret"
-              missing=1
-            fi
-          done
-          exit "$missing"
       - name: Build installers
         shell: bash
         run: |
           for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
             if [ -z "${!v:-}" ]; then unset "$v"; fi
           done
-          if [ "${{ matrix.os }}" = "macos-latest" ]; then
-            npx electron-builder --config electron-builder.config.js --mac --arm64 --publish never
-          else
-            npx electron-builder --config electron-builder.config.js --publish never
-          fi
+          npx electron-builder --config electron-builder.config.js --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_LINK || matrix.os == 'macos-latest' && secrets.MACOS_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_KEY_PASSWORD || matrix.os == 'macos-latest' && secrets.MACOS_CSC_KEY_PASSWORD || '' }}
+          CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WINDOWS_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+
+  macos:
+    name: Build desktop (macos)
+    needs: prepare
+    if: needs.prepare.outputs.mac_signing == 'true'
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: npm test
+      - name: Bundle Harness TUI
+        run: node scripts/fetch-harness.js
+        env:
+          HARNESS_ASSET: harness-darwin-arm64
+          HARNESS_TAG: ${{ github.event.inputs.harness_tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::macOS notarization requires the ${v} repository secret"
+              exit 1
+            fi
+          done
+          npx electron-builder --config electron-builder.config.js --mac --arm64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - name: Verify macOS signature and notarization
-        if: matrix.os == 'macos-latest'
         shell: bash
         run: |
           set -euo pipefail
@@ -222,11 +272,8 @@ jobs:
           spctl --assess --type execute --verbose=4 "$app"
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.os }}
+          name: desktop-macos-latest
           path: |
-            desktop/dist/*.exe
-            desktop/dist/*.AppImage
-            desktop/dist/*.deb
             desktop/dist/*.dmg
             desktop/dist/*.zip
           if-no-files-found: error
@@ -272,8 +319,8 @@ jobs:
 
   publish:
     name: Publish release
-    if: github.ref == 'refs/heads/main'
-    needs: [prepare, android, desktop, linux-arm64]
+    if: github.ref == 'refs/heads/main' && always() && needs.prepare.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.linux-arm64.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    needs: [prepare, android, desktop, linux-arm64, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -342,8 +389,8 @@ jobs:
 
   stage-publish:
     name: Publish staging build
-    if: github.ref == 'refs/heads/staging'
-    needs: [prepare, android, desktop, linux-arm64]
+    if: github.ref == 'refs/heads/staging' && always() && needs.prepare.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.linux-arm64.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    needs: [prepare, android, desktop, linux-arm64, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

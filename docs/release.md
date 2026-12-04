@@ -83,8 +83,28 @@ leaves the previous release untouched.
   `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
   `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Existing debug-signed
   installs need a one-time uninstall/reinstall.
-- Desktop builds are unsigned unless signing secrets are added to the
-  workflow. macOS Gatekeeper and Windows SmartScreen will warn on unsigned
-  first runs.
+- Windows desktop builds are Authenticode-signed when
+  `WINDOWS_CSC_LINK` / `WINDOWS_CSC_KEY_PASSWORD` are present.
+- macOS desktop builds are **required** to be signed and notarized. The
+  macOS job fails closed when `MACOS_CSC_LINK`, `MACOS_CSC_KEY_PASSWORD`,
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, or `APPLE_TEAM_ID` is missing.
+  `electron-builder.config.js` enables the hardened runtime, uses
+  `build/entitlements.mac.plist` / `build/entitlements.mac.inherit.plist`,
+  and notarizes with `notarytool` under `APPLE_TEAM_ID`. The workflow then
+  verifies the Developer ID authority, hardened runtime flag, stapled
+  ticket, and Gatekeeper assessment before uploading.
 - Release checksums are signed with `RELEASE_SIGNING_KEY_B64`; verify with
   `release-signing-public.pem` before installing.
+
+### macOS "app is damaged / notarization revoked"
+
+`spctl -a -vv` returning **notarization indicates this code has been
+revoked** means Apple revoked the ticket for that build (or revoked the
+Developer ID certificate used to sign it). Ad-hoc re-signing
+(`codesign --sign -`) and `xattr -cr` cannot undo a revocation because the
+stapled ticket/certificate is still untrusted.
+
+Fix it by shipping a new build from this workflow, never by patching the
+already-downloaded `.app`. Rotate the Developer ID Application certificate
+and `MACOS_CSC_LINK` secret if `security find-identity`/`notarytool` reports
+the certificate itself as revoked or expired, then cut a fresh release.

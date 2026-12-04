@@ -79,9 +79,12 @@ leaves the previous release untouched.
 
 ## Signing
 
-- Android uses the committed public debug-grade keystore
-  (`android/keystore/companion.keystore`) so sideload updates install over
-  each other. It is not for Play Store distribution.
+- Android is signed with the private release keystore supplied through
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Existing debug-signed
+  installs need a one-time uninstall/reinstall.
 - Desktop builds are unsigned unless signing secrets are added to the
   workflow. macOS Gatekeeper and Windows SmartScreen will warn on unsigned
   first runs.
+- Release checksums are signed with `RELEASE_SIGNING_KEY_B64`; verify with
+  `release-signing-public.pem` before installing.

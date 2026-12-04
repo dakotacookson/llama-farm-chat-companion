@@ -80,14 +80,15 @@ Every merge to `main` publishes an immutable `release-<version>` plus a moving
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| Android | `llama-farm-chat-companion-<version>-android.apk` | Universal APK, Android 7+ |
+| Android | `llama-farm-chat-companion-<version>-android.apk` | Universal APK, Android 7+, private release signing |
 | Windows | `...-win-x64-setup.exe` / `...-portable.exe` | Installer or portable |
 | Linux x64 | `...-linux-x86_64.AppImage` / `.deb` | AppImage or Debian package |
 | Linux arm64 | `...-linux-arm64.AppImage` / `.deb` | Raspberry Pi 4/5, 64-bit OS |
 | macOS | `...-mac-arm64.dmg` / `.zip` | Apple Silicon; unsigned |
 
-The Android APK uses a committed public debug-grade keystore so sideloaded
-updates install over each other. It is not intended for Play Store
+The Android APK is signed with the private project release keystore supplied
+through GitHub Actions secrets. Existing installs from the old debug-signed
+line require a one-time uninstall/reinstall. It is not intended for Play Store
 distribution.
 
 ## Harness access
@@ -239,22 +240,25 @@ Open Terminal sandbox.
 
 ### Pairing QR
 
-The farm User tab can show a single-use QR/deep link. Scanning it opens the
-companion with the farm URL and API key already filled in; if the app is not
-installed, the pairing page offers the download.
+The farm User tab can show a single-use QR/deep link. The link carries the farm
+HTTPS URL, one-time pairing code, and TLS fingerprint. The companion exchanges
+the code, stores the returned key, pins the certificate, and opens the paired
+farm. If the app is not installed, the pairing page offers the download.
 
 ## Connect
 
 1. Make sure the farm is reachable on the LAN/VPN, for example Tailscale
    `100.x.y.z` on port `8199`.
-2. Open the companion and enter the farm URL: `http://<ip>:8199` or `https://…`.
-3. Authenticate with either:
-   - a farm **API key** (`sk-farm-…`) from the farm's Access tab, or
-   - your **web login** (username/password).
+2. Open the companion and sign in with your farm username/password, or use a
+   farm pairing QR/deep link. Manual API-key and fingerprint fields were
+   removed from the normal setup UI.
+3. Self-signed farms are trusted on first successful HTTPS login and pinned
+   afterward. The resulting API key is fetched automatically.
 
 The URL and key are stored locally — Android uses encrypted
-SharedPreferences; desktop uses Electron `safeStorage` when available. The key
-is sent only to your farm.
+SharedPreferences; desktop uses Electron `safeStorage` when available. The TUI
+and companion share login state through `llama-farm/auth.json`; logging into
+either one authenticates the other.
 
 ## Security and framing
 
@@ -262,11 +266,13 @@ is sent only to your farm.
   preload/Node access.
 - The API key is attached by the native shell as a Bearer header/cookie; it is
   never written into the page DOM or URLs.
-- Permissions are origin-scoped, external links open in your browser, and
-  certificate errors are never bypassed.
-- Android uses the farm's normal session cookie and encrypted local storage.
-- Prefer Tailscale HTTPS. Plain HTTP is acceptable only on a trusted LAN;
-  do not expose the farm directly to the public internet.
+- Permissions are origin-scoped and external links open in your browser.
+- Self-signed farm certificates are trusted on first use during login and then
+  pinned; mismatches are rejected.
+- Android uses the farm's normal session cookie and encrypted local storage;
+  its deep link carries the one-time pairing code and TLS pin.
+- Prefer Tailscale HTTPS. Do not expose the farm directly to the public
+  internet.
 
 ## Raspberry Pi / ARM64 Linux
 
@@ -341,10 +347,10 @@ AGPL-3.0. See [LICENSE](LICENSE) and the supplemental installer notice in
 ## Android signing
 
 Release APKs are signed with a private project release keystore supplied through
-GitHub Actions secrets. The debug key is no longer used. Rotating away from the
-old debug-signed packages requires a one-time uninstall/reinstall on already
-installed devices. Maintainers must keep an offline backup of the release
-keystore; losing it makes future in-place Android updates impossible.
+GitHub Actions secrets. The old debug key is no longer used. Rotating away from
+debug-signed packages requires a one-time uninstall/reinstall. Maintainers must
+keep an offline backup of the release keystore; losing it makes future in-place
+Android updates impossible.
 
 ## Code signing
 
@@ -383,9 +389,22 @@ community for building something worth learning from and for pushing the
 terminal-agent experience forward.
 
 
-## Recent companion capabilities (2026-12-02)
+## Recent companion capabilities
 
-- Persistent WebSocket harness with automatic HTTP fallback.
+- HTTPS login-only setup with certificate trust-on-first-use, automatic key
+  fetch, and shared auth with the TUI.
+- HTTPS-aware QR/deep-link pairing with a one-time pairing code and TLS pin.
+- Provider catalog in the farm Harness: Ollama Cloud, OpenRouter, OpenAI,
+  DeepSeek, Qwen, Gemini, OpenCode, Anthropic (farm-managed bridge), plus
+  per-model contexts and per-key provider settings.
+- Skills/prompts can be created from scratch or imported unchanged from local
+  files/folders; imports handle Windows zips, CRLF/BOM, and non-strict YAML.
+- Interleaved assistant text/tool order is preserved in history.
+- Chat lists show the backend machine/workspace; deletion is local-first and
+  syncs to every client. Refreshing starts a fresh local chat without creating
+  an empty server chat.
+- Persistent WebSocket harness with automatic HTTP fallback and a heartbeat
+  watchdog that reconnects stale sockets.
 - Workspace defaults to home; change it while connected from the Companion menu.
 - Per-chat workspace/harness restore on the farm side.
 - OpenCode-style plugins without OpenCode installed: local shims for
@@ -401,7 +420,8 @@ terminal-agent experience forward.
 ![LRF Harness terminal welcome](docs/screenshots/lrf-welcome.png)
 
 Desktop installers bundle the matching `harness` TUI (short alias **`lrf`**) for
-the platform. On launch the companion installs that bundled binary to
+the platform. The companion Update button installs the new bundle, and the next
+companion start compares hashes and refreshes the installed TUI automatically. On launch the companion installs that bundled binary to
 `~/.local/bin/harness` plus the `lrf` alias (Windows:
 `%LOCALAPPDATA%\Programs\Harness\harness.exe` plus `lrf.exe`) and adds the
 folder to your shell PATH. It no longer needs to download `harness` from the

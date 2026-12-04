@@ -57,6 +57,12 @@ object CompanionUtil {
         }
     }
 
+    /** Farm URL with the companion boot flag so it starts on the Harness. */
+    fun companionUrl(serverUrl: String): String {
+        val base = normalizeUrl(serverUrl).trimEnd('/')
+        return if (base.isEmpty()) "" else "$base/?companion=1"
+    }
+
     fun isLoopbackHost(host: String): Boolean {
         val h = host.trim('[', ']').lowercase(Locale.ROOT)
         return h == "localhost" || h == "127.0.0.1" || h == "::1"

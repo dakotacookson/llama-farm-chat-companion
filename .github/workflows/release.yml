@@ -4,6 +4,11 @@ on:
   push:
     branches: [main, staging]
   workflow_dispatch:
+    inputs:
+      harness_tag:
+        description: "Pin bundled TUI to a specific farm release tag (e.g. release-3.0.8); blank = newest stable"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -153,6 +158,7 @@ jobs:
         run: node scripts/fetch-harness.js
         env:
           HARNESS_ASSET: ${{ matrix.harness_asset }}
+          HARNESS_TAG: ${{ github.event.inputs.harness_tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build installers
         shell: bash
@@ -204,6 +210,7 @@ jobs:
         run: node scripts/fetch-harness.js
         env:
           HARNESS_ASSET: harness-linux-arm64
+          HARNESS_TAG: ${{ github.event.inputs.harness_tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build Raspberry Pi (arm64) installers
         run: npx electron-builder --linux AppImage deb --arm64 --publish never

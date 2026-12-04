@@ -112,23 +112,36 @@ async function download(asset, destDir) {
   return { path: dest, size: buf.length };
 }
 
-function windowsInstallScript(assetPath, delay = 4) {
-  const quoted = "'" + String(assetPath).replace(/'/g, "''") + "'";
-  return "Start-Sleep -Seconds " + Number(delay || 4) +
-    "; Start-Process -FilePath " + quoted +
+function windowsInstallScript(assetPath, delay = 4, relaunchPath = "") {
+  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  let script = "Start-Sleep -Seconds " + Number(delay || 4) +
+    "; Start-Process -FilePath " + q(assetPath) +
     " -ArgumentList '/S' -Wait";
+  // The silent NSIS install replaces the running exe; reopen it once the
+  // installer exits so the update doesn't leave the user with no app.
+  if (relaunchPath) {
+    script += "; Start-Sleep -Seconds 2; if (Test-Path -LiteralPath " +
+      q(relaunchPath) + ") { Start-Process -FilePath " + q(relaunchPath) + " }";
+  }
+  return script;
 }
 
 function install(assetPath, opts = {}) {
   const platform = opts.platform || process.platform;
   const env = opts.env || process.env;
   if (platform === "win32") {
+    // Packaged builds relaunch the installed exe after the silent install;
+    // dev runs (electron .) pass an empty path so we never open bare Electron.
+    const relaunchPath = opts.relaunchPath !== undefined
+      ? opts.relaunchPath
+      : (opts.isPackaged ? process.execPath : "");
     const p = spawn("powershell.exe",
       ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-       "-Command", windowsInstallScript(assetPath)],
+       "-Command", windowsInstallScript(assetPath, opts.delay, relaunchPath)],
       { detached: true, stdio: "ignore", windowsHide: true });
     p.unref();
-    return { action: "run-installer", restart: true };
+    return { action: "run-installer", restart: true,
+             relaunch: Boolean(relaunchPath) };
   }
   if (platform === "darwin") {
     return { action: "open", openPath: assetPath, restart: false };

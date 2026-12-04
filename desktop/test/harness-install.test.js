@@ -60,3 +60,36 @@ test("release lookup ignores drafts when choosing newest", () => {
   const found = h.releaseForAsset(releases, "harness-linux-amd64");
   assert.equal(found.data.tag_name, "release-3.0.8");
 });
+
+test("chooseRelease honors the pinned tag even when it is older", () => {
+  const releases = [
+    { tag_name: "release-3.0.8", published_at: "2026-12-04T05:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+    { tag_name: "release-3.0.7", published_at: "2026-12-04T01:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+  ];
+  const found = h.chooseRelease(releases, "harness-linux-amd64", "release-3.0.7");
+  assert.equal(found.data.tag_name, "release-3.0.7");
+});
+
+test("chooseRelease falls back to newest when the pin is absent", () => {
+  const releases = [
+    { tag_name: "release-3.0.7", published_at: "2026-12-04T01:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+    { tag_name: "release-3.0.8", published_at: "2026-12-04T05:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+  ];
+  const found = h.chooseRelease(releases, "harness-linux-amd64", "release-9.9.9");
+  assert.equal(found.data.tag_name, "release-3.0.8");
+});
+
+test("chooseRelease ignores a pinned tag that lacks the asset", () => {
+  const releases = [
+    { tag_name: "release-3.0.8", published_at: "2026-12-04T05:47:00Z",
+      assets: [{ name: "harness-linux-amd64" }] },
+    { tag_name: "release-3.0.7", published_at: "2026-12-04T01:47:00Z",
+      assets: [{ name: "harness-windows-amd64.exe" }] },
+  ];
+  const found = h.chooseRelease(releases, "harness-linux-amd64", "release-3.0.7");
+  assert.equal(found.data.tag_name, "release-3.0.8");
+});

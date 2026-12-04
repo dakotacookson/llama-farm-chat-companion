@@ -104,7 +104,7 @@ toolbar and **Companion → Check for updates…** in the menu. It checks the la
 stable GitHub release, downloads the matching installer, and starts the
 platform update flow:
 
-- Windows: runs the NSIS setup silently, then closes so it can replace files.
+- Windows: runs the NSIS setup silently, then closes and reopens the updated app.
 - Linux AppImage: replaces the running AppImage and relaunches.
 - Linux `.deb` / macOS `.dmg`: opens the installer/dmg for the OS prompt.
 
@@ -427,6 +427,16 @@ companion start compares hashes and refreshes the installed TUI automatically. O
 folder to your shell PATH. It no longer needs to download `harness` from the
 farm release. A release download remains only as a fallback if the bundled
 binary is missing.
+
+The companion version is independent from the farm app version, so the bundled
+TUI is **pinned**: at build time `scripts/fetch-harness.js` records the chosen
+farm release (`tag`, `asset`, `sha256`) in `resources/harness/manifest.json`,
+and the runtime installer copies that bundled binary or, if it is missing,
+downloads exactly the pinned tag (verified against the recorded checksum)
+instead of whatever the farm publishes later. Builds prefer the newest stable
+farm release and only fall back to a staging prerelease when no stable release
+carries the asset. Pin a specific farm tag with the release workflow's
+`harness_tag` input, or `HARNESS_TAG=release-3.0.8 node scripts/fetch-harness.js`.
 
 ![LRF Harness chat with tool cards](docs/screenshots/lrf-chat.png)
 

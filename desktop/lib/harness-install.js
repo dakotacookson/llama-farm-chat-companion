@@ -7,6 +7,7 @@ const crypto = require("crypto");
 const { execFile } = require("child_process");
 
 const REPO = process.env.HARNESS_REPO || "dakotacookson/Llama-RPC-Farm";
+const API = `https://api.github.com/repos/${REPO}/releases`;
 
 function assetName(platform = process.platform, arch = process.arch) {
   const a = arch === "x64" ? "amd64" : arch === "arm64" ? "arm64" : "";
@@ -118,13 +119,63 @@ function releaseForAsset(releases, asset) {
   return null;
 }
 
-async function findRelease(asset) {
-  const rel = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, {
+// The companion (its own version) pins to the farm release it was BUILT with,
+// recorded in resources/harness/manifest.json. If that release no longer
+// carries the asset, fall back to the newest one. Without this, a companion
+// missing its bundled binary would silently download the newest farm harness,
+// which may be a different version than the farm app it talks to.
+function chooseRelease(releases, asset, pinnedTag = "") {
+  const list = (releases || []).filter((d) => d && !d.draft);
+  if (pinnedTag) {
+    const pinned = list.find((d) => String(d.tag_name || "") === String(pinnedTag));
+    if (pinned) {
+      const entry = (pinned.assets || []).find((a) => a.name === asset);
+      if (entry) return { data: pinned, entry };
+    }
+  }
+  return releaseForAsset(list, asset);
+}
+
+function manifestPath() {
+  const roots = [];
+  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "harness", "manifest.json"));
+  roots.push(path.join(__dirname, "..", "resources", "harness", "manifest.json"));
+  for (const p of roots) {
+    try { if (fs.existsSync(p)) return p; } catch (_) {}
+  }
+  return "";
+}
+
+function readManifest() {
+  const p = manifestPath();
+  if (!p) return null;
+  try {
+    const m = JSON.parse(fs.readFileSync(p, "utf8"));
+    return m && typeof m === "object" ? m : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function findRelease(asset, pinnedTag = "") {
+  if (pinnedTag) {
+    try {
+      const r = await fetch(`${API}/tags/${encodeURIComponent(pinnedTag)}`, {
+        headers: { "User-Agent": "llama-farm-companion" },
+      });
+      if (r.ok) {
+        const rel = await r.json();
+        const entry = (rel.assets || []).find((a) => a.name === asset);
+        if (entry) return { data: rel, entry };
+      }
+    } catch (_) { /* fall back to the newest release below */ }
+  }
+  const rel = await fetch(`${API}?per_page=30`, {
     headers: { "User-Agent": "llama-farm-companion" },
   });
   if (!rel.ok) throw new Error("release lookup HTTP " + rel.status);
   const releases = await rel.json();
-  const found = releaseForAsset(releases, asset);
+  const found = chooseRelease(releases, asset, pinnedTag);
   if (!found) throw new Error("could not find " + asset + " in a farm release");
   return found;
 }
@@ -141,23 +192,41 @@ function bundledHarnessPath(asset = assetName()) {
 
 async function installHarness() {
   const asset = assetName();
+  const manifest = readManifest();
+  const pinnedTag = (manifest && (!manifest.asset || manifest.asset === asset))
+    ? String(manifest.tag || "") : "";
   let tmp = bundledHarnessPath(asset);
   let cleanup = false;
+  let sourceTag = pinnedTag;
+  let verifiedBy = tmp ? "bundled" : "";
   if (!tmp) {
-    const { data, entry } = await findRelease(asset);
+    const { data, entry } = await findRelease(asset, pinnedTag);
+    sourceTag = String(data.tag_name || pinnedTag || "");
     tmp = path.join(os.tmpdir(), "harness-" + process.pid + (process.platform === "win32" ? ".exe" : ""));
     await download(entry.browser_download_url, tmp);
     cleanup = true;
     try {
-      const sums = (data.assets || []).find(a => a.name === asset + ".sha256");
-      if (sums) {
-        const r = await fetch(sums.browser_download_url);
-        if (r.ok) {
-          const text = await r.text();
-          const expected = (text.trim().split(/\s+/)[0] || "").toLowerCase();
-          const actual = await sha256File(tmp);
-          if (expected && expected !== actual) throw new Error("checksum mismatch");
+      // Verify against the recorded pin when we actually got the pinned tag;
+      // otherwise use that release's own .sha256 asset.
+      let expected = "";
+      if (manifest && manifest.asset === asset && manifest.sha256 &&
+          (!pinnedTag || sourceTag === pinnedTag)) {
+        expected = String(manifest.sha256).toLowerCase();
+        verifiedBy = "manifest";
+      } else {
+        const sums = (data.assets || []).find(a => a.name === asset + ".sha256");
+        if (sums) {
+          const r = await fetch(sums.browser_download_url);
+          if (r.ok) {
+            const text = await r.text();
+            expected = (text.trim().split(/\s+/)[0] || "").toLowerCase();
+            if (expected) verifiedBy = "release";
+          }
         }
+      }
+      if (expected) {
+        const actual = await sha256File(tmp);
+        if (expected !== actual) throw new Error("checksum mismatch");
       }
     } catch (e) {
       try { await fsp.unlink(tmp); } catch (_) {}
@@ -178,7 +247,8 @@ async function installHarness() {
     }
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
-    return { ok: true, installed: true, path: dest, alias };
+    return { ok: true, installed: true, path: dest, alias,
+             tag: sourceTag, pinned: Boolean(pinnedTag), verifiedBy };
   } finally {
     if (cleanup) { try { await fsp.unlink(tmp); } catch (_) {} }
   }
@@ -203,4 +273,5 @@ async function ensureHarness() {
 }
 
 module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
-  releaseForAsset, addToUserPath, addToUnixPath, bundledHarnessPath };
+  releaseForAsset, chooseRelease, readManifest, manifestPath,
+  addToUserPath, addToUnixPath, bundledHarnessPath };

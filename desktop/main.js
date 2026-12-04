@@ -1348,11 +1348,20 @@ async function runUpdate() {
     if (win && !win.isDestroyed()) win.setProgressBar(2);
     const file = await updater.download(res.asset, dir);
     if (win && !win.isDestroyed()) win.setProgressBar(-1);
-    const inst = updater.install(file.path);
+    const inst = updater.install(file.path, {
+      isPackaged: app.isPackaged,
+      relaunchPath: (app.isPackaged && process.platform === "win32")
+        ? process.execPath : undefined,
+    });
     if (inst.action === "run-installer" || inst.action === "replace-appimage") {
+      const auto = inst.relaunch || inst.action === "replace-appimage";
       await dialog.showMessageBox(win, { type: "info", title: "Update started",
-        message: "The installer has started. The companion will close now.",
-        detail: "Reopen it after the installer finishes." });
+        message: auto
+          ? "The companion will update and reopen automatically."
+          : "The installer has started. The companion will close now.",
+        detail: auto
+          ? "This can take a moment."
+          : "Reopen it after the installer finishes." });
       setTimeout(() => app.quit(), 600);
     } else if (inst.openPath) {
       await shell.openPath(inst.openPath);

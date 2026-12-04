@@ -1084,9 +1084,12 @@ async function runHarnessWs(base, token) {
     let settled = false;
     let opened = false;
     let chain = Promise.resolve();
+    let lastMessage = Date.now();
+    let watchdog = null;
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (watchdog) { clearInterval(watchdog); watchdog = null; }
       if (harnessSocket === ws) harnessSocket = null;
       resolve(opened);
     };
@@ -1104,9 +1107,21 @@ async function runHarnessWs(base, token) {
     ws.on('open', () => {
       debugLog("harness ws open");
       opened = true;
+      lastMessage = Date.now();
+      watchdog = setInterval(() => {
+        if (!harnessRunning || token !== harnessToken) {
+          try { ws.terminate(); } catch (_) {}
+          return;
+        }
+        if (Date.now() - lastMessage > 45000) {
+          debugLog("harness ws watchdog reconnect");
+          try { ws.terminate(); } catch (_) {}
+        }
+      }, 15000);
       if (!harnessRunning || token !== harnessToken) { try { ws.close(); } catch (_) {} }
     });
     ws.on('message', (raw) => {
+      lastMessage = Date.now();
       let msg;
       try { msg = JSON.parse(String(raw)); } catch (_) { return; }
       if (!msg || typeof msg !== 'object') return;

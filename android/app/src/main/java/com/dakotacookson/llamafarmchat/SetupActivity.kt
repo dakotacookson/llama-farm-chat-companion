@@ -1,6 +1,7 @@
 package com.dakotacookson.llamafarmchat
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.widget.Button
@@ -40,6 +41,61 @@ class SetupActivity : AppCompatActivity() {
 
         loginButton.setOnClickListener { begin(login = true) }
         noAuth.setOnClickListener { begin(login = false) }
+        handleDeepLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    private fun handleDeepLink(intent: Intent?) {
+        val data: Uri = intent?.data ?: return
+        if (data.scheme != "llamafarm-companion" || data.host != "connect") return
+        val base = normalize(data.getQueryParameter("url").orEmpty())
+        val pin = data.getQueryParameter("pin").orEmpty()
+        val pair = data.getQueryParameter("pair").orEmpty()
+        val key = data.getQueryParameter("key").orEmpty()
+        if (pin.isNotBlank()) pendingPin = pin
+        if (base.isNotBlank()) urlField.setText(base)
+        if (pair.isNotBlank() && base.isNotBlank()) {
+            setBusy(true, "Pairing…")
+            Thread {
+                try {
+                    val d = exchangePair(base, pair)
+                    val gotUrl = d.optString("url", base)
+                    val gotKey = d.optString("key", key)
+                    val gotPin = d.optString("pin", pin)
+                    runOnUiThread {
+                        if (gotPin.isNotBlank()) pendingPin = gotPin
+                        Prefs.serverUrl = gotUrl
+                        Prefs.apiKey = gotKey
+                        Prefs.tlsPin = pendingPin
+                        Prefs.authMode = if (gotKey.isNotEmpty()) "key" else "none"
+                        startActivity(Intent(this, MainActivity::class.java))
+                        finish()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { setBusy(false, e.message ?: "Pairing failed") }
+                }
+            }.start()
+        } else if (base.isNotBlank() && key.isNotBlank()) {
+            Prefs.serverUrl = base
+            Prefs.apiKey = key
+            Prefs.tlsPin = pendingPin
+            Prefs.authMode = "key"
+            startActivity(Intent(this, MainActivity::class.java))
+            finish()
+        }
+    }
+
+    private fun exchangePair(base: String, code: String): JSONObject {
+        val body = JSONObject().put("code", code).toString()
+        val r = http(base.trimEnd('/') + "/api/companion/pair/exchange",
+            method = "POST", body = body)
+        if (r.code !in 200..299) throw IllegalStateException("Pairing failed (HTTP ${r.code})")
+        return JSONObject(r.body ?: "{}")
     }
 
     private fun normalize(raw: String): String {

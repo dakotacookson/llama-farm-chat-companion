@@ -33,8 +33,9 @@ the farm.
   `staging`. `promote-staging.yml` is the manual staging→main promotion gate.
 - `VERSION` — floor for the rolling version line; `scripts/next_version.py`
   computes the next immutable release version.
-- `android/keystore/companion.keystore` — public debug-grade signing key so
-  sideload updates install over each other. Not a secret; not for Play Store.
+- Android release signing uses the private keystore supplied through CI
+  secrets; the old public debug key is retired. Debug-signed installs need a
+  one-time uninstall/reinstall.
 
 ## Contract with the farm
 

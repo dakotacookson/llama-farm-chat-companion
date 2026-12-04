@@ -1,6 +1,8 @@
 package com.dakotacookson.llamafarmchat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CompanionUtilTest {
@@ -33,5 +35,23 @@ class CompanionUtilTest {
     @Test fun rejectsCredentialsAndEmpty() {
         assertEquals("", CompanionUtil.normalizeUrl("http://user:pass@host:8199"))
         assertEquals("", CompanionUtil.normalizeUrl(""))
+    }
+
+    @Test fun normalizePinStripsPrefixAndNonHex() {
+        assertEquals("aabbcc", CompanionUtil.normalizePin("SHA256/AA:bb-cc"))
+        assertEquals("", CompanionUtil.normalizePin(""))
+    }
+
+    @Test fun matchesPinComparesNormalizedValues() {
+        assertTrue(CompanionUtil.matchesPin("SHA256/aa:bb", "aa bb"))
+        assertFalse(CompanionUtil.matchesPin("", ""))
+        assertFalse(CompanionUtil.matchesPin("aa", "bb"))
+    }
+
+    @Test fun sha256OfEmptyInputMatchesKnownDigest() {
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            CompanionUtil.sha256(ByteArray(0))
+        )
     }
 }

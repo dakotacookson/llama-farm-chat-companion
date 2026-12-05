@@ -112,18 +112,31 @@ async function download(asset, destDir) {
   return { path: dest, size: buf.length };
 }
 
-function windowsInstallScript(assetPath, delay = 4, relaunchPath = "") {
-  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
-  let script = "Start-Sleep -Seconds " + Number(delay || 4) +
-    "; Start-Process -FilePath " + q(assetPath) +
-    " -ArgumentList '/S' -Wait";
-  // The silent NSIS install replaces the running exe; reopen it once the
-  // installer exits so the update doesn't leave the user with no app.
+function windowsInstallScript(assetPath, delay = 4, relaunchPath = "", logPath = "") {
+  const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+  const log = logPath || "%TEMP%\\llama-farm-update.log";
+  const lines = [
+    "@echo off",
+    "setlocal",
+    'set "LOG=' + log + '"',
+    'echo [%DATE% %TIME%] update helper started >> "%LOG%"',
+    "timeout /t " + Math.max(0, Number(delay || 0)) + " /nobreak >nul",
+    'echo [%DATE% %TIME%] running silent installer >> "%LOG%"',
+    "start \"\" /wait " + q(assetPath) + " /S",
+    "set RC=%ERRORLEVEL%",
+    'echo [%DATE% %TIME%] installer exit %RC% >> "%LOG%"',
+    'if not "%RC%"=="0" (',
+    '  echo [%DATE% %TIME%] silent install failed; opening installer >> "%LOG%"',
+    "  start \"\" " + q(assetPath),
+    "  exit /b %RC%",
+    ")",
+    "timeout /t 2 /nobreak >nul",
+  ];
   if (relaunchPath) {
-    script += "; Start-Sleep -Seconds 2; if (Test-Path -LiteralPath " +
-      q(relaunchPath) + ") { Start-Process -FilePath " + q(relaunchPath) + " }";
+    lines.push("if exist " + q(relaunchPath) + " start \"\" " + q(relaunchPath));
   }
-  return script;
+  lines.push('del "%~f0"');
+  return lines.join("\r\n") + "\r\n";
 }
 
 function install(assetPath, opts = {}) {
@@ -135,13 +148,22 @@ function install(assetPath, opts = {}) {
     const relaunchPath = opts.relaunchPath !== undefined
       ? opts.relaunchPath
       : (opts.isPackaged ? process.execPath : "");
-    const p = spawn("powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-       "-Command", windowsInstallScript(assetPath, opts.delay, relaunchPath)],
+    // Use a small .cmd helper instead of an inline PowerShell command. It
+    // waits for the app to exit, runs NSIS silently, logs the exit code, and
+    // falls back to the visible installer when silent install fails.
+    const scriptPath = path.join(os.tmpdir(),
+      `llama-farm-update-${process.pid}.cmd`);
+    try {
+      fs.writeFileSync(scriptPath,
+        windowsInstallScript(assetPath, opts.delay, relaunchPath), "utf8");
+    } catch (e) {
+      throw new Error("could not write updater helper: " + e.message);
+    }
+    const p = spawn("cmd.exe", ["/d", "/s", "/c", scriptPath],
       { detached: true, stdio: "ignore", windowsHide: true });
     p.unref();
     return { action: "run-installer", restart: true,
-             relaunch: Boolean(relaunchPath) };
+             relaunch: Boolean(relaunchPath), helper: scriptPath };
   }
   if (platform === "darwin") {
     return { action: "open", openPath: assetPath, restart: false };

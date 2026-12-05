@@ -5,6 +5,18 @@ Public repo for the **Llama Farm Harness** clients for the
 This repo builds thin GUI clients; the models, tools, memory, and agents run on
 the farm.
 
+## Three-app map
+
+- **Farm** (`../Llama-RPC-Farm`): FastAPI backend + web Harness/dashboard + Go
+  TUI; owns models, board, agents, tools, memory, auth, state.
+- **Companion** (this repo): Electron desktop + Android WebView clients; thin
+  Harness shell, session/framing, native terminal harness, LSP, updates.
+- **Site** (`../llama-rpc-farm-site`): static marketing/docs; docs come from the
+  Farm repo and downloads from latest Farm/companion releases.
+
+Cross-app changes to Harness/auth/terminal/board/framing/docs/downloads must be
+checked in all affected repos; commit/push each repo separately.
+
 ## Layout
 
 - `desktop/` — Electron app (Windows/Linux/macOS incl. Linux ARM64/Raspberry Pi).
@@ -73,6 +85,22 @@ the farm.
   Downloads. Keep the bridge and JS in sync.
 - Do not reintroduce a top toolbar row on desktop beyond Chat/Theme; the
   Windows/Linux native menu bar is hidden.
+
+## Harness features the companion must keep compatible
+
+- **Kanban board:** the Farm serves the board UI inside the Harness. Do not hide
+  it in companion framing; narrow-window behavior must keep the board usable.
+  Boards/cards/agent roles are farm-owned — never duplicate them in the client.
+- **Agents addon + custom roles:** Agents tab and Access → Tools → Agents are
+  farm pages/APIs. The companion only needs to keep the Harness framing, session
+  headers, and endpoint paths compatible.
+- **Board/agent lifecycle:** auto-dispatch, dependency gating, and restart
+  resume are server-side. Do not add client-side schedulers or local state.
+- **Endpoints:** `/api/addons/agents`, `/agents`, `/agents/k/<derived>`,
+  `/api/assistant/board*`, `/api/assistant/agents*` are farm contracts. Keep
+  auth/cookies and URL paths unchanged unless the farm migrates them.
+- **Performance:** board agents may run heavy commands on the farm. Keep the
+  companion UI responsive; no extra polling or duplicated Harness streams.
 
 ## Desktop plugins
 

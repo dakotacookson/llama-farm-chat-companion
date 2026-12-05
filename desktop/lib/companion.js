@@ -16,7 +16,10 @@ const COMPANION_JS = `(function(){
         + '.asst-wrap{flex:1 1 auto!important;min-height:0!important;display:flex!important}'
         + '.asst-shell{flex:1 1 auto!important;height:100%!important;min-height:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}'
         + '.asst-log{padding:16px 18px!important}'
-        + '.asst-composer{padding:12px 16px 14px!important}';
+        + '.asst-composer{padding:12px 16px 14px!important}'
+        + '@media (max-width:720px){#farm-status-strip{display:none!important}'
+        + '#tab-assistant .asst-composer{padding-bottom:max(12px,env(safe-area-inset-bottom))!important}'
+        + '#asst-input,.asst-composer textarea,.asst-composer input{font-size:16px!important}}';
       document.head.appendChild(st);
     }
   } catch (e) {}

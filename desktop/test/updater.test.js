@@ -30,19 +30,19 @@ test("asset selection by platform", () => {
 });
 
 
-test("windows updater delays installer until after app exit", () => {
+test("windows updater waits, runs silent installer, and logs", () => {
   const script = u.windowsInstallScript("C:\\Temp\\it's setup.exe", 5);
-  assert.match(script, /Start-Sleep -Seconds 5/);
-  assert.match(script, /Start-Process -FilePath 'C:\\Temp\\it''s setup\.exe'/);
-  assert.match(script, /-ArgumentList '\/S'/);
+  assert.match(script, /timeout \/t 5 \/nobreak/);
+  assert.match(script, /start "" \/wait "C:\\Temp\\it's setup\.exe" \/S/);
+  assert.match(script, /llama-farm-update\.log/);
+  assert.match(script, /silent install failed; opening installer/);
 });
 
 test("windows installer relaunches the app after a silent install", () => {
   const script = u.windowsInstallScript(
     "C:\\Temp\\it's setup.exe", 4, "C:\\Apps\\Llama Farm Harness.exe");
-  assert.match(script, /-ArgumentList '\/S' -Wait/);
-  assert.match(script, /Test-Path -LiteralPath 'C:\\Apps\\Llama Farm Harness\.exe'/);
-  assert.match(script, /Start-Process -FilePath 'C:\\Apps\\Llama Farm Harness\.exe'/);
+  assert.match(script, /start "" \/wait "C:\\Temp\\it's setup\.exe" \/S/);
+  assert.match(script, /if exist "C:\\Apps\\Llama Farm Harness\.exe" start "" "C:\\Apps\\Llama Farm Harness\.exe"/);
 });
 
 test("windows installer omits relaunch when no path is given", () => {

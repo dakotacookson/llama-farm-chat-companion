@@ -1191,6 +1191,14 @@ async function runBackendJob(base, job, reply, eventFn) {
       session.pending.set(requestId, { resolve, reject });
     });
     try {
+      if (a.harness_model || a.harnessModel) {
+        try {
+          await session.bridge.setConfigOption({
+            sessionId, configId: "model",
+            value: String(a.harness_model || a.harnessModel),
+          });
+        } catch (_) {}
+      }
       await session.bridge.prompt({
         sessionId,
         id: requestId,

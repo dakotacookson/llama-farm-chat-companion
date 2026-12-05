@@ -1191,6 +1191,12 @@ async function runBackendJob(base, job, reply, eventFn) {
       session.pending.set(requestId, { resolve, reject });
     });
     try {
+      const permMode = a.permission_mode || a.permissionMode;
+      if (permMode) {
+        try {
+          await session.bridge.setMode({ sessionId, modeId: String(permMode) });
+        } catch (_) {}
+      }
       if (a.harness_model || a.harnessModel) {
         try {
           await session.bridge.setConfigOption({

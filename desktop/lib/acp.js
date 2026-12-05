@@ -373,6 +373,18 @@ class AcpBridge {
     return done;
   }
 
+  async setMode({ sessionId, modeId } = {}) {
+    if (!sessionId || !modeId) {
+      throw new Error("sessionId and modeId are required");
+    }
+    const id = this._nextId();
+    await this.sendFrame({
+      jsonrpc: "2.0", id, method: "session/set_mode",
+      params: { sessionId: String(sessionId), modeId: String(modeId) },
+    });
+    return id;
+  }
+
   async setConfigOption({ sessionId, configId, value } = {}) {
     if (!sessionId || !configId) {
       throw new Error("sessionId and configId are required");

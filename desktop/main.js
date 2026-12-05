@@ -1129,6 +1129,7 @@ async function runBackendJob(base, job, reply, eventFn) {
       const sessionId = String((result && (result.sessionId
         || result.session_id || result.id)) || '');
       if (!sessionId) throw new Error('session/new returned no session id');
+      next.sessionId = sessionId;
       const data = {
         session_key: key, definition, command, args, session_id: sessionId,
       };
@@ -1141,6 +1142,14 @@ async function runBackendJob(base, job, reply, eventFn) {
       try { await bridge.stop(); } catch (_) {}
       throw e;
     }
+  }
+
+  if (kind === 'backend_session_attach') {
+    if (!session || !session.sessionId) {
+      throw new Error('unknown backend session');
+    }
+    return reply(job, 0, '[acp session attach]',
+      { session_key: key, session_id: session.sessionId });
   }
 
   if (!session) {

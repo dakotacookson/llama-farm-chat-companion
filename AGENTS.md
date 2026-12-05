@@ -229,3 +229,17 @@ default Electron icon or the old chat-bubble SVG.
   `showBlocked()` removes the farm view and shows the local blocked page.
 - The blocked page is not an API error: it explains that the key needs Chat
   assistant access and offers Retry + Connection settings.
+
+## 2026-12-05 ACP harness backends
+
+- `desktop/lib/acp.js` detects installed ACP agents (`claude-agent-acp`, `codex-acp`,
+  `opencode acp`) passively (`--version` only; never logs in, reads credentials, or
+  starts sessions) and exposes `AcpBridge` (no shell, env allowlist).
+- On WS/poll registration the companion sends a `backends` query param (URL-encoded
+  JSON). Job kinds: `backend_probe`, `backend_session_new`, `backend_session_attach`,
+  `backend_prompt`, `backend_cancel`, `backend_permission_response`,
+  `backend_session_close`. ACP frames stream back as `{type:"job_event", id, event}`.
+- `start()` awaits `initialize`; `newSession` resolves with the ACP session result
+  (session id). `respondPermission` sends `cancelled` when `optionId` is empty.
+- Do not add credential sharing/relay or auto-approval here; approvals are routed
+  to the farm, and only the user's explicit Full bypass auto-approves.

@@ -1024,6 +1024,28 @@ function acpSessionEmitter(session, eventFn) {
   };
 }
 
+function farmMcpServers(base, cfg) {
+  const key = effectiveKey(cfg || readConfig());
+  if (!key) return [];
+  let url = '';
+  try {
+    const override = String((cfg || readConfig()).mcpUrl || '').trim();
+    if (override) {
+      url = override;
+    } else {
+      const u = new URL(normalizeUrl(base));
+      u.protocol = 'http:';
+      // The plain addon surface (no TLS/CA) exposes /mcp for external agents.
+      u.port = (u.port === '8199' || !u.port) ? '8198' : u.port;
+      url = u.origin.replace(/\/+$/, '') + '/mcp';
+    }
+  } catch (_) { return []; }
+  return [{
+    type: 'http', name: 'farm', url,
+    headers: [{ name: 'Authorization', value: 'Bearer ' + key }],
+  }];
+}
+
 async function runBackendJob(base, job, reply, eventFn) {
   const kind = String(job.kind || '');
   const a = job.args || {};
@@ -1121,11 +1143,14 @@ async function runBackendJob(base, job, reply, eventFn) {
     acpSessionEmitter(next, eventFn);
     try {
       await bridge.start();
-      const result = await bridge.newSession({
-        cwd,
-        mcpServers: Array.isArray(a.mcpServers) ? a.mcpServers
-          : (Array.isArray(a.mcp_servers) ? a.mcp_servers : []),
-      });
+      let mcpServers = Array.isArray(a.mcpServers) ? a.mcpServers.slice()
+        : (Array.isArray(a.mcp_servers) ? a.mcp_servers.slice() : []);
+      // Pass the Farm Addons MCP endpoint through so Claude gets the same
+      // aggregated MCP tools the Harness has. Opt out with mcp_farm:false.
+      if (a.mcp_farm !== false && a.mcpFarm !== false) {
+        mcpServers = farmMcpServers(base, readConfig()).concat(mcpServers);
+      }
+      const result = await bridge.newSession({ cwd, mcpServers });
       const sessionId = String((result && (result.sessionId
         || result.session_id || result.id)) || '');
       if (!sessionId) throw new Error('session/new returned no session id');

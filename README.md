@@ -62,6 +62,26 @@ usage, and completed reports.
   <img src="docs/img/assistant-agents.png" alt="Harness Agents panel with sub-agent cards" width="320">
 </p>
 
+### Cloud harnesses (ACP)
+
+The companion can host external coding agents and bridge them to the farm over
+ACP: **Claude Code**, **Codex**, **Cursor**, **Kiro**, **GitHub Copilot**,
+**Antigravity**, and **OpenCode**. Install and sign in with each vendor's own
+CLI on the machine that will run it; the companion detects the adapter and
+advertises only what is installed **and** backed by its CLI.
+
+- The farm shows each active harness as its own provider in the model picker,
+  discovers the model list from the agent, and streams the same transcript.
+- Each host uses its own credentials. The companion never copies credentials to
+  the farm, and the farm never relays one login between users.
+- Selected Skills, MCP upstreams, farm tools, delegation policy, and chat
+  history are passed into new ACP sessions so the external agent has the same
+  context as the Harness.
+- Harnesses are granted per access key. If a host goes offline the farm can use
+  another configured host; if none is usable the turn refuses explicitly.
+- Windows npm shims (`.cmd`) are launched through the command shell, which is
+  required for adapters such as `claude-agent-acp`/`codex-acp`.
+
 ### Optional Ollama Cloud
 
 The Harness can use local farm models or an admin-configured Ollama Cloud

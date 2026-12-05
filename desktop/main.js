@@ -20,8 +20,11 @@ const plugins = require('./lib/plugins');
 const nodeRuntime = require('./lib/node_runtime');
 const terminal = require('./lib/terminal');
 const harnessInstall = require('./lib/harness-install');
+const acp = require('./lib/acp');
 let pluginHost = null;
 let artifactsCache = { root: null, ts: 0, data: null };
+let acpBackendsCache = { ts: 0, data: [] };
+const acpSessions = new Map();
 const FARM_PLUGIN_DIR = () => path.join(app.getPath('userData'), 'farm-plugins');
 
 const TOOLBAR_H = 52;
@@ -776,6 +779,10 @@ function stopHarness(baseOverride) {
     try { harnessSocket.close(); } catch (_) {}
     harnessSocket = null;
   }
+  for (const [key, session] of acpSessions) {
+    acpSessions.delete(key);
+    try { session.bridge.stop(); } catch (_) {}
+  }
   const base = normalizeUrl(baseOverride || readConfig().url);
   if (base) {
     sendHarnessDisconnect(base);
@@ -961,6 +968,253 @@ function harnessVersion() {
   try { return String(app.getVersion() || ''); } catch (_) { return ''; }
 }
 
+// Passive ACP agent detection: no login, session, MCP, or credential read.
+async function detectBackendsCached(maxAgeMs = 300000) {
+  if (Date.now() - acpBackendsCache.ts < Math.max(0, Number(maxAgeMs) || 0)) {
+    return acpBackendsCache.data;
+  }
+  try {
+    const list = await acp.detectBackends();
+    acpBackendsCache = { ts: Date.now(), data: Array.isArray(list) ? list : [] };
+  } catch (_) {
+    acpBackendsCache = { ts: Date.now(), data: [] };
+  }
+  return acpBackendsCache.data;
+}
+
+// The farm multiplexes ACP sessions by a `session_key` it sends with each
+// backend job. Every ACP frame is forwarded as job_event under the job that
+// most recently addressed that session; the farm remains the ACP client and
+// owns id correlation.
+function acpSessionKey(job) {
+  const a = (job && job.args) || {};
+  return String((job && (job.session_key || job.sessionKey)) ||
+    a.session_key || a.sessionKey || '');
+}
+
+function acpSessionId(job) {
+  const a = (job && job.args) || {};
+  return String(a.sessionId || a.session_id || a.acp_session_id || '');
+}
+
+function sendHarnessEvent(base, id, event, eventFn) {
+  if (typeof eventFn === 'function') {
+    try { eventFn(id, event); } catch (_) {}
+    return;
+  }
+  try {
+    if (harnessSocket && harnessSocket.readyState === WebSocket.OPEN) {
+      harnessSocket.send(JSON.stringify({
+        type: 'job_event', id, event,
+      }));
+    }
+  } catch (_) {}
+}
+
+function acpSessionEmitter(session, eventFn) {
+  if (typeof eventFn === 'function') {
+    session.emit = (id, event) => sendHarnessEvent(null, id, event, eventFn);
+    session.collect = false;
+    return;
+  }
+  session.collect = true;
+  session.emit = (id, event) => {
+    session.events.push({ id, event });
+    if (session.events.length > 500) session.events.shift();
+  };
+}
+
+async function runBackendJob(base, job, reply, eventFn) {
+  const kind = String(job.kind || '');
+  const a = job.args || {};
+  const key = acpSessionKey(job);
+  let session = key ? acpSessions.get(key) : null;
+  if (session) {
+    session.lastJobId = job.id;
+    acpSessionEmitter(session, eventFn);
+  }
+
+  if (kind === 'backend_probe') {
+    const backends = await acp.detectBackends();
+    acpBackendsCache = { ts: Date.now(), data: backends };
+    return reply(job, 0, '[acp probe] ' + backends.length + ' backend(s)',
+      { backends });
+  }
+
+  if (kind === 'backend_session_new') {
+    if (!key) throw new Error('session_key is required');
+    if (session) {
+      acpSessions.delete(key);
+      try { await session.bridge.stop(); } catch (_) {}
+      session = null;
+    }
+    const definition = String(a.definition || job.definition || '');
+    const detected = await detectBackendsCached(0);
+    const found = detected.find((b) => b.definition === definition);
+    const command = a.command ? String(a.command) : (found && found.command);
+    const args = Array.isArray(a.args) ? a.args.map(String)
+      : (found && Array.isArray(found.args) ? found.args.slice() : []);
+    if (!command) throw new Error('backend_unavailable: ' +
+      (definition || 'unknown'));
+    const cwd = a.cwd && fs.existsSync(a.cwd) ? a.cwd
+      : (job.cwd && fs.existsSync(job.cwd) ? job.cwd
+        : effectiveWorkspace(readConfig().workspace, os.homedir()));
+    const next = {
+      key,
+      definition,
+      command,
+      args,
+      cwd,
+      bridge: null,
+      pending: new Map(),
+      events: [],
+      lastJobId: job.id,
+      emit: null,
+      collect: false,
+    };
+    const bridge = new acp.AcpBridge({
+      definition,
+      command,
+      args,
+      cwd,
+      env: a.env && typeof a.env === 'object' ? a.env : {},
+      onFrame: (frame) => {
+        const live = acpSessions.get(key);
+        if (!live) return;
+        const jobId = live.lastJobId || job.id;
+        try { live.emit(jobId, frame); } catch (_) {}
+        if (frame && frame.id !== undefined && frame.id !== null) {
+          const waiter = live.pending.get(frame.id);
+          if (waiter) {
+            live.pending.delete(frame.id);
+            if (frame.error) {
+              waiter.reject(new Error(String(
+                (frame.error && frame.error.message) || 'ACP request failed')));
+            } else {
+              waiter.resolve(frame);
+            }
+          }
+        }
+      },
+      onExit: (info) => {
+        const live = acpSessions.get(key);
+        if (!live) return;
+        acpSessions.delete(key);
+        for (const waiter of live.pending.values()) {
+          waiter.reject(new Error('backend exited (' +
+            String(info && info.code) + ')'));
+        }
+        live.pending.clear();
+        if (live.lastJobId) {
+          try {
+            live.emit(live.lastJobId, {
+              type: 'acp_exit',
+              code: info && info.code,
+              signal: info && info.signal,
+            });
+          } catch (_) {}
+        }
+      },
+    });
+    next.bridge = bridge;
+    acpSessions.set(key, next);
+    acpSessionEmitter(next, eventFn);
+    try {
+      await bridge.start();
+      const requestId = await bridge.newSession({
+        cwd,
+        mcpServers: Array.isArray(a.mcpServers) ? a.mcpServers
+          : (Array.isArray(a.mcp_servers) ? a.mcp_servers : []),
+      });
+      const data = {
+        session_key: key, definition, command, args, request_id: requestId,
+      };
+      if (next.collect && next.events.length) {
+        data.events = next.events.splice(0, next.events.length);
+      }
+      return reply(job, 0, '[acp session new]', data);
+    } catch (e) {
+      acpSessions.delete(key);
+      try { await bridge.stop(); } catch (_) {}
+      throw e;
+    }
+  }
+
+  if (!session) {
+    throw new Error('unknown backend session: ' + (key || '(no session_key)'));
+  }
+
+  if (kind === 'backend_prompt') {
+    const sessionId = acpSessionId(job);
+    if (!sessionId) throw new Error('sessionId is required');
+    // Register the next id before the frame is written so an extremely fast
+    // response cannot race the waiter.
+    const requestId = session.bridge._nextId();
+    const response = new Promise((resolve, reject) => {
+      session.pending.set(requestId, { resolve, reject });
+    });
+    try {
+      await session.bridge.prompt({
+        sessionId,
+        id: requestId,
+        text: a.text != null ? a.text : a.prompt,
+        idempotencyKey: a.idempotencyKey || a.idempotency_key,
+      });
+    } catch (e) {
+      session.pending.delete(requestId);
+      throw e;
+    }
+    // Leave headroom under runHarnessJob's hard timeout.
+    const holdMs = Math.min(30 * 60 * 1000,
+      Math.max(1000, (Number(job.timeout) || 60) * 1000 - 1500));
+    let timer = null;
+    const frame = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        session.pending.delete(requestId);
+        reject(new Error('ACP prompt timed out'));
+      }, holdMs);
+      response.then(resolve, reject);
+    }).finally(() => { if (timer) clearTimeout(timer); });
+    const data = {
+      session_id: sessionId,
+      request_id: requestId,
+      response: frame && frame.result,
+    };
+    if (session.collect && session.events.length) {
+      data.events = session.events.splice(0, session.events.length);
+    }
+    return reply(job, 0, '[acp prompt ok]', data);
+  }
+
+  if (kind === 'backend_cancel') {
+    const sessionId = acpSessionId(job);
+    if (!sessionId) throw new Error('sessionId is required');
+    await session.bridge.cancel({ sessionId });
+    return reply(job, 0, '[acp cancel]', { session_id: sessionId });
+  }
+
+  if (kind === 'backend_permission_response') {
+    const requestId = a.requestId !== undefined ? a.requestId : a.request_id;
+    const optionId = a.optionId !== undefined ? a.optionId : a.option_id;
+    await session.bridge.respondPermission({ requestId, optionId });
+    return reply(job, 0, '[acp permission]', {
+      request_id: requestId, option_id: optionId,
+    });
+  }
+
+  if (kind === 'backend_session_close') {
+    acpSessions.delete(key);
+    await session.bridge.stop();
+    const data = { session_key: key };
+    if (session.collect && session.events.length) {
+      data.events = session.events.splice(0, session.events.length);
+    }
+    return reply(job, 0, '[acp session closed]', data);
+  }
+
+  throw new Error('unknown backend job kind: ' + kind);
+}
+
 async function sendHarnessResult(base, job, exitCode, output, data) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
@@ -1011,7 +1265,7 @@ async function emitPluginEvent(event) {
 
 // Hard per-job watchdog: even if an FS/plugin call never settles, reply once
 // with a timeout and let the serial chain continue instead of wedging.
-async function runHarnessJob(base, job, sendFn = null) {
+async function runHarnessJob(base, job, sendFn = null, eventFn = null) {
   const reply = sendFn || ((j, code, out, data) =>
     sendHarnessResultWithRetry(base, j, code, out, data));
   const timeoutMs = Math.min(120, Math.max(1, Number(job && job.timeout) || 60)) * 1000;
@@ -1029,7 +1283,7 @@ async function runHarnessJob(base, job, sendFn = null) {
       { error: 'timeout', timed_out: true });
   }, hardMs);
   try {
-    await _runHarnessJobInner(base, job, finish);
+    await _runHarnessJobInner(base, job, finish, eventFn);
   } catch (e) {
     await finish(job, 1, '[error] ' + ((e && e.message) || e),
       { error: String((e && e.message) || e) });
@@ -1038,9 +1292,12 @@ async function runHarnessJob(base, job, sendFn = null) {
   }
 }
 
-async function _runHarnessJobInner(base, job, sendFn = null) {
+async function _runHarnessJobInner(base, job, sendFn = null, eventFn = null) {
   const reply = sendFn || ((j, code, out, data) =>
     sendHarnessResult(base, j, code, out, data));
+  if (job && String(job.kind || '').startsWith('backend_')) {
+    return runBackendJob(base, job, reply, eventFn);
+  }
   const toolName = job && job.kind === 'fs'
     ? String(job.op || 'fs') : 'terminal';
   const eventBase = {
@@ -1138,7 +1395,7 @@ async function _runHarnessJobInner(base, job, sendFn = null) {
   await reply(job, exitCode, output, data);
   notifyJob(job, exitCode, output);
 }
-function harnessWsUrl(base, ident, workspace) {
+function harnessWsUrl(base, ident, workspace, backends) {
   const wsBase = base.replace(/^http/i, 'ws');
   const q = new URLSearchParams({
     harness_id: ident.id,
@@ -1149,12 +1406,18 @@ function harnessWsUrl(base, ident, workspace) {
   q.set('arch', process.arch);
   const version = harnessVersion();
   if (version) q.set('version', version);
+  // Backends travel as URL-encoded JSON on the existing WS query string, the
+  // least invasive option because the farm already reads query params here.
+  if (Array.isArray(backends) && backends.length) {
+    try { q.set('backends', JSON.stringify(backends)); } catch (_) {}
+  }
   return wsBase + '/api/assistant/companion/harness/ws?' + q.toString();
 }
 
 async function runHarnessWs(base, token) {
   const ident = harnessIdentity();
   const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
+  const backends = await detectBackendsCached();
   const headers = await harnessHeaders(base);
   return new Promise((resolve) => {
     let settled = false;
@@ -1171,7 +1434,7 @@ async function runHarnessWs(base, token) {
     };
     let ws;
     try {
-      ws = new WebSocket(harnessWsUrl(base, ident, workspace),
+      ws = new WebSocket(harnessWsUrl(base, ident, workspace, backends),
         Object.assign({ headers }, pinTlsOptions(base)));
       harnessSocket = ws;
     } catch (_) { finish(); return; }
@@ -1229,6 +1492,12 @@ async function runHarnessWs(base, token) {
             } catch (_) {}
             // The socket may be reconnecting; never drop a finished result.
             if (!sent) await sendHarnessResultWithRetry(base, j, code, out, data);
+          }, (id, event) => {
+            try {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'job_event', id, event }));
+              }
+            } catch (_) {}
           })).catch(() => {});
       }
     });
@@ -1251,6 +1520,7 @@ async function runHarnessHttpLoop(base, token) {
       const timer = setTimeout(() => ctrl.abort(), 32000);
       const workspace = effectiveWorkspace(readConfig().workspace, os.homedir());
       const ident = harnessIdentity();
+      const backends = await detectBackendsCached();
       const pollUrl = base + '/api/assistant/companion/harness/poll?timeout=20'
         + (workspace ? '&workspace=' + encodeURIComponent(workspace) : '')
         + '&harness_id=' + encodeURIComponent(ident.id)
@@ -1258,7 +1528,9 @@ async function runHarnessHttpLoop(base, token) {
         + '&platform_name=' + encodeURIComponent(process.platform)
         + '&arch=' + encodeURIComponent(process.arch)
         + (harnessVersion()
-          ? '&version=' + encodeURIComponent(harnessVersion()) : '');
+          ? '&version=' + encodeURIComponent(harnessVersion()) : '')
+        + (backends.length
+          ? '&backends=' + encodeURIComponent(JSON.stringify(backends)) : '');
       const r = await farmSession.fetch(pollUrl, {
         method: 'POST', headers, body: '{}', signal: ctrl.signal,
       });

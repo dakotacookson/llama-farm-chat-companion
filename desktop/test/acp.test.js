@@ -83,6 +83,7 @@ test("detectBackends returns the advertised backend shape", async () => {
     resolveCommand: (name) =>
       name === "claude-agent-acp" ? "/fake/claude-agent-acp" : null,
     probeVersion: async () => "1.2.3",
+    authHint: () => "unknown",
   });
   assert.equal(list.length, 1);
   const backend = list[0];

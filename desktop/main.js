@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const WebSocket = require('ws');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
@@ -1191,6 +1191,20 @@ async function runBackendJob(base, job, reply, eventFn) {
       session.pending.set(requestId, { resolve, reject });
     });
     try {
+      const permMode = a.permission_mode || a.permissionMode;
+      if (permMode) {
+        try {
+          await session.bridge.setMode({ sessionId, modeId: String(permMode) });
+        } catch (_) {}
+      }
+      if (a.harness_model || a.harnessModel) {
+        try {
+          await session.bridge.setConfigOption({
+            sessionId, configId: "model",
+            value: String(a.harness_model || a.harnessModel),
+          });
+        } catch (_) {}
+      }
       await session.bridge.prompt({
         sessionId,
         id: requestId,
@@ -1329,11 +1343,102 @@ async function runHarnessJob(base, job, sendFn = null, eventFn = null) {
   }
 }
 
+const terminalJobs = new Map();
+
+function _jobLogTail(rec, maxBytes = 20000) {
+  try {
+    const st = fs.statSync(rec.logPath);
+    const start = Math.max(0, st.size - maxBytes);
+    const buf = Buffer.alloc(st.size - start);
+    const fd = fs.openSync(rec.logPath, 'r');
+    try { fs.readSync(fd, buf, 0, buf.length, start); } finally { fs.closeSync(fd); }
+    return buf.toString('utf8');
+  } catch (_) { return ''; }
+}
+
+async function runTerminalJob(job, reply) {
+  const kind = String(job.kind || '');
+  if (kind === 'terminal_start') {
+    const id = 'tjob_' + crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+    const shell = terminal.shellSpec();
+    const args = shell.args.concat([shell.wrap(String(job.command || ''))]);
+    const cwd = (job.cwd && fs.existsSync(job.cwd)) ? job.cwd : os.homedir();
+    const dir = path.join(app.getPath('userData'), 'terminal-jobs');
+    fs.mkdirSync(dir, { recursive: true });
+    const logPath = path.join(dir, id + '.log');
+    const out = fs.createWriteStream(logPath, { flags: 'a' });
+    let proc;
+    try {
+      proc = spawn(shell.file, args, {
+        cwd, windowsHide: true, detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      return reply(job, 1, '[error] ' + e.message, { error: e.message });
+    }
+    const rec = {
+      id, proc, logPath, done: false, exitCode: null, started: Date.now(),
+      command: String(job.command || ''), cwd,
+    };
+    terminalJobs.set(id, rec);
+    proc.stdout.pipe(out, { end: false });
+    proc.stderr.pipe(out, { end: false });
+    proc.on('error', (e) => {
+      rec.done = true; rec.exitCode = 1;
+      try { out.write('\n[spawn error] ' + e.message); } catch (_) {}
+      try { out.end(); } catch (_) {}
+    });
+    proc.on('exit', (code) => {
+      rec.done = true; rec.exitCode = (code === null ? 1 : code);
+      try { out.end(); } catch (_) {}
+    });
+    return reply(job, 0, id, { id, pid: proc.pid, log: logPath, cwd,
+                               started: rec.started });
+  }
+  if (kind === 'terminal_status') {
+    const rec = terminalJobs.get(String(job.id || ''));
+    if (!rec) {
+      return reply(job, 1, '[error] unknown terminal job',
+                   { error: 'unknown terminal job' });
+    }
+    const tail = _jobLogTail(rec);
+    return reply(job, 0, tail, { id: rec.id, running: !rec.done,
+                                 exit_code: rec.exitCode, output: tail,
+                                 command: rec.command, cwd: rec.cwd });
+  }
+  if (kind === 'terminal_kill') {
+    const rec = terminalJobs.get(String(job.id || ''));
+    if (rec && !rec.done && rec.proc) {
+      try {
+        if (process.platform === 'win32') {
+          spawn('taskkill', ['/pid', String(rec.proc.pid), '/T', '/F']);
+        } else {
+          process.kill(-rec.proc.pid, 'SIGTERM');
+        }
+      } catch (_) {}
+    }
+    return reply(job, 0, 'killed', { id: rec ? rec.id : '' });
+  }
+  if (kind === 'terminal_list') {
+    const rows = [...terminalJobs.values()].map((r) => ({
+      id: r.id, running: !r.done, exit_code: r.exitCode,
+      command: r.command, cwd: r.cwd, started: r.started,
+    }));
+    return reply(job, 0, JSON.stringify(rows), { jobs: rows });
+  }
+  return reply(job, 1, '[error] unknown terminal job kind',
+               { error: 'unknown terminal job kind' });
+}
+
 async function _runHarnessJobInner(base, job, sendFn = null, eventFn = null) {
   const reply = sendFn || ((j, code, out, data) =>
     sendHarnessResult(base, j, code, out, data));
   if (job && String(job.kind || '').startsWith('backend_')) {
     return runBackendJob(base, job, reply, eventFn);
+  }
+  if (job && ['terminal_start', 'terminal_status', 'terminal_kill',
+              'terminal_list'].includes(String(job.kind || ''))) {
+    return runTerminalJob(job, reply);
   }
   const toolName = job && job.kind === 'fs'
     ? String(job.op || 'fs') : 'terminal';

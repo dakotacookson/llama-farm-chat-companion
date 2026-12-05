@@ -92,6 +92,10 @@ function buildChildEnv(extra) {
       env[key] = String(value);
     }
   }
+  // Claude Code omits thinking text by default; stream a readable summary.
+  if (!env.CLAUDE_CODE_THINKING_DISPLAY) {
+    env.CLAUDE_CODE_THINKING_DISPLAY = "summarized";
+  }
   return env;
 }
 
@@ -205,11 +209,28 @@ function probeVersion(bin) {
 
 // Resolve installed ACP agents without logging in, opening a session, or
 // touching credentials. Optional hooks exist so tests can run hermetically.
+function authHint(def) {
+  if (!def || def.definition !== "claude-code") return "unknown";
+  if (process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN
+      || process.env.ANTHROPIC_AUTH_TOKEN) return "signed_in";
+  const candidates = [];
+  if (process.env.CLAUDE_CONFIG_DIR) candidates.push(process.env.CLAUDE_CONFIG_DIR);
+  const home = os.homedir();
+  candidates.push(path.join(home, ".claude.json"));
+  candidates.push(path.join(home, ".claude"));
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return "signed_in"; } catch (_) {}
+  }
+  return "signed_out";
+}
+
 async function detectBackends(opts = {}) {
   const resolve = typeof opts.resolveCommand === "function"
     ? opts.resolveCommand : resolveCommand;
   const probe = typeof opts.probeVersion === "function"
     ? opts.probeVersion : probeVersion;
+  const authFor = typeof opts.authHint === "function"
+    ? opts.authHint : authHint;
   const definitions = Array.isArray(opts.definitions) ? opts.definitions : BACKENDS;
   const found = await Promise.all(definitions.map(async (def) => {
     if (!def || !def.definition || !def.command) return null;
@@ -221,7 +242,7 @@ async function detectBackends(opts = {}) {
     return {
       definition: String(def.definition),
       version: String(version || ""),
-      auth: "unknown",
+      auth: authFor(def),
       capabilities: Object.assign({}, def.capabilities || {}),
       platform: process.platform,
       command,
@@ -282,7 +303,9 @@ class AcpBridge {
       cwd: this.cwd,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
-      shell: false,
+      // Windows npm shims are .cmd files; Node's spawn rejects them with
+      // EINVAL unless it goes through the command shell.
+      shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(this.command),
       windowsHide: true,
     });
     const proc = this.proc;
@@ -371,6 +394,31 @@ class AcpBridge {
       },
     }).catch(() => {});
     return done;
+  }
+
+  async setMode({ sessionId, modeId } = {}) {
+    if (!sessionId || !modeId) {
+      throw new Error("sessionId and modeId are required");
+    }
+    const id = this._nextId();
+    await this.sendFrame({
+      jsonrpc: "2.0", id, method: "session/set_mode",
+      params: { sessionId: String(sessionId), modeId: String(modeId) },
+    });
+    return id;
+  }
+
+  async setConfigOption({ sessionId, configId, value } = {}) {
+    if (!sessionId || !configId) {
+      throw new Error("sessionId and configId are required");
+    }
+    const id = this._nextId();
+    await this.sendFrame({
+      jsonrpc: "2.0", id, method: "session/set_config_option",
+      params: { sessionId: String(sessionId), configId: String(configId),
+                value },
+    });
+    return id;
   }
 
   prompt({ sessionId, text, idempotencyKey, id } = {}) {

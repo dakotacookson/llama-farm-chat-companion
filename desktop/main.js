@@ -1121,13 +1121,16 @@ async function runBackendJob(base, job, reply, eventFn) {
     acpSessionEmitter(next, eventFn);
     try {
       await bridge.start();
-      const requestId = await bridge.newSession({
+      const result = await bridge.newSession({
         cwd,
         mcpServers: Array.isArray(a.mcpServers) ? a.mcpServers
           : (Array.isArray(a.mcp_servers) ? a.mcp_servers : []),
       });
+      const sessionId = String((result && (result.sessionId
+        || result.session_id || result.id)) || '');
+      if (!sessionId) throw new Error('session/new returned no session id');
       const data = {
-        session_key: key, definition, command, args, request_id: requestId,
+        session_key: key, definition, command, args, session_id: sessionId,
       };
       if (next.collect && next.events.length) {
         data.events = next.events.splice(0, next.events.length);

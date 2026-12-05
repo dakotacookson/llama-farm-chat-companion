@@ -156,8 +156,8 @@ test("start sends ACP initialize without fs/terminal; args are not shell-split",
     assert.equal(frame.result.clientCapabilities.fs, undefined);
     assert.equal(frame.result.clientCapabilities.terminal, undefined);
     assert.deepEqual(frame.result.argv, ["hello world"]);
-    const requestId = await bridge.newSession({ cwd: process.cwd(), mcpServers: [] });
-    assert.equal(requestId, 2);
+    const newSession = await bridge.newSession({ cwd: process.cwd(), mcpServers: [] });
+    assert.equal(newSession && newSession.sessionId, "s1");
     await withTimeout(new Promise((resolve) => {
       const check = () => frames.some((f) => f && f.id === 2) ? resolve() : setTimeout(check, 10);
       check();

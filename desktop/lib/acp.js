@@ -247,6 +247,7 @@ class AcpBridge {
     this.stderr = "";
     this.started = false;
     this._stdinError = null;
+    this._waiters = new Map();
   }
 
   _nextId() {
@@ -309,15 +310,33 @@ class AcpBridge {
     this.started = true;
     // ACP v1. The companion is the transport, not the filesystem/terminal
     // provider, so those client capabilities are intentionally absent.
+    const initId = this._nextId();
+    const initDone = this._await(initId, "initialize", 30000);
     await this.sendFrame({
       jsonrpc: "2.0",
-      id: this._nextId(),
+      id: initId,
       method: "initialize",
       params: {
         protocolVersion: 1,
         clientCapabilities: {},
         clientInfo: { name: "llama-farm-companion", version: "1" },
       },
+    });
+    await initDone;
+  }
+
+  _await(id, what, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this._waiters.delete(id)) {
+          reject(new Error(what + " timed out"));
+        }
+      }, timeoutMs || 30000);
+      if (timer && timer.unref) timer.unref();
+      this._waiters.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
     });
   }
 
@@ -342,10 +361,16 @@ class AcpBridge {
   }
 
   newSession({ cwd, mcpServers } = {}) {
-    return this._request("session/new", {
-      cwd: cwd || this.cwd,
-      mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
-    });
+    const id = this._nextId();
+    const done = this._await(id, "session/new", 60000);
+    this.sendFrame({
+      jsonrpc: "2.0", id, method: "session/new",
+      params: {
+        cwd: cwd || this.cwd,
+        mcpServers: Array.isArray(mcpServers) ? mcpServers : [],
+      },
+    }).catch(() => {});
+    return done;
   }
 
   prompt({ sessionId, text, idempotencyKey, id } = {}) {
@@ -372,11 +397,10 @@ class AcpBridge {
       throw new Error("requestId is required");
     }
     const id = requestId;
-    return this.sendFrame({
-      jsonrpc: "2.0",
-      id,
-      result: { outcome: { outcome: "selected", optionId: String(optionId) } },
-    });
+    const outcome = (optionId === undefined || optionId === null || optionId === "")
+      ? { outcome: "cancelled" }
+      : { outcome: "selected", optionId: String(optionId) };
+    return this.sendFrame({ jsonrpc: "2.0", id, result: { outcome } });
   }
 
   feedLine(line) {
@@ -385,6 +409,15 @@ class AcpBridge {
     let frame;
     try { frame = JSON.parse(text); } catch (_) { return false; }
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return false;
+    if (frame.id !== undefined && frame.id !== null && this._waiters.has(frame.id)) {
+      const w = this._waiters.get(frame.id);
+      this._waiters.delete(frame.id);
+      if (frame.error) {
+        w.reject(new Error(String((frame.error && frame.error.message) || "ACP error")));
+      } else {
+        w.resolve(frame.result);
+      }
+    }
     if (this.onFrame) {
       try { this.onFrame(frame); } catch (_) {}
     }

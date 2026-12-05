@@ -156,9 +156,17 @@ const server = http.createServer(async (req, res) => {
     }
     const cookies = upstream.headers.getSetCookie
       ? upstream.headers.getSetCookie() : [];
-    for (const cookie of cookies) res.appendHeader("set-cookie", cookie);
+    for (const cookie of cookies) {
+      // The preview is served over plain HTTP; strip Secure so a login
+      // session from the HTTPS farm still persists in the browser.
+      res.appendHeader("set-cookie", cookie.replace(/;\s*Secure/ig, ""));
+    }
     const type = upstream.headers.get("content-type") || "";
     if (type.includes("text/html")) {
+      // Emulate the companion shell's cookie so the farm applies its
+      // embedded-companion layout (the same path old companion builds use).
+      res.appendHeader("set-cookie",
+        "farm_companion=1; Path=/; SameSite=Lax");
       const html = inject(await upstream.text());
       res.setHeader("content-length", Buffer.byteLength(html));
       res.end(html);

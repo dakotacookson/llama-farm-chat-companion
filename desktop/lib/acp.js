@@ -22,6 +22,7 @@ const BACKENDS = [
     definition: "claude-code",
     command: "claude-agent-acp",
     args: [],
+    requires: "claude",
     capabilities: {
       models: true, reasoning: true, compaction: true,
       mcp: true, resume: true, steering: false,
@@ -34,6 +35,42 @@ const BACKENDS = [
     requires: "codex",
     capabilities: {
       models: true, reasoning: true, mcp: true,
+      resume: true, steering: false,
+    },
+  },
+  {
+    definition: "cursor",
+    command: "agent",
+    args: ["acp"],
+    capabilities: {
+      models: true, reasoning: true, compaction: true, mcp: true,
+      resume: true, steering: false,
+    },
+  },
+  {
+    definition: "kiro",
+    command: "kiro-cli",
+    args: ["acp"],
+    capabilities: {
+      models: true, reasoning: true, compaction: true, mcp: true,
+      resume: true, steering: false,
+    },
+  },
+  {
+    definition: "copilot",
+    command: "copilot",
+    args: ["--acp", "--stdio"],
+    capabilities: {
+      models: true, reasoning: true, compaction: true, mcp: true,
+      resume: true, steering: false,
+    },
+  },
+  {
+    definition: "antigravity",
+    command: "agy",
+    args: ["acp"],
+    capabilities: {
+      models: true, reasoning: true, compaction: true, mcp: true,
       resume: true, steering: false,
     },
   },
@@ -417,6 +454,18 @@ class AcpBridge {
       jsonrpc: "2.0", id, method: "session/set_config_option",
       params: { sessionId: String(sessionId), configId: String(configId),
                 value },
+    });
+    return id;
+  }
+
+  async setModel({ sessionId, modelId } = {}) {
+    if (!sessionId || !modelId) {
+      throw new Error("sessionId and modelId are required");
+    }
+    const id = this._nextId();
+    await this.sendFrame({
+      jsonrpc: "2.0", id, method: "session/set_model",
+      params: { sessionId: String(sessionId), modelId: String(modelId) },
     });
     return id;
   }

@@ -1198,12 +1198,16 @@ async function runBackendJob(base, job, reply, eventFn) {
         } catch (_) {}
       }
       if (a.harness_model || a.harnessModel) {
+        const wantModel = String(a.harness_model || a.harnessModel);
         try {
           await session.bridge.setConfigOption({
-            sessionId, configId: "model",
-            value: String(a.harness_model || a.harnessModel),
+            sessionId, configId: "model", value: wantModel,
           });
-        } catch (_) {}
+        } catch (_) {
+          try {
+            await session.bridge.setModel({ sessionId, modelId: wantModel });
+          } catch (_) {}
+        }
       }
       await session.bridge.prompt({
         sessionId,

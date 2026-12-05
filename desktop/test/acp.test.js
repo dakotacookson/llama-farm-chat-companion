@@ -81,7 +81,8 @@ test("detectBackends returns an empty array without throwing when absent", async
 test("detectBackends returns the advertised backend shape", async () => {
   const list = await detectBackends({
     resolveCommand: (name) =>
-      name === "claude-agent-acp" ? "/fake/claude-agent-acp" : null,
+      name === "claude-agent-acp" ? "/fake/claude-agent-acp"
+      : name === "claude" ? "/fake/claude" : null,
     probeVersion: async () => "1.2.3",
     authHint: () => "unknown",
   });

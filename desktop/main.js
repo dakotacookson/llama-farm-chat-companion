@@ -940,6 +940,27 @@ function notifyJob(job, exitCode, output) {
   } catch (_) {}
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
+
+// Reject if a promise does not settle in time, so one stuck FS/plugin call
+// can never wedge the serial harness job chain.
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error((label || 'operation') + ' timed out')),
+      Math.max(1, Number(ms) || 1));
+    Promise.resolve(promise).then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+function harnessVersion() {
+  try { return String(app.getVersion() || ''); } catch (_) { return ''; }
+}
+
 async function sendHarnessResult(base, job, exitCode, output, data) {
   try {
     const headers = Object.assign({ 'Content-Type': 'application/json' }, await harnessHeaders(base));
@@ -948,6 +969,27 @@ async function sendHarnessResult(base, job, exitCode, output, data) {
       body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
     });
   } catch (_) {}
+}
+
+// HTTP fallback for results: used when the WS is down or the send fails, so a
+// finished job is never lost just because the socket was reconnecting.
+async function sendHarnessResultWithRetry(base, job, exitCode, output, data,
+                                          attempts = 3) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const headers = Object.assign({ 'Content-Type': 'application/json' },
+        await harnessHeaders(base));
+      const r = await farmSession.fetch(
+        base + '/api/assistant/companion/harness/result', {
+          method: 'POST', headers,
+          body: JSON.stringify({ id: job.id, exit_code: exitCode, output, data }),
+        });
+      // 404 means the farm already expired the job; retrying can't help.
+      if (!r || r.ok || r.status === 404) return true;
+    } catch (_) {}
+    if (i < attempts - 1) await sleep(400 * (i + 1) + Math.random() * 300);
+  }
+  return false;
 }
 
 function pluginNotify(toast) {
@@ -962,10 +1004,41 @@ function pluginNotify(toast) {
 
 async function emitPluginEvent(event) {
   if (!pluginHost) return;
-  try { await pluginHost.emitEvent(event); } catch (_) {}
+  try {
+    await withTimeout(pluginHost.emitEvent(event), 3000, 'plugin event');
+  } catch (_) {}
 }
 
+// Hard per-job watchdog: even if an FS/plugin call never settles, reply once
+// with a timeout and let the serial chain continue instead of wedging.
 async function runHarnessJob(base, job, sendFn = null) {
+  const reply = sendFn || ((j, code, out, data) =>
+    sendHarnessResultWithRetry(base, j, code, out, data));
+  const timeoutMs = Math.min(120, Math.max(1, Number(job && job.timeout) || 60)) * 1000;
+  const hardMs = timeoutMs + 15000;
+  let done = false;
+  let timer = null;
+  const finish = async (j, code, out, data) => {
+    if (done) return;
+    done = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    try { await reply(j, code, out, data); } catch (_) {}
+  };
+  timer = setTimeout(() => {
+    finish(job, 124, '[timeout] harness job exceeded ' + hardMs + 'ms',
+      { error: 'timeout', timed_out: true });
+  }, hardMs);
+  try {
+    await _runHarnessJobInner(base, job, finish);
+  } catch (e) {
+    await finish(job, 1, '[error] ' + ((e && e.message) || e),
+      { error: String((e && e.message) || e) });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function _runHarnessJobInner(base, job, sendFn = null) {
   const reply = sendFn || ((j, code, out, data) =>
     sendHarnessResult(base, j, code, out, data));
   const toolName = job && job.kind === 'fs'
@@ -990,7 +1063,8 @@ async function runHarnessJob(base, job, sendFn = null) {
   let data = null;
   if (job && job.kind === 'fs') {
     try {
-      data = await runFsJob(job);
+      const fsMs = Math.min(60, Math.max(2, Number(job.timeout) || 8)) * 1000;
+      data = await withTimeout(runFsJob(job), fsMs, 'fs job');
       output = `[fs ${job.op} ok]`;
     } catch (e) {
       exitCode = 1;
@@ -1073,6 +1147,8 @@ function harnessWsUrl(base, ident, workspace) {
   if (workspace) q.set('workspace', workspace);
   q.set('platform', process.platform);
   q.set('arch', process.arch);
+  const version = harnessVersion();
+  if (version) q.set('version', version);
   return wsBase + '/api/assistant/companion/harness/ws?' + q.toString();
 }
 
@@ -1140,9 +1216,20 @@ async function runHarnessWs(base, token) {
       }
       if (msg.type === 'job' && msg.job && msg.job.id) {
         chain = chain.then(() => runHarnessJob(base, msg.job,
-          (j, code, out, data) => send({
-            type: 'result', id: j.id, exit_code: code, output: out, data,
-          }))).catch(() => {});
+          async (j, code, out, data) => {
+            const payload = {
+              type: 'result', id: j.id, exit_code: code, output: out, data,
+            };
+            let sent = false;
+            try {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(payload));
+                sent = true;
+              }
+            } catch (_) {}
+            // The socket may be reconnecting; never drop a finished result.
+            if (!sent) await sendHarnessResultWithRetry(base, j, code, out, data);
+          })).catch(() => {});
       }
     });
     ws.on('close', (code, reason) => { debugLog("harness ws close " + code + " " + String(reason || "")); finish(); });
@@ -1169,7 +1256,9 @@ async function runHarnessHttpLoop(base, token) {
         + '&harness_id=' + encodeURIComponent(ident.id)
         + '&harness_name=' + encodeURIComponent(ident.name)
         + '&platform_name=' + encodeURIComponent(process.platform)
-        + '&arch=' + encodeURIComponent(process.arch);
+        + '&arch=' + encodeURIComponent(process.arch)
+        + (harnessVersion()
+          ? '&version=' + encodeURIComponent(harnessVersion()) : '');
       const r = await farmSession.fetch(pollUrl, {
         method: 'POST', headers, body: '{}', signal: ctrl.signal,
       });
@@ -1193,10 +1282,11 @@ async function startHarness(base) {
   const token = harnessToken;
   (async () => {
     let failures = 0;
+    let attempt = 0;
     while (harnessRunning && token === harnessToken) {
       try {
         const ok = await runHarnessWs(base, token);
-        failures = ok ? 0 : failures + 1;
+        if (ok) { failures = 0; attempt = 0; } else { failures += 1; }
       } catch (_) {
         failures += 1;
       }
@@ -1206,7 +1296,10 @@ async function startHarness(base) {
         continue;
       }
       if (harnessRunning && token === harnessToken) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        // Exponential backoff with jitter so an outage doesn't hammer the farm.
+        const delay = Math.min(30000, 1000 * (2 ** Math.min(attempt, 5)));
+        attempt += 1;
+        await sleep(delay + Math.floor(Math.random() * 500));
       }
     }
   })();

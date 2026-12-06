@@ -5,8 +5,8 @@ contextBridge.exposeInMainWorld('companion', {
   test: (url, key, pin) => ipcRenderer.invoke('setup:test', { url, key, pin }),
   connect: (url, apiKey, harness, workspace, pin) =>
     ipcRenderer.invoke('setup:connect', { url, apiKey, harness, workspace, pin }),
-  login: (url, username, password, harness, workspace, pin) =>
-    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace, pin }),
+  login: (url, username, password, harness, workspace, pin, stayLocal) =>
+    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace, pin, stayLocal }),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   nodeStatus: () => ipcRenderer.invoke('node:status'),
   installNode: () => ipcRenderer.invoke('node:install'),

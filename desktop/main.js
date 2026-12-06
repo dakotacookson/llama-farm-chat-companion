@@ -398,6 +398,7 @@ function setupState() {
     local: !!localConn,
     // the Use locally | Connect to a farm choice shows until a farm is saved
     savedFarm: !!normalizeUrl(savedConfig().url),
+    farmUrl: localConn ? normalizeUrl(savedConfig().url) : '',
     setupTab: currentState.setupTab || '',
   };
 }
@@ -471,6 +472,9 @@ function confirmFirstCertificate(host, fingerprint) {
   return p;
 }
 
+// fingerprints the user confirmed this session (handed to the local Harness
+// when it pairs, so it pins the same certificate)
+const confirmedPins = {};
 function applyCertificatePin(base, pin) {
   let want = normalizePin(pin);
   let host = "";
@@ -494,6 +498,8 @@ function applyCertificatePin(base, pin) {
         if (!ok) { callback(-2); return; }
         try {
           const cfg = readConfig();
+          confirmedPins[host || request.hostname] =
+            got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
           if (!cfg.pin_sha256) {
             cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
             writeConfig(cfg);
@@ -743,6 +749,31 @@ async function startLocal() {
     }
   })();
   return localStarting;
+}
+// Sign in from local mode and stay local: the local Harness pairs with the
+// farm and syncs in the background (spec §9.1, local by default).
+async function loginAndSync(base, username, password, pin) {
+  try {
+    const disk = savedConfig();
+    let host = '';
+    try { host = new URL(base).hostname; } catch (_) {}
+    let usePin = String(pin || '').trim() ||
+      (normalizeUrl(disk.url) === base ? disk.pin_sha256 || '' : '');
+    const key = await login(base, username, password, usePin);
+    if (!key) return { ok: false, message: 'Sync needs an API key, and this farm did not issue one for the session' };
+    usePin = usePin || confirmedPins[host] || '';
+    const r = await standalone.pair(localConn, { url: base, key, pin: usePin });
+    if (!r.ok) return { ok: false, message: r.message };
+    // remember the farm (for Connect to a farm later) without leaving local
+    const cfg = savedConfig();
+    Object.assign(cfg, { url: base, authMode: 'key', key: encryptKey(key),
+      pin_sha256: usePin, mode: 'local' });
+    try { fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2)); } catch (_) {}
+    showFarm(localConn.url);
+    return { ok: true, synced: true, message: 'Connected. Syncing with ' + host + ' in the background.' };
+  } catch (e) {
+    return { ok: false, message: (e && e.message) || String(e) };
+  }
 }
 // Leave local mode (a farm sign-in, or the user chose Connect to a farm).
 // A sidecar this process started is stopped; one the TUI started keeps running.
@@ -2399,9 +2430,10 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }
   showFarm(base);
   return { ok: true, message: 'Connected' };
 });
-ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace, pin }) => {
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace, pin, stayLocal }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
+  if (stayLocal && localConn) return loginAndSync(base, username, password, pin);
   try {
     leaveLocal();
     const old = readConfig();

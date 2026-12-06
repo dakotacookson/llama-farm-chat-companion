@@ -63,6 +63,39 @@ function probe(url, token, timeoutMs = 3000) {
   });
 }
 
+// Pair the local Harness with a farm account; it then syncs in the
+// background (spec §9.1). Resolves {ok, status} or {ok:false, message}.
+function pair(conn, { url, key, pin = '' }, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    if (!conn || !isLoopbackHttp(conn.url)) {
+      resolve({ ok: false, message: 'The local Harness is not running' });
+      return;
+    }
+    const body = JSON.stringify({ url, key, pin });
+    let req;
+    try {
+      req = http.request(String(conn.url).replace(/\/+$/, '') + '/api/standalone/sync/pair', {
+        method: 'POST', timeout: timeoutMs,
+        headers: { Authorization: 'Bearer ' + conn.token, 'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body) },
+      }, (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { text += c; });
+        res.on('end', () => {
+          let data = {};
+          try { data = JSON.parse(text || '{}'); } catch (_) {}
+          if (res.statusCode === 200) resolve({ ok: true, status: data });
+          else resolve({ ok: false, message: String(data.detail || ('Pairing failed (HTTP ' + res.statusCode + ')')) });
+        });
+      });
+    } catch (e) { resolve({ ok: false, message: e.message || String(e) }); return; }
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, message: 'The local Harness did not answer' }); });
+    req.on('error', (e) => resolve({ ok: false, message: e.message || String(e) }));
+    req.end(body);
+  });
+}
+
 function exists(p) {
   try { fs.accessSync(p); return true; } catch (_) { return false; }
 }
@@ -173,5 +206,5 @@ function stop(child) {
 
 module.exports = {
   RUNTIME_FILE, SIDECAR_FILE, EXIT_ALREADY_RUNNING,
-  dataDir, readRuntime, isLoopbackHttp, probe, resolveSidecar, writeSidecarSpec, attach, stop,
+  dataDir, readRuntime, isLoopbackHttp, probe, resolveSidecar, writeSidecarSpec, attach, stop, pair,
 };

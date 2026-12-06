@@ -28,7 +28,9 @@ async function login() {
   if (!u || !p) { setStatus('Enter username and password', 'bad'); return; }
   setBusy(true, 'Signing in…');
   try {
-    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim(), '');
+    const stay = $('stayLocalRow').style.display !== 'none' && $('stayLocal').checked;
+    const r = await window.companion.login(url, u, p, $('harness').checked, $('workspace').value.trim(), '', stay);
+    if (r.ok && r.synced) { setStatus(r.message, 'ok'); setBusy(false); }
     if (!r.ok) { setStatus(r.message || 'Login failed', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
@@ -162,6 +164,9 @@ function renderState() {
     else if (!setupTab) showSetupTab(state.savedFarm ? 'connect' : 'local');
     if (state.localError) { setStatus(state.localError, 'bad'); setBusy(false); }
     if (state.url && !state.local && !$('url').value) $('url').value = state.url;
+    if (state.local && state.farmUrl && !$('url').value) $('url').value = state.farmUrl;
+    $('stayLocalRow').style.display = state.local ? '' : 'none';
+    $('stayLocalHint').style.display = state.local ? '' : 'none';
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
     if (state.pair) {

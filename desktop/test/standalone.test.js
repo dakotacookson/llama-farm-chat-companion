@@ -126,3 +126,29 @@ test('setup card reuses the existing segmented control', () => {
   assert.match(html, /<div class="pane" id="paneLocal" hidden>/);
   assert.match(html, /<button type="button" class="btn primary" id="startLocal">/);
 });
+
+test('pair posts the farm credentials to the local Harness with its token', async () => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(body) });
+      const ok = req.headers.authorization === 'Bearer tok';
+      res.writeHead(ok ? 200 : 403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(ok ? { paired: true, farm: 'farm.example' } : { detail: 'the farm rejected this key' }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + srv.address().port;
+  try {
+    const r = await sa.pair({ url, token: 'tok' }, { url: 'https://farm.example', key: 'k1', pin: 'AA:BB' });
+    assert.deepEqual(r, { ok: true, status: { paired: true, farm: 'farm.example' } });
+    assert.deepEqual(seen[0], { url: '/api/standalone/sync/pair', auth: 'Bearer tok',
+      body: { url: 'https://farm.example', key: 'k1', pin: 'AA:BB' } });
+    const bad = await sa.pair({ url, token: 'wrong' }, { url: 'https://farm.example', key: 'k' });
+    assert.deepEqual(bad, { ok: false, message: 'the farm rejected this key' });
+    const off = await sa.pair({ url: 'http://10.0.0.5:1', token: 't' }, { url: 'x', key: 'k' });
+    assert.equal(off.ok, false, 'never sends credentials to a non-loopback address');
+  } finally { srv.close(); }
+});

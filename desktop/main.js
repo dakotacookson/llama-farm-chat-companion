@@ -10,7 +10,10 @@ const { execFile, spawn } = require('child_process');
 const WebSocket = require('ws');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
-const { normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace } = require('./lib/util');
+const {
+  normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace,
+  pairLinkTarget, sameOriginUrl,
+} = require('./lib/util');
 const workfs = require('./lib/workfs');
 const { LspManager, installHint } = require('./lib/lsp');
 const updater = require('./lib/updater');
@@ -94,20 +97,56 @@ function parsePairUrl(raw) {
     };
   } catch (_) { return null; }
 }
+// Ask before a pairing link may touch anything. Any web page can open a
+// llamafarm-companion:// link, so the link only proposes a farm: the user
+// sees the exact origin, and the terminal harness (which lets the farm run
+// commands on this computer) stays off unless they tick the box themselves.
+async function confirmPairLink(target, current) {
+  await app.whenReady();
+  const lines = ['A link asked Llama Farm Harness to connect to:', '',
+    '    ' + target.origin, ''];
+  if (target.sameFarm) lines.push('This is the farm you are already connected to.');
+  else if (target.replaces) lines.push('This replaces your current farm: ' + target.replaces);
+  lines.push('Only continue if you started this pairing yourself, for example by '
+    + 'scanning the pairing code shown by your own farm.');
+  const detail = lines.join('\n');
+  const parent = win && !win.isDestroyed() ? win : undefined;
+  const r = await dialog.showMessageBox(parent, {
+    type: 'warning', title: 'Connect to a farm?',
+    message: 'Connect to this farm?', detail,
+    buttons: ['Cancel', 'Connect'], defaultId: 0, cancelId: 0, noLink: true,
+    checkboxLabel: 'Also enable the terminal harness (lets this farm run '
+      + 'commands and edit files on this computer)',
+    checkboxChecked: false,
+  });
+  if (r.response !== 1) return null;
+  const keepHarness = target.sameFarm && current.harness !== false;
+  return { harness: !!r.checkboxChecked || keepHarness };
+}
+
 async function handlePairUrl(raw) {
   const p = parsePairUrl(raw);
   if (!p) return;
-  if (p.pair && p.url) {
+  const old = readConfig();
+  const target = pairLinkTarget(p.url, old.url);
+  if (!target) return;
+  const ok = await confirmPairLink(target, old);
+  if (!ok) { debugLog('pair link declined for ' + target.origin); return; }
+  // Only the confirmed origin, the user's harness choice, and the user's
+  // existing workspace are used; the link's harness/workspace are ignored.
+  p.url = target.base;
+  p.harness = ok.harness;
+  p.workspace = '';
+  if (p.pair) {
     try {
       applyCertificatePin(p.url, p.pin || "");
-      const r = await farmSession.fetch(p.url.replace(/\/+$/, '') +
-        '/api/companion/pair/exchange', {
+      const r = await farmSession.fetch(p.url + '/api/companion/pair/exchange', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: p.pair }),
       });
       if (r.ok) {
         const d = await r.json();
-        p.url = d.url || p.url;
+        p.url = sameOriginUrl(target.base, d.url);
         p.key = d.key || p.key;
         p.pin = d.pin || p.pin || '';
       }
@@ -116,23 +155,22 @@ async function handlePairUrl(raw) {
   if (p.url && p.key) {
     try {
       applyCertificatePin(p.url, p.pin || "");
-      const old = readConfig();
       writeConfig(Object.assign({}, old, {
         url: p.url,
-        pin_sha256: p.pin || old.pin_sha256 || '',
+        pin_sha256: p.pin || (target.sameFarm ? old.pin_sha256 : '') || '',
         authMode: 'key',
         key: encryptKey(p.key),
-        harness: p.harness !== false,
-        workspace: String(p.workspace || old.workspace || '').trim(),
+        harness: p.harness,
+        workspace: String(old.workspace || '').trim(),
       }));
       setAuthHeader(p.url, p.key);
-      if (!serviceActive()) await applyHarness(p.url, p.harness !== false);
+      if (!serviceActive()) await applyHarness(p.url, p.harness);
       pendingPair = null;
       showFarm(p.url);
       return;
     } catch (_) {}
   }
-  pendingPair = p;
+  pendingPair = { url: p.url, pin: p.pin, harness: p.harness };
   showSetup();
 }
 app.setAsDefaultProtocolClient('llamafarm-companion');
@@ -375,6 +413,31 @@ function certificatePin(request) {
   }
 }
 
+// First connection to a farm whose certificate the OS does not trust (the
+// farm's self-signed cert): ask the user to confirm the fingerprint instead
+// of silently pinning whatever answered first, which let anyone on the path
+// during that first connection impersonate the farm from then on. One
+// dialog per fingerprint, shared by every request waiting on it.
+const _trustPrompts = new Map();
+function confirmFirstCertificate(host, fingerprint) {
+  const fp = fingerprint.toUpperCase().replace(/(..)(?=.)/g, "$1:");
+  if (_trustPrompts.has(fp)) return _trustPrompts.get(fp);
+  const p = app.whenReady().then(() => dialog.showMessageBox({
+    type: "warning",
+    title: "Trust this farm's certificate?",
+    message: `First secure connection to ${host}`,
+    detail: "This farm uses its own (self-signed) certificate. Check that this " +
+      "fingerprint matches the one your farm shows (Settings, or the pairing " +
+      "page) before trusting it:\n\nSHA-256 " + fp + "\n\nAfter you trust it, " +
+      "the app refuses any other certificate for this farm.",
+    buttons: ["Cancel", "Trust"],
+    defaultId: 0, cancelId: 0, noLink: true,
+  })).then((r) => r.response === 1).catch(() => false);
+  _trustPrompts.set(fp, p);
+  p.then((ok) => { if (!ok) _trustPrompts.delete(fp); });
+  return p;
+}
+
 function applyCertificatePin(base, pin) {
   let want = normalizePin(pin);
   let host = "";
@@ -388,18 +451,25 @@ function applyCertificatePin(base, pin) {
     const got = certificatePin(request);
     if (!got) { callback(-2); return; }
     if (!want) {
-      // Trust-on-first-use: accept the first certificate for this host,
-      // then persist its fingerprint so later connections are strict.
-      try {
-        const cfg = readConfig();
-        if (!cfg.pin_sha256) {
-          cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
-          writeConfig(cfg);
-          debugLog("TOFU pin " + cfg.pin_sha256);
-        }
-        want = normalizePin(cfg.pin_sha256);
-      } catch (_) {}
-      callback(0);
+      // A certificate the OS already trusts (public CA, or a CA the user
+      // installed) needs no pin: keep Chromium's own verdict, so renewals
+      // keep working.
+      if (request.errorCode === 0) { callback(-3); return; }
+      // Otherwise trust on first use only after the user confirms the
+      // fingerprint, then persist it so later connections are strict.
+      confirmFirstCertificate(host || request.hostname, got).then((ok) => {
+        if (!ok) { callback(-2); return; }
+        try {
+          const cfg = readConfig();
+          if (!cfg.pin_sha256) {
+            cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
+            writeConfig(cfg);
+            debugLog("TOFU pin (confirmed) " + cfg.pin_sha256);
+          }
+          want = normalizePin(cfg.pin_sha256);
+        } catch (_) {}
+        callback(0);
+      });
       return;
     }
     callback(got === want ? 0 : -2);

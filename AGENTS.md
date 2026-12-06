@@ -243,3 +243,19 @@ default Electron icon or the old chat-bubble SVG.
   (session id). `respondPermission` sends `cancelled` when `optionId` is empty.
 - Do not add credential sharing/relay or auto-approval here; approvals are routed
   to the farm, and only the user's explicit Full bypass auto-approves.
+
+## 2026-12-06 security hardening (fix/security-hardening)
+
+- **Pairing links only propose.** `llamafarm-companion://connect` links show a
+  confirm dialog naming the exact origin (desktop `confirmPairLink`, Android
+  `handleDeepLink`); the exchange result can never move the app to another
+  origin (`sameOriginUrl`), and links never enable the terminal harness or set
+  a workspace.
+- **Updates are signature-checked.** `desktop/lib/updater.js` refuses any
+  installer not listed in an Ed25519-signed `SHA256SUMS.txt` (key built in as
+  `RELEASE_PUBLIC_KEY`; a test keeps it equal to `release-signing-public.pem`).
+  Release CI must keep publishing `SHA256SUMS.sig`.
+- **First certificate needs confirmation.** OS-trusted certificates are
+  verified normally (not pinned); a self-signed farm cert is pinned only after
+  the user confirms its fingerprint (desktop `confirmFirstCertificate`,
+  Android `confirmFingerprint`).

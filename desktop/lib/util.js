@@ -51,4 +51,32 @@ function effectiveWorkspace(workspace, home) {
   return require("path").isAbsolute(raw) ? raw : require("path").resolve(base, raw);
 }
 
-module.exports = { normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace };
+// A llamafarm-companion:// link is untrusted input (any web page can open
+// one). It may only PROPOSE a farm: the user confirms the exact origin, the
+// link can never enable the terminal harness or pick the workspace, and the
+// pairing exchange must not move the connection to another origin.
+function pairLinkTarget(rawUrl, currentUrl) {
+  const base = normalizeUrl(rawUrl);
+  if (!base) return null;
+  const origin = originOf(base);
+  if (!origin) return null;
+  const cur = originOf(normalizeUrl(currentUrl));
+  return {
+    base,
+    origin,
+    sameFarm: !!cur && cur === origin,
+    replaces: cur && cur !== origin ? cur : '',
+  };
+}
+
+// URL returned by the farm's pair/exchange endpoint: accepted only when it
+// stays on the origin the user confirmed; anything else keeps the confirmed URL.
+function sameOriginUrl(confirmedBase, candidate) {
+  const c = normalizeUrl(candidate);
+  return c && originOf(c) === originOf(confirmedBase) ? c : confirmedBase;
+}
+
+module.exports = {
+  normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace,
+  pairLinkTarget, sameOriginUrl,
+};

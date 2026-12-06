@@ -76,14 +76,19 @@ function showSetupTab(tab) {
   setStatus('');
 }
 async function useLocal() {
-  setBusy(true, 'Starting the local Harness…');
+  const t0 = Date.now();
+  setBusy(true, 'Starting the local Harness… (first start can take a minute)');
+  const timer = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    setStatus(`Starting the local Harness… ${s}s (first start can take a minute)`, 'warn');
+  }, 1000);
   try {
     const r = await window.companion.useLocal($('harness').checked, $('workspace').value.trim());
     if (!r || !r.ok) { setStatus((r && r.message) || 'Could not start the local Harness', 'bad'); setBusy(false); }
   } catch (e) {
     setStatus(e.message || String(e), 'bad');
     setBusy(false);
-  }
+  } finally { clearInterval(timer); }
 }
 $('tabLocal').addEventListener('click', () => showSetupTab('local'));
 $('tabConnect').addEventListener('click', () => showSetupTab('connect'));

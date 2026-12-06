@@ -725,7 +725,8 @@ async function startLocal() {
       if (localChild && localChild !== conn.child) standalone.stop(localChild);
       localChild = conn.child || null;
       if (localChild) {
-        localChild.on('exit', () => {
+        localChild.on('exit', (code, signal) => {
+          debugLog('local harness exited code=' + code + ' signal=' + (signal || ''));
           if (localChild && localChild.exitCode !== null) localChild = null;
           if (localConn && !quitting) {
             localConn = null;

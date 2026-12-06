@@ -166,7 +166,11 @@ async function attach({ dir = dataDir(), spec = null, timeoutMs = START_TIMEOUT_
     }),
     stdio: ['ignore', out, out],
     windowsHide: true,
+    detached: true,
   });
+  // A sidecar started here should survive an Electron crash; the companion
+  // still stops it explicitly on a normal quit and reattaches on restart.
+  try { child.unref(); } catch (_) {}
   if (typeof out === 'number') { try { fs.closeSync(out); } catch (_) {} }
   let exitCode = null;
   let spawnError = null;

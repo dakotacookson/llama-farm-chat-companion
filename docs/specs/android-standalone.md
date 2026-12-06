@@ -2,10 +2,25 @@
 
 **Feature:** Standalone (local-first) Android Harness
 **Parent:** SPEC-COMPANION-STANDALONE-MODE-001 (desktop; phases 1–11 done)
-**Status:** Draft for decision. Nothing built yet. §6 has the gating spike.
+**Status:** REJECTED for now — Android remains connected-only. Standalone Android parked. See §0 decision.
 **Product:** Llama Farm Harness, Android
 
 ---
+
+## 0. Decision (2026-12-06)
+
+**Android stays connected-only.** The standalone Android app is parked, not built.
+
+Reasons:
+
+- The phone is online almost all the time; offline-first matters more for laptops.
+- A phone still needs a model provider over the network, and if it has network it can usually reach the farm over Tailscale/LAN.
+- On-device Python + native wheels, APK size, foreground-service limits, and missing terminal/desktop tools make the cost/risk high for a reduced Harness.
+- Qdrant/Obsidian do not need to run on the phone: source text syncs, and each side re-indexes locally.
+
+Cheap improvement kept for the connected app: when the farm is unreachable, show the last-loaded chats read-only and queue new messages for reconnect.
+
+Everything below is retained as scoping/history if the decision changes.
 
 ## 1. Summary
 

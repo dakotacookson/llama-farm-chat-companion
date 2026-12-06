@@ -1,10 +1,10 @@
 # SPEC-COMPANION-STANDALONE-MODE-001
 
-**Feature:** Harness standalone/hybrid mode (desktop GUI + TUI; Android as a new app)
+**Feature:** Harness standalone/hybrid mode (desktop GUI + TUI)
 **Branches:** `feat/companion-standalone-mode` in **both** `Llama-RPC-Farm` and
 `llama-farm-chat-companion` (separate commits per repo)
 **Status:** Rev 2 — phases 1–3 in progress
-**Product:** Llama Farm Harness — farm, desktop companion, `lrf` TUI, new standalone Android app
+**Product:** Llama Farm Harness — farm, desktop companion, `lrf` TUI
 
 ---
 
@@ -33,10 +33,8 @@
 4. **"No login" is not a gate bypass.** The default-deny middleware stays on.
    Standalone works because every client presents the launch token. A request
    with no token is still 401.
-5. **Desktop GUI and TUI ship standalone in phases 1–3.** Android standalone is
-   a **new app** (§4.4) on its own track; it cannot host the Python sidecar the
-   same way, so it is not part of phases 1–3. The existing Android companion
-   stays connected-only.
+5. **Desktop GUI and TUI ship standalone in phases 1–3.** Android remains
+   connected-only; the standalone Android app is parked (`SPEC-ANDROID-STANDALONE-001`).
 6. **Design is matched 1:1.** No new visual language, tokens, or components:
    - companion first run reuses the existing setup card and its existing
      `.tabs` segmented control (*Use locally* | *Connect to a farm*);
@@ -134,18 +132,15 @@ The farm process started with `FARM_MODE=standalone`:
   sidecar.
 - Deep links may propose a farm but never silently connect (existing rule).
 
-### 4.4 Android standalone (new app, separate track)
+### 4.4 Android
 
-There is no standalone Android app today; the existing APK is a WebView shell
-for a farm. A standalone Android app must host the Harness backend on-device.
-Options to evaluate in its own spec (not phases 1–3):
+**Decided: Android stays connected-only.** The existing APK remains a WebView
+shell for a farm. A standalone Android app is parked in
+`SPEC-ANDROID-STANDALONE-001` because of APK size, on-device Python/native-wheel
+cost, foreground-service limits, and missing terminal/desktop tools.
 
-- embed the farm Python subset via an on-device Python runtime (one codebase,
-  large APK, some addons unavailable: Docker/Open Terminal, ONNX wheels per ABI);
-- or connect the Android app to a user's desktop sidecar over LAN/Tailscale
-  (not standalone, but no farm needed).
-
-Decision deferred to `SPEC-ANDROID-STANDALONE-001`.
+Allowed cheap improvement: when the farm is unreachable, show last-loaded chats
+read-only and queue new messages for reconnect.
 
 ---
 
@@ -394,7 +389,7 @@ latest-timestamp-wins per §9, plus (phases 8 and 11):
 10. Packaging (frozen sidecar in installers), signing, keychain-backed vault key,
     license inventory, diagnostics.
 11. Offline/reconnect/conflict test matrix (S1–S7).
-12. Android standalone app (own spec).
+12. Android standalone app (parked; connected-only decision).
 
 ## 16. Risks and pitfalls
 
@@ -414,4 +409,4 @@ Rev 1 list, plus:
 - Exact local profile migration rules when a profile is later paired (phase 8).
 - Conflict-artifact UI and retention policy.
 - Whether catalogs sync from server or remain versioned bundles.
-- Android standalone architecture (§4.4).
+- Android standalone architecture: decided — connected-only for now (§4.4).

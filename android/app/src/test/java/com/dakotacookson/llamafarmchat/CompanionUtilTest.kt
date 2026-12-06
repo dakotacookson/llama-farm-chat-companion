@@ -63,4 +63,16 @@ class CompanionUtilTest {
         assertEquals("http://localhost:8199/?companion=1",
             CompanionUtil.companionUrl("http://localhost:8199"))
     }
+
+    @Test fun originOfNormalizesHostAndPort() {
+        assertEquals("https://farm.lan:8199", CompanionUtil.originOf("https://Farm.LAN:8199/x/"))
+        assertEquals("", CompanionUtil.originOf("javascript:alert(1)"))
+    }
+
+    @Test fun pairExchangeCannotMoveToAnotherOrigin() {
+        val base = "https://farm.lan:8199"
+        assertEquals("https://farm.lan:8199/x", CompanionUtil.sameOriginUrl(base, "https://farm.lan:8199/x"))
+        assertEquals(base, CompanionUtil.sameOriginUrl(base, "https://evil.example:8199"))
+        assertEquals(base, CompanionUtil.sameOriginUrl(base, ""))
+    }
 }

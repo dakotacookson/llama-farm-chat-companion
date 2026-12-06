@@ -38,3 +38,25 @@ test('companionFarmUrl adds the companion boot flag', () => {
   assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1');
   assert.equal(companionFarmUrl(''), '');
 });
+
+const { pairLinkTarget, sameOriginUrl } = require('../lib/util');
+test('pairLinkTarget validates the proposed farm and flags replacement', () => {
+  assert.equal(pairLinkTarget('javascript:alert(1)', ''), null);
+  assert.equal(pairLinkTarget('', 'https://farm:8199'), null);
+  const fresh = pairLinkTarget('https://farm.lan:8199/', '');
+  assert.equal(fresh.origin, 'https://farm.lan:8199');
+  assert.equal(fresh.sameFarm, false);
+  assert.equal(fresh.replaces, '');
+  const same = pairLinkTarget('https://farm.lan:8199', 'https://farm.lan:8199');
+  assert.equal(same.sameFarm, true);
+  const other = pairLinkTarget('https://evil.example:8199', 'https://farm.lan:8199');
+  assert.equal(other.sameFarm, false);
+  assert.equal(other.replaces, 'https://farm.lan:8199');
+});
+test('sameOriginUrl refuses a pair exchange that moves to another origin', () => {
+  const base = 'https://farm.lan:8199';
+  assert.equal(sameOriginUrl(base, 'https://farm.lan:8199/x'), 'https://farm.lan:8199/x');
+  assert.equal(sameOriginUrl(base, 'https://evil.example:8199'), base);
+  assert.equal(sameOriginUrl(base, 'http://farm.lan:8199'), base);
+  assert.equal(sameOriginUrl(base, undefined), base);
+});

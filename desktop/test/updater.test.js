@@ -66,7 +66,8 @@ function signedRelease(files) {
 
 test("bundled key matches release-signing-public.pem", () => {
   const pem = fs.readFileSync(path.join(__dirname, "..", "..", "release-signing-public.pem"), "utf8");
-  assert.equal(u.RELEASE_PUBLIC_KEY.trim(), pem.trim());
+  const norm = (v) => v.replace(/\r\n/g, "\n").trim();
+  assert.equal(norm(u.RELEASE_PUBLIC_KEY), norm(pem));
 });
 
 test("verifyDownload accepts a signed, matching file", () => {

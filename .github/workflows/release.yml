@@ -177,23 +177,10 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
-      - name: Checkout local Harness
-        uses: actions/checkout@v4
-        with:
-          repository: dakotacookson/Llama-RPC-Farm
-          ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
-          path: farm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Build local Harness sidecar
-        shell: bash
-        run: |
-          python -m pip install --disable-pip-version-check -q -r farm/requirements.txt pyinstaller
-          cd farm
-          python packaging/build_catalogs.py --out build/catalogs
-          python packaging/license_inventory.py --out build/licenses
-          pyinstaller --noconfirm packaging/sidecar.spec
+        uses: ./.github/actions/build-sidecar
+        with:
+          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
       - name: Stage local Harness
         run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
@@ -247,6 +234,12 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
+      - name: Build local Harness sidecar
+        uses: ./.github/actions/build-sidecar
+        with:
+          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
+      - name: Stage local Harness
+        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:
@@ -304,7 +297,7 @@ jobs:
   linux-arm64:
     name: Build desktop (linux-arm64)
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: desktop
@@ -322,6 +315,12 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
+      - name: Build local Harness sidecar
+        uses: ./.github/actions/build-sidecar
+        with:
+          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
+      - name: Stage local Harness
+        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:

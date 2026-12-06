@@ -413,6 +413,31 @@ function certificatePin(request) {
   }
 }
 
+// First connection to a farm whose certificate the OS does not trust (the
+// farm's self-signed cert): ask the user to confirm the fingerprint instead
+// of silently pinning whatever answered first, which let anyone on the path
+// during that first connection impersonate the farm from then on. One
+// dialog per fingerprint, shared by every request waiting on it.
+const _trustPrompts = new Map();
+function confirmFirstCertificate(host, fingerprint) {
+  const fp = fingerprint.toUpperCase().replace(/(..)(?=.)/g, "$1:");
+  if (_trustPrompts.has(fp)) return _trustPrompts.get(fp);
+  const p = app.whenReady().then(() => dialog.showMessageBox({
+    type: "warning",
+    title: "Trust this farm's certificate?",
+    message: `First secure connection to ${host}`,
+    detail: "This farm uses its own (self-signed) certificate. Check that this " +
+      "fingerprint matches the one your farm shows (Settings, or the pairing " +
+      "page) before trusting it:\n\nSHA-256 " + fp + "\n\nAfter you trust it, " +
+      "the app refuses any other certificate for this farm.",
+    buttons: ["Cancel", "Trust"],
+    defaultId: 0, cancelId: 0, noLink: true,
+  })).then((r) => r.response === 1).catch(() => false);
+  _trustPrompts.set(fp, p);
+  p.then((ok) => { if (!ok) _trustPrompts.delete(fp); });
+  return p;
+}
+
 function applyCertificatePin(base, pin) {
   let want = normalizePin(pin);
   let host = "";
@@ -426,18 +451,25 @@ function applyCertificatePin(base, pin) {
     const got = certificatePin(request);
     if (!got) { callback(-2); return; }
     if (!want) {
-      // Trust-on-first-use: accept the first certificate for this host,
-      // then persist its fingerprint so later connections are strict.
-      try {
-        const cfg = readConfig();
-        if (!cfg.pin_sha256) {
-          cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
-          writeConfig(cfg);
-          debugLog("TOFU pin " + cfg.pin_sha256);
-        }
-        want = normalizePin(cfg.pin_sha256);
-      } catch (_) {}
-      callback(0);
+      // A certificate the OS already trusts (public CA, or a CA the user
+      // installed) needs no pin: keep Chromium's own verdict, so renewals
+      // keep working.
+      if (request.errorCode === 0) { callback(-3); return; }
+      // Otherwise trust on first use only after the user confirms the
+      // fingerprint, then persist it so later connections are strict.
+      confirmFirstCertificate(host || request.hostname, got).then((ok) => {
+        if (!ok) { callback(-2); return; }
+        try {
+          const cfg = readConfig();
+          if (!cfg.pin_sha256) {
+            cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
+            writeConfig(cfg);
+            debugLog("TOFU pin (confirmed) " + cfg.pin_sha256);
+          }
+          want = normalizePin(cfg.pin_sha256);
+        } catch (_) {}
+        callback(0);
+      });
       return;
     }
     callback(got === want ? 0 : -2);

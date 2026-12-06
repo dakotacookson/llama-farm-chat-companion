@@ -49,3 +49,48 @@ test("windows installer omits relaunch when no path is given", () => {
   const script = u.windowsInstallScript("C:\\Temp\\setup.exe", 4);
   assert.doesNotMatch(script, /Test-Path/);
 });
+
+// ---------------- signed checksum verification ----------------
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+
+function signedRelease(files) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const sums = Object.entries(files).map(([n, b]) =>
+    `${crypto.createHash("sha256").update(b).digest("hex")}  ./${n}`).join("\n") + "\n";
+  const sumsBuf = Buffer.from(sums);
+  const sig = crypto.sign(null, sumsBuf, privateKey);
+  return { pub: publicKey.export({ type: "spki", format: "pem" }), sumsBuf, sig };
+}
+
+test("bundled key matches release-signing-public.pem", () => {
+  const pem = fs.readFileSync(path.join(__dirname, "..", "..", "release-signing-public.pem"), "utf8");
+  assert.equal(u.RELEASE_PUBLIC_KEY.trim(), pem.trim());
+});
+
+test("verifyDownload accepts a signed, matching file", () => {
+  const file = Buffer.from("installer-bytes");
+  const r = signedRelease({ "app.AppImage": file });
+  const res = u.verifyDownload("app.AppImage", file, r.sumsBuf, r.sig, r.pub);
+  assert.equal(res.signed, true);
+});
+
+test("verifyDownload rejects tampering", () => {
+  const file = Buffer.from("installer-bytes");
+  const r = signedRelease({ "app.AppImage": file });
+  assert.throws(() => u.verifyDownload("app.AppImage", Buffer.from("evil"), r.sumsBuf, r.sig, r.pub), /checksum mismatch/);
+  const forged = Buffer.from(r.sumsBuf.toString().replace(/^[0-9a-f]{64}/,
+    crypto.createHash("sha256").update("evil").digest("hex")));
+  assert.throws(() => u.verifyDownload("app.AppImage", Buffer.from("evil"), forged, r.sig, r.pub), /signature/);
+  assert.throws(() => u.verifyDownload("other.exe", file, r.sumsBuf, r.sig, r.pub), /not listed/);
+  assert.throws(() => u.verifyDownload("app.AppImage", file, null, null, r.pub), /missing/);
+  // signed by a different key
+  const other = signedRelease({ "app.AppImage": file });
+  assert.throws(() => u.verifyDownload("app.AppImage", file, other.sumsBuf, other.sig, r.pub), /signature/);
+});
+
+test("parseSums handles sha256sum formats", () => {
+  const h = "a".repeat(64);
+  assert.deepEqual(u.parseSums(`${h}  ./x.exe\n${h} *y.dmg\n`), { "x.exe": h, "y.dmg": h });
+});

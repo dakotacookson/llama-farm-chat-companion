@@ -203,6 +203,26 @@ class SetupActivity : AppCompatActivity() {
         } catch (_: Exception) { "" }
     }
 
+    /** Blocks the calling (network) thread until the user answers. */
+    private fun confirmFingerprint(host: String, pin: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        val fp = pin.uppercase().chunked(2).joinToString(":")
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Trust this farm's certificate?")
+                .setMessage("First secure connection to $host.\n\nCheck that this " +
+                    "fingerprint matches the one your farm shows before trusting it:" +
+                    "\n\nSHA-256 $fp")
+                .setNegativeButton("Cancel") { _, _ -> latch.countDown() }
+                .setPositiveButton("Trust") { _, _ -> ok = true; latch.countDown() }
+                .setOnCancelListener { latch.countDown() }
+                .show()
+        }
+        latch.await(5, java.util.concurrent.TimeUnit.MINUTES)
+        return ok
+    }
+
     private data class Resp(val code: Int, val setCookie: String? = null,
                             val body: String? = null)
 
@@ -219,6 +239,13 @@ class SetupActivity : AppCompatActivity() {
                     val leaf = certs?.firstOrNull() ?: throw java.security.cert.CertificateException("no certificate")
                     val got = CompanionUtil.certPin(leaf)
                     if (pendingPin.isBlank()) {
+                        // First use of a self-signed farm cert: the user must
+                        // confirm the fingerprint (shown by the farm) before
+                        // it is pinned; silently pinning trusted whoever
+                        // answered the first connection.
+                        if (!confirmFingerprint(URL(url).host, got)) {
+                            throw java.security.cert.CertificateException("certificate not trusted")
+                        }
                         pendingPin = got
                         Prefs.tlsPin = got
                     } else if (!CompanionUtil.matchesPin(CompanionUtil.normalizePin(pendingPin), got)) {

@@ -3,6 +3,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
+const crypto = require("crypto");
+
+// Ed25519 key that CI uses to sign SHA256SUMS.txt (release.yml). Same value
+// as release-signing-public.pem at the repo root (a test keeps them equal).
+const RELEASE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAhhPbB51OdaZLx9yucUs8QmZ8SsxWArH/YBFoe/laatM=
+-----END PUBLIC KEY-----
+`;
 
 const REPO = "dakotacookson/llama-farm-chat-companion";
 const API = `https://api.github.com/repos/${REPO}/releases`;
@@ -39,6 +47,46 @@ function assetFor(release, platform = process.platform, arch = process.arch) {
            names.find((n) => n.includes(a) && n.endsWith(".deb"));
   }
   return assets.find((a) => a.name === pick) || null;
+}
+
+// Parse `sha256sum` output ("<hex>  ./name" or "<hex> *name").
+function parseSums(text) {
+  const out = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(?:\.\/)?(.+?)\s*$/);
+    if (m) out[path.basename(m[2])] = m[1].toLowerCase();
+  }
+  return out;
+}
+
+function verifySumsSignature(sumsBuf, sigBuf, publicKey = RELEASE_PUBLIC_KEY) {
+  try {
+    return crypto.verify(null, sumsBuf, crypto.createPublicKey(publicKey), sigBuf);
+  } catch (_) {
+    return false;
+  }
+}
+
+// Throws unless `fileBuf` is listed in a correctly signed SHA256SUMS.txt.
+function verifyDownload(name, fileBuf, sumsBuf, sigBuf, publicKey = RELEASE_PUBLIC_KEY) {
+  if (!sumsBuf || !sigBuf) throw new Error("release is missing SHA256SUMS.txt or SHA256SUMS.sig; refusing to install");
+  if (!verifySumsSignature(sumsBuf, sigBuf, publicKey)) {
+    throw new Error("release checksum signature is invalid; refusing to install");
+  }
+  const want = parseSums(sumsBuf.toString("utf8"))[path.basename(name)];
+  if (!want) throw new Error(`${name} is not listed in the signed checksums; refusing to install`);
+  const got = crypto.createHash("sha256").update(fileBuf).digest("hex");
+  if (got !== want) throw new Error(`${name} checksum mismatch; refusing to install`);
+  return { sha256: got, signed: true };
+}
+
+async function fetchBuffer(url) {
+  const r = await fetch(url, {
+    headers: { "User-Agent": "llama-farm-companion-updater" },
+    redirect: "follow",
+  });
+  if (!r.ok) throw new Error(`Download HTTP ${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
 }
 
 async function fetchJson(url) {
@@ -81,6 +129,7 @@ async function check(current, channel = "stable") {
   if (!rel) return { ok: false, error: "No release found" };
   const latest = releaseVersion(rel);
   const asset = assetFor(rel);
+  const named = (n) => ((rel.assets || []).find((a) => a && a.name === n) || {}).browser_download_url || "";
   return {
     ok: true,
     current: String(current || ""),
@@ -90,7 +139,8 @@ async function check(current, channel = "stable") {
     url: rel.html_url,
     publishedAt: rel.published_at,
     notes: rel.body || "",
-    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: asset.size } : null,
+    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: asset.size,
+      sumsUrl: named("SHA256SUMS.txt"), sigUrl: named("SHA256SUMS.sig") } : null,
     channel,
   };
 }
@@ -99,17 +149,18 @@ async function download(asset, destDir) {
   if (!asset || !asset.url) throw new Error("No installer available for this platform");
   fs.mkdirSync(destDir, { recursive: true });
   const dest = path.join(destDir, path.basename(asset.name || "companion-update"));
-  const r = await fetch(asset.url, {
-    headers: { "User-Agent": "llama-farm-companion-updater" },
-    redirect: "follow",
-  });
-  if (!r.ok) throw new Error(`Download HTTP ${r.status}`);
-  const buf = Buffer.from(await r.arrayBuffer());
+  if (!asset.sumsUrl || !asset.sigUrl) {
+    throw new Error("release is missing SHA256SUMS.txt or SHA256SUMS.sig; refusing to install");
+  }
+  const [buf, sums, sig] = await Promise.all([
+    fetchBuffer(asset.url), fetchBuffer(asset.sumsUrl), fetchBuffer(asset.sigUrl)]);
+  // Verify BEFORE the file touches disk, so nothing unverified can be run.
+  const verified = verifyDownload(asset.name, buf, sums, sig);
   fs.writeFileSync(dest, buf);
   if (process.platform !== "win32") {
     try { fs.chmodSync(dest, 0o755); } catch (_) {}
   }
-  return { path: dest, size: buf.length };
+  return { path: dest, size: buf.length, sha256: verified.sha256 };
 }
 
 function windowsInstallScript(assetPath, delay = 4, relaunchPath = "", logPath = "") {
@@ -186,4 +237,5 @@ function install(assetPath, opts = {}) {
 }
 
 module.exports = { compareVersions, releaseVersion, assetFor, latestRelease,
-  check, download, install, windowsInstallScript };
+  check, download, install, windowsInstallScript,
+  parseSums, verifySumsSignature, verifyDownload, RELEASE_PUBLIC_KEY };

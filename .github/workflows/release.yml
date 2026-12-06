@@ -9,6 +9,10 @@ on:
         description: "Pin bundled TUI to a specific farm release tag (e.g. release-3.0.8); blank = newest stable"
         required: false
         default: ""
+      farm_ref:
+        description: "Llama-RPC-Farm ref for the bundled local Harness sidecar (blank = repo variable FARM_SIDECAR_REF or main)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -173,6 +177,25 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
+      - name: Checkout local Harness
+        uses: actions/checkout@v4
+        with:
+          repository: dakotacookson/Llama-RPC-Farm
+          ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
+          path: farm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build local Harness sidecar
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check -q -r farm/requirements.txt pyinstaller
+          cd farm
+          python packaging/build_catalogs.py --out build/catalogs
+          python packaging/license_inventory.py --out build/licenses
+          pyinstaller --noconfirm packaging/sidecar.spec
+      - name: Stage local Harness
+        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:

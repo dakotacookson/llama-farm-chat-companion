@@ -425,9 +425,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val companionUrl = CompanionUtil.companionUrl(Prefs.serverUrl)
-        webView.loadUrl(
-            if (companionUrl.isNotEmpty()) companionUrl
-            else Prefs.serverUrl.trimEnd('/') + "/")
+        if (companionUrl.isEmpty()) {
+            // A saved URL from an older build may be plain HTTP; Android blocks
+            // cleartext and the WebView would otherwise stay black. Send the
+            // user back through setup to enter an HTTPS farm.
+            android.widget.Toast.makeText(
+                this, "Saved server URL is no longer valid; reconnect over HTTPS.",
+                android.widget.Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, SetupActivity::class.java))
+            finish()
+            return
+        }
+        webView.loadUrl(companionUrl)
     }
 
     private fun permFor(resource: String): String? = when (resource) {

@@ -1,0 +1,23 @@
+"use strict";
+// Minimal stand-in for the farm app in FARM_MODE=standalone: serves the
+// launch token on loopback and publishes the runtime file like
+// src/standalone.py write_runtime().
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const dir = process.env.LLAMA_FARM_DATA_DIR;
+const token = process.env.FARM_STANDALONE_TOKEN;
+if (process.env.FAKE_SIDECAR_EXIT) process.exit(Number(process.env.FAKE_SIDECAR_EXIT));
+if (process.env.FARM_MODE !== "standalone" || !dir || !token) process.exit(2);
+const srv = http.createServer((req, res) => {
+  const ok = req.headers.authorization === "Bearer " + token;
+  res.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+  res.end("{}");
+});
+srv.listen(0, "127.0.0.1", () => {
+  const port = srv.address().port;
+  const file = path.join(dir, "standalone-runtime.json");
+  fs.writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${port}`, port, token, pid: process.pid }),
+    { mode: 0o600 });
+});
+process.on("SIGTERM", () => process.exit(0));

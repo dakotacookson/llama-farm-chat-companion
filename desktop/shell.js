@@ -7,7 +7,7 @@ function setStatus(msg, cls) {
   statusEl.className = 'status' + (cls ? ' ' + cls : '');
 }
 function setBusy(on, msg) {
-  ['login', 'noauth'].forEach((id) => {
+  ['login', 'noauth', 'startLocal'].forEach((id) => {
     const b = $(id);
     if (b) b.disabled = on;
   });
@@ -53,6 +53,39 @@ $('workspaceBrowse').addEventListener('click', async () => {
     if (p) $('workspace').value = p;
   } catch (e) { setStatus(e.message || String(e), 'bad'); }
 });
+// Use locally | Connect to a farm (SPEC-COMPANION-STANDALONE-MODE-001).
+let setupTab = '';
+const SETUP_COPY = {
+  local: ['Use the Harness on this computer',
+    'No farm and no login. Chats, memory and agents stay in a private local profile on this computer. Connect to a farm later; your local data comes with you on first sync.'],
+  connect: ['Connect to your farm', 'Enter the farm URL and sign in.'],
+};
+function showSetupTab(tab) {
+  setupTab = tab;
+  $('tabLocal').classList.toggle('active', tab === 'local');
+  $('tabConnect').classList.toggle('active', tab === 'connect');
+  $('tabLocal').setAttribute('aria-selected', String(tab === 'local'));
+  $('tabConnect').setAttribute('aria-selected', String(tab === 'connect'));
+  $('paneLocal').hidden = tab !== 'local';
+  $('paneConnect').hidden = tab !== 'connect';
+  $('noauth').style.display = tab === 'connect' ? '' : 'none';
+  $('setupTitle').textContent = SETUP_COPY[tab][0];
+  $('setupSub').textContent = SETUP_COPY[tab][1];
+  setStatus('');
+}
+async function useLocal() {
+  setBusy(true, 'Starting the local Harness…');
+  try {
+    const r = await window.companion.useLocal($('harness').checked, $('workspace').value.trim());
+    if (!r || !r.ok) { setStatus((r && r.message) || 'Could not start the local Harness', 'bad'); setBusy(false); }
+  } catch (e) {
+    setStatus(e.message || String(e), 'bad');
+    setBusy(false);
+  }
+}
+$('tabLocal').addEventListener('click', () => showSetupTab('local'));
+$('tabConnect').addEventListener('click', () => showSetupTab('connect'));
+$('startLocal').addEventListener('click', useLocal);
 $('login').addEventListener('click', login);
 $('noauth').addEventListener('click', noauth);
 $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
@@ -114,13 +147,21 @@ function renderState() {
   }
   if (m === 'connected') {
     $('tbHost').textContent = state.host || state.url || '';
-    $('tbStatus').textContent = state.loading ? 'Loading…' : 'Connected';
+    $('tbStatus').textContent = state.loading ? 'Loading…' : (state.local ? 'Running' : 'Connected');
     $('tbDot').classList.toggle('on', !state.loading);
     if (state.accent) document.documentElement.style.setProperty('--accent', state.accent);
     if (state.view) setView(state.view);
   }
   if (m === 'setup') {
-    if (state.url && !$('url').value) $('url').value = state.url;
+    // The choice shows until a farm is saved (first run), or when it was
+    // asked for (/login, menu). A saved-farm user sees the farm form as before.
+    const choose = !state.savedFarm || !!state.setupTab || !!state.local;
+    $('modeTabs').hidden = !choose;
+    if (!choose) showSetupTab('connect');
+    else if (state.setupTab) showSetupTab(state.setupTab);
+    else if (!setupTab) showSetupTab(state.savedFarm ? 'connect' : 'local');
+    if (state.localError) { setStatus(state.localError, 'bad'); setBusy(false); }
+    if (state.url && !state.local && !$('url').value) $('url').value = state.url;
     if (state.harness !== undefined && $('harness')) $('harness').checked = state.harness !== false;
     if (state.workspace !== undefined && $('workspace') && !$('workspace').value) $('workspace').value = state.workspace || '';
     if (state.pair) {
@@ -128,7 +169,7 @@ function renderState() {
       if (!$('workspace').value && state.pair.workspace) $('workspace').value = state.pair.workspace;
       if ($('harness')) $('harness').checked = state.pair.harness !== false;
     }
-    if (state.secure === false) {
+    if (state.secure === false && setupTab === 'connect') {
       setStatus('This OS has no secure key store; the key is stored less safely.', 'warn');
     }
   }
@@ -142,7 +183,7 @@ window.companion.onState((s) => {
 refreshNode();
 window.companion.current().then((s) => {
   state = Object.assign({}, state, s || {});
-  if (s && s.url) $('url').value = s.url;
+  if (s && s.url && !s.local) $('url').value = s.url;
   renderState();
 }).catch(() => {});
 

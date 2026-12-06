@@ -11,6 +11,7 @@
   "scripts": {
     "start": "electron .",
     "postinstall": "node scripts/postinstall.js",
+    "stage:sidecar": "node scripts/stage-sidecar.js",
     "dist": "electron-builder --config electron-builder.config.js",
     "dist:local": "MACOS_LOCAL_SIGN=1 npm run dist",
     "test": "node --test",

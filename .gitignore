@@ -18,3 +18,4 @@ desktop/resources/harness/*
 desktop/build/local-codesign/
 
 android/keystore/
+desktop/resources/sidecar/

@@ -152,3 +152,25 @@ test('pair posts the farm credentials to the local Harness with its token', asyn
     assert.equal(off.ok, false, 'never sends credentials to a non-loopback address');
   } finally { srv.close(); }
 });
+
+test('stage-sidecar copies the one-folder build and requires the executable', () => {
+  const { stage } = require('../scripts/stage-sidecar');
+  const from = tmp(); const to = path.join(tmp(), 'sidecar');
+  assert.throws(() => stage({ from, to, platform: 'linux', log: () => {} }), /no llama-farm/);
+  fs.writeFileSync(path.join(from, 'llama-farm'), '#!/bin/sh\n');
+  fs.mkdirSync(path.join(from, '_internal', 'licenses'), { recursive: true });
+  fs.writeFileSync(path.join(from, '_internal', 'licenses', 'THIRD_PARTY_NOTICES.txt'), 'x');
+  const r = stage({ from, to, platform: 'linux', log: () => {} });
+  assert.equal(r.notices, true);
+  assert.ok(fs.statSync(r.exe).mode & 0o100, 'executable');
+  const spec = sa.resolveSidecar({ env: {}, resourcesPath: path.dirname(to), appDir: '/nonexistent', platform: 'linux' });
+  assert.equal(spec.argv[0], r.exe, 'the packaged app resolves the staged sidecar');
+});
+
+test('electron-builder ships the sidecar only when it is staged', () => {
+  const cfgPath = require.resolve('../electron-builder.config.js');
+  delete require.cache[cfgPath];
+  const has = require(cfgPath).extraResources.some((e) => e.to === 'sidecar');
+  const staged = fs.existsSync(path.join(__dirname, '..', 'resources', 'sidecar', 'llama-farm'));
+  assert.equal(has, staged);
+});

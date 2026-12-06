@@ -2464,6 +2464,7 @@ ipcMain.handle('app:open-setup', () => showSetup());
 ipcMain.handle('setup:local', async (_e, { harness, workspace } = {}) => {
   const cfg = savedConfig();
   cfg.harness = harness !== false;
+  cfg.mode = 'local';
   if (workspace !== undefined) cfg.workspace = String(workspace || '').trim();
   writeConfig(cfg);
   return startLocal();

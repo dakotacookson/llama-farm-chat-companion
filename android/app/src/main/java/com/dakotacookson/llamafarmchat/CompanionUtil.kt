@@ -63,6 +63,27 @@ object CompanionUtil {
         return if (base.isEmpty()) "" else "$base/?companion=1"
     }
 
+    /** scheme://host[:port] of a normalized URL, or "" when invalid. */
+    fun originOf(url: String): String {
+        val n = normalizeUrl(url)
+        if (n.isEmpty()) return ""
+        return try {
+            val u = URI(n)
+            val port = if (u.port > 0) ":${u.port}" else ""
+            "${u.scheme.lowercase(Locale.ROOT)}://${u.host.lowercase(Locale.ROOT)}$port"
+        } catch (_: Exception) { "" }
+    }
+
+    /**
+     * URL returned by the farm's pair/exchange endpoint. A pairing link is
+     * untrusted, so the exchange may not move the app to a different origin
+     * than the one the user confirmed; otherwise the confirmed URL is kept.
+     */
+    fun sameOriginUrl(confirmed: String, candidate: String): String {
+        val c = normalizeUrl(candidate)
+        return if (c.isNotEmpty() && originOf(c) == originOf(confirmed)) c else confirmed
+    }
+
     fun isLoopbackHost(host: String): Boolean {
         val h = host.trim('[', ']').lowercase(Locale.ROOT)
         return h == "localhost" || h == "127.0.0.1" || h == "::1"

@@ -122,7 +122,10 @@ settings actions instead of loading the farm dashboard or showing API errors.
 Windows, macOS, and Linux builds have an **Update** button in the companion
 toolbar and **Companion → Check for updates…** in the menu. It checks the latest
 stable GitHub release, downloads the matching installer, and starts the
-platform update flow:
+platform update flow. Before anything is written to disk or run, the installer
+must match its entry in the release's `SHA256SUMS.txt`, and that file must
+carry a valid Ed25519 signature (`SHA256SUMS.sig`) from the release key built
+into the app (`release-signing-public.pem`). Otherwise the update is refused.
 
 - Windows: runs the NSIS setup silently, then closes and reopens the updated app.
 - Linux AppImage: replaces the running AppImage and relaunches.
@@ -287,8 +290,10 @@ either one authenticates the other.
 - The API key is attached by the native shell as a Bearer header/cookie; it is
   never written into the page DOM or URLs.
 - Permissions are origin-scoped and external links open in your browser.
-- Self-signed farm certificates are trusted on first use during login and then
-  pinned; mismatches are rejected.
+- Certificates the OS already trusts are verified normally and not pinned. A
+  self-signed farm certificate is trusted on first use only after you confirm
+  its SHA-256 fingerprint in a dialog (pairing links carry the pin, so they skip
+  the dialog). It is then pinned, and mismatches are rejected.
 - Android uses the farm's normal session cookie and encrypted local storage;
   its deep link carries the one-time pairing code and TLS pin.
 - Prefer Tailscale HTTPS. Do not expose the farm directly to the public
@@ -430,7 +435,7 @@ terminal-agent experience forward.
 
 ## Recent companion capabilities
 
-- HTTPS login-only setup with certificate trust-on-first-use, automatic key
+- HTTPS login-only setup with confirmed certificate trust-on-first-use, automatic key
   fetch, and shared auth with the TUI.
 - HTTPS-aware QR/deep-link pairing with a one-time pairing code and TLS pin.
 - Provider catalog in the farm Harness: Ollama Cloud, OpenRouter, OpenAI,

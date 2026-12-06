@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -50,21 +51,49 @@ class SetupActivity : AppCompatActivity() {
         handleDeepLink(intent)
     }
 
+    // Any web page can open a llamafarm-companion:// link, so a link only
+    // PROPOSES a farm: nothing is saved or contacted until the user confirms
+    // the exact origin (otherwise a link could point the app at a look-alike
+    // farm and collect the password typed into its login page).
     private fun handleDeepLink(intent: Intent?) {
         val data: Uri = intent?.data ?: return
         if (data.scheme != "llamafarm-companion" || data.host != "connect") return
-        val base = normalize(data.getQueryParameter("url").orEmpty())
+        val base = CompanionUtil.normalizeUrl(data.getQueryParameter("url").orEmpty())
+        if (base.isBlank()) {
+            status.text = "Ignored a pairing link with an invalid farm address."
+            return
+        }
+        val origin = CompanionUtil.originOf(base)
+        val current = CompanionUtil.originOf(Prefs.serverUrl)
+        val note = when {
+            current.isEmpty() -> ""
+            current == origin -> "\n\nThis is the farm you are already connected to."
+            else -> "\n\nThis replaces your current farm: $current"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Connect to this farm?")
+            .setMessage("A link asked this app to connect to:\n\n$origin$note\n\n" +
+                "Only continue if you started this pairing yourself, for example " +
+                "by scanning the pairing code shown by your own farm.")
+            .setNegativeButton("Cancel") { _, _ -> status.text = "Pairing link ignored." }
+            .setPositiveButton("Connect") { _, _ -> applyDeepLink(data, base) }
+            .setCancelable(true)
+            .show()
+    }
+
+    private fun applyDeepLink(data: Uri, base: String) {
         val pin = data.getQueryParameter("pin").orEmpty()
         val pair = data.getQueryParameter("pair").orEmpty()
         val key = data.getQueryParameter("key").orEmpty()
         if (pin.isNotBlank()) pendingPin = pin
-        if (base.isNotBlank()) urlField.setText(base)
-        if (pair.isNotBlank() && base.isNotBlank()) {
+        else if (CompanionUtil.originOf(Prefs.serverUrl) != CompanionUtil.originOf(base)) pendingPin = ""
+        urlField.setText(base)
+        if (pair.isNotBlank()) {
             setBusy(true, "Pairing…")
             Thread {
                 try {
                     val d = exchangePair(base, pair)
-                    val gotUrl = d.optString("url", base)
+                    val gotUrl = CompanionUtil.sameOriginUrl(base, d.optString("url", base))
                     val gotKey = d.optString("key", key)
                     val gotPin = d.optString("pin", pin)
                     runOnUiThread {
@@ -80,7 +109,7 @@ class SetupActivity : AppCompatActivity() {
                     runOnUiThread { setBusy(false, e.message ?: "Pairing failed") }
                 }
             }.start()
-        } else if (base.isNotBlank() && key.isNotBlank()) {
+        } else if (key.isNotBlank()) {
             Prefs.serverUrl = base
             Prefs.apiKey = key
             Prefs.tlsPin = pendingPin
@@ -174,6 +203,26 @@ class SetupActivity : AppCompatActivity() {
         } catch (_: Exception) { "" }
     }
 
+    /** Blocks the calling (network) thread until the user answers. */
+    private fun confirmFingerprint(host: String, pin: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        val fp = pin.uppercase().chunked(2).joinToString(":")
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Trust this farm's certificate?")
+                .setMessage("First secure connection to $host.\n\nCheck that this " +
+                    "fingerprint matches the one your farm shows before trusting it:" +
+                    "\n\nSHA-256 $fp")
+                .setNegativeButton("Cancel") { _, _ -> latch.countDown() }
+                .setPositiveButton("Trust") { _, _ -> ok = true; latch.countDown() }
+                .setOnCancelListener { latch.countDown() }
+                .show()
+        }
+        latch.await(5, java.util.concurrent.TimeUnit.MINUTES)
+        return ok
+    }
+
     private data class Resp(val code: Int, val setCookie: String? = null,
                             val body: String? = null)
 
@@ -190,6 +239,13 @@ class SetupActivity : AppCompatActivity() {
                     val leaf = certs?.firstOrNull() ?: throw java.security.cert.CertificateException("no certificate")
                     val got = CompanionUtil.certPin(leaf)
                     if (pendingPin.isBlank()) {
+                        // First use of a self-signed farm cert: the user must
+                        // confirm the fingerprint (shown by the farm) before
+                        // it is pinned; silently pinning trusted whoever
+                        // answered the first connection.
+                        if (!confirmFingerprint(URL(url).host, got)) {
+                            throw java.security.cert.CertificateException("certificate not trusted")
+                        }
                         pendingPin = got
                         Prefs.tlsPin = got
                     } else if (!CompanionUtil.matchesPin(CompanionUtil.normalizePin(pendingPin), got)) {

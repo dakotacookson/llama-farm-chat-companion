@@ -96,11 +96,35 @@ checked in all affected repos; commit/push each repo separately.
   headers, and endpoint paths compatible.
 - **Board/agent lifecycle:** auto-dispatch, dependency gating, and restart
   resume are server-side. Do not add client-side schedulers or local state.
+  The one exception is the local Harness (below): it is the farm app itself,
+  run on this computer. The Electron client still holds no Harness state.
 - **Endpoints:** `/api/addons/agents`, `/agents`, `/agents/k/<derived>`,
   `/api/assistant/board*`, `/api/assistant/agents*` are farm contracts. Keep
   auth/cookies and URL paths unchanged unless the farm migrates them.
 - **Performance:** board agents may run heavy commands on the farm. Keep the
   companion UI responsive; no extra polling or duplicated Harness streams.
+
+## Standalone / local Harness (SPEC-COMPANION-STANDALONE-MODE-001)
+
+- *Use locally* runs the farm app as a loopback sidecar
+  (`FARM_MODE=standalone`). `desktop/lib/standalone.js` resolves it in this
+  order: `LLAMA_FARM_SIDECAR`, then bundled `<resources>/sidecar/llama-farm`,
+  then a sibling `../Llama-RPC-Farm` checkout containing `src/standalone.py`.
+  It attaches through `standalone-runtime.json` in the data dir, so the TUI
+  (`lrf --local`) and this app share one profile and one sidecar.
+- All Harness data (chats, memory, boards, automations, providers) lives in
+  the sidecar's data dir, never in Electron's `userData`. The companion
+  keeps only connection preferences there.
+- Signing in from local mode with *Keep working on this computer and sync*
+  pairs the sidecar (`POST /api/standalone/sync/pair`) and stays local. The
+  sidecar's worker syncs with `POST /api/assistant/sync` on the farm: newest
+  change wins, and the loser is kept as a conflict copy. Do not add a second
+  sync path in the client.
+- A sidecar this app started is stopped on quit; one the TUI started is not.
+- Packaging: `npm run stage:sidecar` (from the farm's
+  `packaging/sidecar.spec` build), then `npm run dist`. Installers without it
+  still work.
+- Android standalone: `docs/specs/android-standalone.md` (draft, spike first).
 
 ## Desktop plugins
 

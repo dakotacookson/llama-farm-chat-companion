@@ -228,7 +228,7 @@ def child_env(exe: str) -> dict:
     return env
 
 
-def farm_mcp_server(key: str, port: str = "") -> list:
+def farm_mcp_server(key: str, port: str = "", chat_id: str = "") -> list:
     """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only).
 
     Defaults to the plain addon listener's ACTUAL port: a standalone sidecar
@@ -243,11 +243,15 @@ def farm_mcp_server(key: str, port: str = "") -> list:
             port = str(plain_http.port())
         except Exception:
             port = "8198"
+    headers = [{"name": "Authorization", "value": "Bearer " + key}]
+    cid = str(chat_id or "").strip()[:120]
+    if cid:
+        headers.append({"name": "X-Farm-Chat", "value": cid})
     return [{
         "type": "http",
         "name": "farm",
         "url": f"http://127.0.0.1:{port}/mcp",
-        "headers": [{"name": "Authorization", "value": "Bearer " + key}],
+        "headers": headers,
     }]
 
 

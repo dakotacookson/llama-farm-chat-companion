@@ -1734,6 +1734,15 @@ main {
 }
 .chat-assistant > .chat-reasoning,
 .chat-answer { animation: asstMagicIn .38s cubic-bezier(.2,.8,.2,1) both; }
+.chat-answer table, .chat-msg table {
+  width: 100%; max-width: 100%; table-layout: auto; font-size: 12px;
+}
+.chat-answer th, .chat-answer td,
+.chat-msg th, .chat-msg td {
+  padding: 4px 6px; white-space: normal; overflow-wrap: anywhere;
+  word-break: break-word; vertical-align: top;
+}
+.chat-answer pre, .chat-msg pre { max-width: 100%; }
 .chat-assistant > .chat-answer,
 .chat-assistant > .md-block,
 .chat-assistant > .asst-plain { margin: 0; }

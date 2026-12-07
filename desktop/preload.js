@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('companion', {
   runUpdate: () => ipcRenderer.invoke('update:run'),
   installHarness: () => ipcRenderer.invoke('harness:install'),
   logout: () => ipcRenderer.invoke('app:logout'),
+  switchMode: (m) => ipcRenderer.invoke('mode:switch', m),
   onState: (cb) => {
     const handler = (_e, state) => { try { cb(state); } catch (_) {} };
     ipcRenderer.on('app:state', handler);

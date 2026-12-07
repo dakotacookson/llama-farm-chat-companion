@@ -1,4 +1,17 @@
-# AGENTS.md — Llama RPC Farm
+# AGENTS.md — Local mode (the Harness on this computer)
+
+> **Read `agents/local-mode/SKILL.md` first.** This folder is the local mode of
+> the Llama Farm Harness app: the Harness service, web UI and TUI that run on
+> the user's own computer, **offline-first**. Do not add online features here
+> (farm sign-in/sync, SSO, telemetry, remote fleets, LAN listeners). The farm
+> itself lives in `../Llama-RPC-Farm` and is never changed from this repo.
+>
+> This code started as a copy of the farm. The rest of this file and the other
+> `agents/<area>/SKILL.md` guides are the farm's; they still describe how the
+> shared code works, but wherever they mention fleets, machines, grants, sync,
+> the gateway or peers, that part does not apply to local mode.
+
+# (farm guide, kept for reference) Llama RPC Farm
 
 Guidance for AI coding agents working in this repo. Only non-obvious, verified facts.
 

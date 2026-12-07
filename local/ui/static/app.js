@@ -16408,3 +16408,14 @@ document.addEventListener("click", async (e) => {
     toast("Omni settings: " + (err.message || err), "bad");
   }
 });
+
+
+// Desktop app: offer the switch back to farm mode (the two modes share nothing;
+// the app asks to confirm, then restarts).
+(() => {
+  const sw = window.companionLocal && window.companionLocal.switchMode;
+  const row = document.getElementById("asst-mode-switch");
+  if (!row || typeof sw !== "function") return;
+  row.hidden = false;
+  document.getElementById("asst-mode-farm")?.addEventListener("click", () => sw("farm"));
+})();

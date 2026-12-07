@@ -55,6 +55,7 @@ $('workspaceBrowse').addEventListener('click', async () => {
 });
 $('login').addEventListener('click', login);
 $('noauth').addEventListener('click', noauth);
+$('useLocal').addEventListener('click', () => window.companion.switchMode('local'));
 $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
 
 async function refreshNode() {

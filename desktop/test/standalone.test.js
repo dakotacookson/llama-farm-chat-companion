@@ -152,7 +152,7 @@ test('attach without a sidecar explains how to get one', async () => {
 });
 
 test('main-local.js never saves the per-launch sidecar URL', () => {
-  const js = fs.readFileSync(path.join(__dirname, '..', 'main-local.js'), 'utf8');
+  const js = fs.readFileSync(path.join(__dirname, '..', 'main-local.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(js, /function writeConfig\(cfg\) \{\n  cfg = Object.assign\(\{\}, cfg\);\n  delete cfg.url;/);
   assert.doesNotMatch(js, /farm sign-in|login\(base|pairBackground|syncNow/);
 });
@@ -190,7 +190,7 @@ test('stage-sidecar copies the one-folder build and requires the executable', ()
   fs.writeFileSync(path.join(from, '_internal', 'licenses', 'THIRD_PARTY_NOTICES.txt'), 'x');
   const r = stage({ from, to, platform: 'linux', log: () => {} });
   assert.equal(r.notices, true);
-  assert.ok(fs.statSync(r.exe).mode & 0o100, 'executable');
+  if (process.platform !== 'win32') assert.ok(fs.statSync(r.exe).mode & 0o100, 'executable');
   const spec = sa.resolveSidecar({ env: {}, resourcesPath: path.dirname(to), appDir: '/nonexistent', platform: 'linux' });
   assert.equal(spec.argv[0], r.exe, 'the packaged app resolves the staged sidecar');
 });

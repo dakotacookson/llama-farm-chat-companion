@@ -186,7 +186,9 @@ async function handlePairUrl(raw) {
   if (p.url && p.key) {
     try {
       applyCertificatePin(p.url, p.pin || "");
-      writeConfig(Object.assign({}, old, {
+      // re-read: the confirm dialog may have been open a while, and a copy
+      // taken before it would undo anything saved meanwhile
+      writeConfig(Object.assign({}, readConfig(), {
         url: p.url,
         pin_sha256: p.pin || (target.sameFarm ? old.pin_sha256 : '') || '',
         authMode: 'key',
@@ -219,7 +221,7 @@ function notificationList() {
 function notificationSave(items) {
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    fs.writeFileSync(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
+    writeFileAtomic(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
   } catch (_) {}
   try {
     if (win && !win.isDestroyed()) win.webContents.send('app:notifications', notificationList());
@@ -260,6 +262,16 @@ function readConfig() {
 function savedConfig() {
   return readJsonFile(userPath('config.json'), {});
 }
+// Write a file all at once: a temp file renamed over the target, so a crash
+// or forced quit mid-write never leaves a torn config (which reads as "no
+// config" and drops the user back to login) and another process (the CLI
+// harness reading auth.json) never sees half a file.
+function writeFileAtomic(file, data, opts) {
+  const tmp = file + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, data, opts);
+  try { fs.renameSync(tmp, file); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch (_) {} throw e; }
+}
 function writeConfig(cfg) {
   if (localConn) {
     // keep the saved farm connection; only preferences change while local
@@ -271,7 +283,7 @@ function writeConfig(cfg) {
   }
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2));
+    writeFileAtomic(userPath('config.json'), JSON.stringify(cfg, null, 2));
   } catch (_) {}
 }
 function harnessIdentity() {
@@ -320,7 +332,7 @@ function writeSharedAuth(base, key, pin) {
   if (!p || !key || localConn) return;
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify({
+    writeFileAtomic(p, JSON.stringify({
       url: normalizeUrl(base), key, pin_sha256: String(pin || ''),
       updated: new Date().toISOString(),
     }, null, 2), { mode: 0o600 });
@@ -849,7 +861,7 @@ async function loginAndSync(base, username, password, pin) {
     const cfg = savedConfig();
     Object.assign(cfg, { url: base, authMode: 'key', key: encryptKey(key),
       pin_sha256: usePin, mode: 'local' });
-    try { fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2)); } catch (_) {}
+    try { writeFileAtomic(userPath('config.json'), JSON.stringify(cfg, null, 2)); } catch (_) {}
     showFarm(localConn.url);
     return { ok: true, synced: true, message: 'Connected. Syncing with ' + host + ' in the background.' };
   } catch (e) {
@@ -2185,7 +2197,7 @@ function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   try {
     const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
-    fs.writeFileSync(userPath('window-state.json'), JSON.stringify({
+    writeFileAtomic(userPath('window-state.json'), JSON.stringify({
       x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized(),
     }));
   } catch (_) {}

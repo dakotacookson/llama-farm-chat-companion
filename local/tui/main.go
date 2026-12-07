@@ -87,6 +87,17 @@ func main() {
 	if code, handled := dispatch(os.Args[0], os.Args[1:]); handled {
 		os.Exit(code)
 	}
+	// lrf follows the app's mode: farm runs the farm TUI, local runs this
+	// one. /mode in either TUI saves the other mode and quits back here, and
+	// this loop opens the other TUI, so switching back and forth never nests
+	// one TUI inside another. harness-local (not lrf) starts in local mode.
+	// In farm mode the arguments are the farm TUI's, passed through unparsed.
+	if invokedAsLrf(os.Args[0]) && readMode() != modeLocal {
+		if code := runFarmTUI(os.Args[1:]); code != modeSwitchExit {
+			os.Exit(code)
+		}
+		os.Args = os.Args[:1]
+	}
 	c := loadFileConfig()
 	chat := flag.String("chat", c.Chat, "chat id to open")
 	model := flag.String("model", c.Model, "chat model id")
@@ -114,30 +125,14 @@ func main() {
 		saveFileConfig(fileConfig{Chat: *chat, Model: *model, Theme: c.Theme, ThemeMode: c.ThemeMode})
 	}
 
-	// lrf follows the app's mode: farm runs the farm TUI, local runs this
-	// one. /mode in either TUI saves the other mode and quits back here, and
-	// this loop opens the other TUI, so switching back and forth never nests
-	// one TUI inside another. harness-local (not lrf) starts in local mode.
-	mode := modeLocal
-	if invokedAsLrf(os.Args[0]) && readMode() != modeLocal {
-		mode = modeFarm
-	}
-	farmArgs := os.Args[1:]
 	for {
-		if mode == modeFarm {
-			code := runFarmTUI(farmArgs)
-			if code != modeSwitchExit {
-				os.Exit(code)
-			}
-			mode, farmArgs = modeLocal, nil
-			continue
-		}
 		if runLocal(&c, *chat, *model) != modeFarm {
 			return
 		}
-		mode = modeFarm
-		// the farm TUI gets no local chat/model flags
-		farmArgs = nil
+		// /mode farm: the farm TUI, then back to local if it switches again
+		if code := runFarmTUI(nil); code != modeSwitchExit {
+			os.Exit(code)
+		}
 	}
 }
 

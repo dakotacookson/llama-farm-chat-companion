@@ -83,8 +83,7 @@ func saveFileConfig(c fileConfig) {
 }
 
 func main() {
-	// lrf follows the app's mode (mode.go): farm runs the farm TUI; also
-	// `lrf mode farm|local`
+	// `lrf mode [farm|local]` shows or sets the mode (mode.go)
 	if code, handled := dispatch(os.Args[0], os.Args[1:]); handled {
 		os.Exit(code)
 	}
@@ -99,36 +98,75 @@ func main() {
 		fmt.Println(ui.RenderHelp())
 		return
 	}
-
-	// The TUI only talks to the local Harness on this computer: attach to the
-	// running app (or start it) through its runtime file, like the desktop
-	// app does. No farm, no sign-in.
-	fmt.Println("starting the local Harness…")
-	ctx, cancel := context.WithTimeout(context.Background(), sidecarStartWait+10*time.Second)
-	url, key, err := attachStandalone(ctx)
-	cancel()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "harness:", err)
-		os.Exit(1)
-	}
 	if *check {
+		url, key, err := attachLocal()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "harness:", err)
+			os.Exit(1)
+		}
 		cl := api.New(url, key)
 		var out map[string]any
-		err := cl.Get(context.Background(), "/api/version", &out)
+		err = cl.Get(context.Background(), "/api/version", &out)
 		fmt.Printf("url=%s key=%t err=%v out=%v\n", url, key != "", err, out)
 		return
 	}
 	if *save {
 		saveFileConfig(fileConfig{Chat: *chat, Model: *model, Theme: c.Theme, ThemeMode: c.ThemeMode})
 	}
+
+	// lrf follows the app's mode: farm runs the farm TUI, local runs this
+	// one. /mode in either TUI saves the other mode and quits back here, and
+	// this loop opens the other TUI, so switching back and forth never nests
+	// one TUI inside another. harness-local (not lrf) starts in local mode.
+	mode := modeLocal
+	if invokedAsLrf(os.Args[0]) && readMode() != modeLocal {
+		mode = modeFarm
+	}
+	farmArgs := os.Args[1:]
+	for {
+		if mode == modeFarm {
+			code := runFarmTUI(farmArgs)
+			if code != modeSwitchExit {
+				os.Exit(code)
+			}
+			mode, farmArgs = modeLocal, nil
+			continue
+		}
+		if runLocal(&c, *chat, *model) != modeFarm {
+			return
+		}
+		mode = modeFarm
+		// the farm TUI gets no local chat/model flags
+		farmArgs = nil
+	}
+}
+
+func attachLocal() (string, string, error) {
+	// The TUI only talks to the local Harness on this computer: attach to the
+	// running app (or start it) through its runtime file, like the desktop
+	// app does. No farm, no sign-in.
+	fmt.Println("starting the local Harness…")
+	ctx, cancel := context.WithTimeout(context.Background(), sidecarStartWait+10*time.Second)
+	defer cancel()
+	return attachStandalone(ctx)
+}
+
+// runLocal runs the local TUI once and returns the mode /mode switched to
+// ("" when the user just quit).
+func runLocal(c *fileConfig, chat, model string) string {
+	url, key, err := attachLocal()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "harness:", err)
+		os.Exit(1)
+	}
 	tuiModel := ui.New(ui.Options{
-		URL: url, Key: key, Chat: *chat, Model: *model,
+		URL: url, Key: key, Chat: chat, Model: model,
 		Theme: c.Theme, ThemeMode: c.ThemeMode,
 		// reattach (or restart) the local Harness if it went away
 		StartLocal: attachStandalone,
 		SaveTheme: func(theme, mode string) {
 			c.Theme, c.ThemeMode = theme, mode
-			saveFileConfig(fileConfig{Chat: *chat, Model: *model, Theme: theme, ThemeMode: mode})
+			saveFileConfig(fileConfig{Chat: chat, Model: model, Theme: theme, ThemeMode: mode})
 		},
 		LoadOutbox: loadOutbox,
 		SaveOutbox: saveOutbox,
@@ -152,11 +190,11 @@ func main() {
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
 	if m, ok := final.(*ui.Model); ok {
 		if m.SwitchedTo() == modeFarm {
-			// /mode farm: hand the terminal to the farm TUI right away
-			os.Exit(runFarmTUI(nil))
+			return modeFarm
 		}
 		if cmd := m.ExitResumeCommand(); cmd != "" {
 			fmt.Println("\nResume this chat: " + cmd)
 		}
 	}
+	return ""
 }

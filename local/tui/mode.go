@@ -8,10 +8,10 @@ package main
 //         installed beside it (`harness`), passing the arguments through
 //   local -> runs this local TUI
 //
-// `lrf mode [farm|local]` shows or sets the mode from any terminal (also when
-// the farm TUI is the one that opens), and /mode does the same inside the
-// local TUI. The app reads the mode when it starts, so a running app window
-// switches on its next start.
+// `lrf mode [farm|local]` shows or sets the mode from any terminal. /mode in
+// either TUI saves the other mode and quits back to lrf's loop (main.go),
+// which opens the other TUI, so switching never nests TUIs. The app reads the
+// mode when it starts, so a running app window switches on its next start.
 
 import (
 	"encoding/json"
@@ -27,6 +27,10 @@ import (
 const (
 	modeFarm  = "farm"
 	modeLocal = "local"
+	// modeSwitchExit: the farm TUI exits with this after /mode local when
+	// LRF_LAUNCHER=1 (started by this loop), instead of starting
+	// harness-local itself, so the loop opens the local TUI in its place.
+	modeSwitchExit = 75
 )
 
 func modeFile() string {
@@ -111,6 +115,7 @@ func runFarmTUI(args []string) int {
 		return 1
 	}
 	cmd := exec.Command(p, args...)
+	cmd.Env = append(os.Environ(), "LRF_LAUNCHER=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
@@ -133,8 +138,8 @@ func modeLabel(m string) string {
 	return "farm (not chosen yet; the app starts in farm mode)"
 }
 
-// dispatch handles `lrf mode ...` and, when started as lrf in farm mode, runs
-// the farm TUI. It returns (exit code, true) when it handled the run.
+// dispatch handles `lrf mode ...`; it returns (exit code, true) when it
+// handled the run.
 func dispatch(arg0 string, args []string) (int, bool) {
 	if len(args) > 0 && args[0] == "mode" {
 		if len(args) == 1 {
@@ -150,9 +155,6 @@ func dispatch(arg0 string, args []string) (int, bool) {
 		fmt.Println("mode:", modeLabel(want))
 		fmt.Println("run lrf to open it. The app window switches the next time it starts.")
 		return 0, true
-	}
-	if invokedAsLrf(arg0) && readMode() != modeLocal {
-		return runFarmTUI(args), true
 	}
 	return 0, false
 }

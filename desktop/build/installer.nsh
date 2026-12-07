@@ -20,10 +20,21 @@
   Pop $0
 !macroend
 
+; An open app window locks its own files too: an upgrade run while it was
+; open finished "successfully" yet left the old build in place. Close the
+; installed app (only the copy in an install folder) before copying files.
+!macro _stopApp
+  DetailPrint "Closing Llama Farm Harness if it is open..."
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process -Name 'Llama Farm Harness' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '*\Llama Farm Harness\Llama Farm Harness.exe' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800"`
+  Pop $0
+!macroend
+
 !macro customInit
+  !insertmacro _stopApp
   !insertmacro _stopLocalHarness
 !macroend
 
 !macro customUnInit
+  !insertmacro _stopApp
   !insertmacro _stopLocalHarness
 !macroend

@@ -172,12 +172,15 @@ function renderState() {
   if (m === 'connected') {
     // fallback = the farm dropped and we kept going locally
     const fb = !!(state.local && state.fallback);
-    $('tbMode').textContent = fb ? 'Back to farm' : (state.local ? 'Connect to a farm' : 'Use locally');
-    $('tbMode').dataset.mode = fb ? 'fallback' : (state.local ? 'local' : 'farm');
+    // While the farm is unreachable the button opens the farm login (URL
+    // prefilled), e.g. to switch https <-> http after a farm TLS change.
+    $('tbMode').textContent = fb ? (state.farmBack ? 'Back to farm' : 'Farm settings…')
+      : (state.local ? 'Connect to a farm' : 'Use locally');
+    $('tbMode').dataset.mode = fb ? (state.farmBack ? 'fallback' : 'local') : (state.local ? 'local' : 'farm');
     $('tbMode').classList.toggle('attention', fb && !!state.farmBack);
-    $('tbMode').disabled = fb && !state.farmBack;
+    $('tbMode').disabled = false;
     $('tbMode').title = fb ? (state.farmBack ? 'The farm is reachable again. Your local changes sync before switching.'
-      : 'Waiting for the farm to come back. You keep working locally; changes sync automatically.')
+      : 'The farm is not answering; you keep working locally and changes sync when it is back. Open the farm login to check the URL (https/http).')
       : 'Switch between this computer and a farm';
     $('tbHost').textContent = state.host || state.url || '';
     $('tbStatus').textContent = state.loading ? 'Loading…'

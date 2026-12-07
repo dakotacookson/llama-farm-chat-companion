@@ -67,6 +67,12 @@ let farmWatchTimer = null;
 let farmTicking = false;
 let pendingChatId = '';      // chat to reopen after a local <-> farm switch
 function hybridEnabled() { return savedConfig().hybrid !== false; }
+function hostPort(u) {
+  try {
+    const x = new URL(String(u || ''));
+    return x.hostname + ':' + (x.port || '8199');
+  } catch (_) { return ''; }
+}
 const SERVICE_MODE = process.argv.includes('--service') ||
   process.env.COMPANION_SERVICE === '1';
 const HIDDEN_START = process.argv.includes('--hidden');
@@ -751,7 +757,7 @@ function sidecarSpec() {
 async function startLocal({ persist = true, syncFirst = true } = {}) {
   if (localStarting) return localStarting;
   const gen = localGen;
-  localStarting = (async () => {
+  const run = (async () => {
     if (localConn) { showFarm(localConn.url); return { ok: true }; }
     // A user switch from a reachable farm: pull the latest first (bounded),
     // so the chat they were in is there. A fallback skips this (farm is gone).
@@ -815,10 +821,13 @@ async function startLocal({ persist = true, syncFirst = true } = {}) {
       else showError(message);
       return { ok: false, message };
     } finally {
-      localStarting = null;
       if (currentState.mode === 'setup') sendState({ localStarting: false });
     }
   })();
+  // Cleared on every path, early returns included: a stale settled promise
+  // here made every later "Use locally" return at once and do nothing.
+  localStarting = run.finally(() => { if (localStarting === guarded) localStarting = null; });
+  const guarded = localStarting;
   if (currentState.mode === 'setup') sendState({ localStarting: true });
   return localStarting;
 }
@@ -923,10 +932,16 @@ async function pairBackgroundOnce(base, key, pin) {
   if (st && st.paired) {
     if (normalizeUrl(st.farm_url) === normalizeUrl(base)) {
       standalone.syncNow(conn).catch(() => {});
-    } else {
-      debugLog('local profile is paired with ' + st.farm_url + '; not re-pairing with ' + base);
+      return;
     }
-    return;
+    if (hostPort(st.farm_url) !== hostPort(base)) {
+      debugLog('local profile is paired with ' + st.farm_url + '; not re-pairing with ' + base);
+      return;
+    }
+    // same farm, scheme changed (its HTTPS was switched on/off): move the
+    // pairing to the new URL so sync keeps working
+    debugLog('farm URL changed ' + st.farm_url + ' -> ' + base + '; re-pairing');
+    await standalone.call(conn, 'DELETE', '/api/standalone/sync', null, 5000);
   }
   const r = await standalone.pair(conn, { url: base, key, pin: pin || '' });
   debugLog('background pair ' + base + ': ' + (r.ok ? 'ok' : r.message));

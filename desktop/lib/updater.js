@@ -124,7 +124,15 @@ function releaseVersion(release) {
     .replace(/^stage-/, "").replace(/^release-/, "").replace(/^v/, "");
 }
 
+function isLocalBuild() {
+  try { return require("../package.json").localBuild === true; } catch (_) { return false; }
+}
+
 async function check(current, channel = "stable") {
+  if (isLocalBuild()) {
+    return { ok: false, error: "This is a local test build (build-local), so it does not update itself. "
+      + "Install a release build to get updates." };
+  }
   const rel = await latestRelease(channel);
   if (!rel) return { ok: false, error: "No release found" };
   const latest = releaseVersion(rel);

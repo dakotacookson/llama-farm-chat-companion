@@ -88,6 +88,7 @@ try {
   Push-Location $Desk
   Run 'node' @('scripts\stage-sidecar.js', '--from', (Join-Path $Farm 'build\dist\sidecar'))
   if (-not (Test-Path 'node_modules')) { Run 'npm.cmd' @('ci', '--no-audit', '--no-fund') }
+  $env:LLAMA_LOCAL_BUILD = '1'
   Run 'npx.cmd' @('electron-builder', '--config', 'electron-builder.config.js', '--win', 'nsis', '--publish', 'never')
   Pop-Location
 

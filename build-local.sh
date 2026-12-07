@@ -77,6 +77,6 @@ if [ "$OS" = darwin ] && [ -z "${CSC_LINK:-}${CSC_NAME:-}" ]; then
 fi
 node scripts/stage-sidecar.js --from "$LOCAL/build/dist/sidecar"
 [ -d node_modules ] || npm ci --no-audit --no-fund
-npx electron-builder --config electron-builder.config.js $TARGET --publish never
+LLAMA_LOCAL_BUILD=1 npx electron-builder --config electron-builder.config.js $TARGET --publish never
 step "Done"
 ls -1 "$DESK/dist" | grep -Ei '\.(AppImage|deb|dmg|zip)$' || true

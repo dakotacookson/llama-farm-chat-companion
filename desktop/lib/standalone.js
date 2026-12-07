@@ -40,6 +40,15 @@ function readRuntime(dir) {
   return r;
 }
 
+// Sync control token: only the companion may pair/unpair the local profile
+// with a farm (the Harness web page holds the launch token, never this one).
+// Generated at spawn, published by the sidecar in its 0600 runtime file.
+function controlToken(conn, dir = dataDir()) {
+  if (conn && conn.control) return conn.control;
+  const r = readRuntime(dir);
+  return r && conn && r.url === conn.url && r.control ? String(r.control) : '';
+}
+
 // Only plain http on a loopback host is ever trusted as the sidecar.
 function isLoopbackHttp(url) {
   try {
@@ -77,7 +86,7 @@ function pair(conn, { url, key, pin = '' }, timeoutMs = 30000) {
       req = http.request(String(conn.url).replace(/\/+$/, '') + '/api/standalone/sync/pair', {
         method: 'POST', timeout: timeoutMs,
         headers: { Authorization: 'Bearer ' + conn.token, 'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body) },
+          'Content-Length': Buffer.byteLength(body), 'X-Companion-Control': controlToken(conn) },
       }, (res) => {
         let text = '';
         res.setEncoding('utf8');
@@ -103,6 +112,8 @@ function call(conn, method, apiPath, body = null, timeoutMs = 30000) {
     if (!conn || !isLoopbackHttp(conn.url)) { resolve({ status: 0, data: null }); return; }
     const payload = body == null ? null : JSON.stringify(body);
     const headers = { Authorization: 'Bearer ' + conn.token };
+    const ctl = controlToken(conn);
+    if (ctl) headers['X-Companion-Control'] = ctl;
     if (payload != null) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = Buffer.byteLength(payload);
@@ -241,6 +252,7 @@ async function attach({ dir = dataDir(), spec = null, timeoutMs = START_TIMEOUT_
     cwd: spec.cwd || undefined,
     env: Object.assign({}, process.env, {
       FARM_MODE: 'standalone', LLAMA_FARM_DATA_DIR: dir, FARM_STANDALONE_TOKEN: token,
+      FARM_STANDALONE_CONTROL: crypto.randomBytes(32).toString('base64url'),
     }),
     stdio: ['ignore', out, out],
     windowsHide: true,
@@ -291,5 +303,5 @@ function stop(child) {
 module.exports = {
   RUNTIME_FILE, SIDECAR_FILE, EXIT_ALREADY_RUNNING,
   dataDir, readRuntime, isLoopbackHttp, probe, resolveSidecar, writeSidecarSpec, attach, stop, pair,
-  isStale, call, syncStatus, syncNow,
+  isStale, call, syncStatus, syncNow, controlToken,
 };

@@ -96,6 +96,49 @@ function pair(conn, { url, key, pin = '' }, timeoutMs = 30000) {
   });
 }
 
+// Small JSON call to the local Harness API with its launch token.
+// Resolves {status, data}; status 0 means it could not be reached.
+function call(conn, method, apiPath, body = null, timeoutMs = 30000) {
+  return new Promise((resolve) => {
+    if (!conn || !isLoopbackHttp(conn.url)) { resolve({ status: 0, data: null }); return; }
+    const payload = body == null ? null : JSON.stringify(body);
+    const headers = { Authorization: 'Bearer ' + conn.token };
+    if (payload != null) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+    let req;
+    try {
+      req = http.request(String(conn.url).replace(/\/+$/, '') + apiPath,
+        { method, headers, timeout: timeoutMs }, (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => { text += c; });
+          res.on('end', () => {
+            let data = null;
+            try { data = JSON.parse(text || 'null'); } catch (_) {}
+            resolve({ status: res.statusCode || 0, data });
+          });
+        });
+    } catch (_) { resolve({ status: 0, data: null }); return; }
+    req.on('timeout', () => { req.destroy(); resolve({ status: 0, data: null }); });
+    req.on('error', () => resolve({ status: 0, data: null }));
+    req.end(payload == null ? undefined : payload);
+  });
+}
+
+// Sync state of the local profile: {paired, farm_url, last, pending, ...}.
+async function syncStatus(conn) {
+  const r = await call(conn, 'GET', '/api/standalone/sync', null, 10000);
+  return r.status === 200 && r.data ? r.data : null;
+}
+
+// Push and pull with the paired farm now (no-op error when unpaired).
+async function syncNow(conn, timeoutMs = 60000) {
+  const r = await call(conn, 'POST', '/api/standalone/sync/now', null, timeoutMs);
+  return { ok: r.status === 200, status: r.status, data: r.data };
+}
+
 function exists(p) {
   try { fs.accessSync(p); return true; } catch (_) { return false; }
 }
@@ -248,5 +291,5 @@ function stop(child) {
 module.exports = {
   RUNTIME_FILE, SIDECAR_FILE, EXIT_ALREADY_RUNNING,
   dataDir, readRuntime, isLoopbackHttp, probe, resolveSidecar, writeSidecarSpec, attach, stop, pair,
-  isStale,
+  isStale, call, syncStatus, syncNow,
 };

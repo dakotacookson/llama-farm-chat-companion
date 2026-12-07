@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('companion', {
   reload: () => ipcRenderer.invoke('app:reload'),
   openSetup: (tab) => ipcRenderer.invoke('app:open-setup', tab),
   useLocal: (harness, workspace) => ipcRenderer.invoke('setup:local', { harness, workspace }),
+  backToFarm: () => ipcRenderer.invoke('mode:back-to-farm'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openTheme: () => ipcRenderer.invoke('app:open-theme'),
   notifications: () => ipcRenderer.invoke('notifications:list'),

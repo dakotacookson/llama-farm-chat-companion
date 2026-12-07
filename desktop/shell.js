@@ -170,10 +170,19 @@ function renderState() {
     $('tbDot').classList.remove('on');
   }
   if (m === 'connected') {
-    $('tbMode').textContent = state.local ? 'Connect to a farm' : 'Use locally';
-    $('tbMode').dataset.mode = state.local ? 'local' : 'farm';
+    // fallback = the farm dropped and we kept going locally
+    const fb = !!(state.local && state.fallback);
+    $('tbMode').textContent = fb ? 'Back to farm' : (state.local ? 'Connect to a farm' : 'Use locally');
+    $('tbMode').dataset.mode = fb ? 'fallback' : (state.local ? 'local' : 'farm');
+    $('tbMode').classList.toggle('attention', fb && !!state.farmBack);
+    $('tbMode').disabled = fb && !state.farmBack;
+    $('tbMode').title = fb ? (state.farmBack ? 'The farm is reachable again. Your local changes sync before switching.'
+      : 'Waiting for the farm to come back. You keep working locally; changes sync automatically.')
+      : 'Switch between this computer and a farm';
     $('tbHost').textContent = state.host || state.url || '';
-    $('tbStatus').textContent = state.loading ? 'Loading…' : (state.local ? 'Running' : 'Connected');
+    $('tbStatus').textContent = state.loading ? 'Loading…'
+      : fb ? (state.farmBack ? 'Farm is back · syncing' : 'Farm offline · working locally')
+      : (state.local ? 'Running' : 'Connected');
     $('tbDot').classList.toggle('on', !state.loading);
     if (state.accent) document.documentElement.style.setProperty('--accent', state.accent);
     if (state.view) setView(state.view);
@@ -307,6 +316,12 @@ if (tbUpdate) tbUpdate.addEventListener('click', async () => {
 // Toolbar: switch between this computer (local) and a farm at any time.
 $('tbMode').addEventListener('click', async () => {
   const b = $('tbMode');
+  if (b.dataset.mode === 'fallback') {
+    b.disabled = true;
+    b.textContent = 'Syncing…';
+    try { await window.companion.backToFarm(); } finally { b.disabled = false; }
+    return;
+  }
   if (b.dataset.mode === 'local') {
     window.companion.openSetup('connect');
     return;

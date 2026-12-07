@@ -110,6 +110,23 @@ test('attach replaces a sidecar left running from an older install', async () =>
   }
 });
 
+test('syncStatus / syncNow talk to the local Harness with its token', async () => {
+  const dir = tmp();
+  const conn = await sa.attach({ dir, spec: { argv: [process.execPath, FAKE], cwd: '', source: 'checkout' }, timeoutMs: 15000 });
+  try {
+    const st = await sa.syncStatus(conn);
+    assert.equal(st.paired, true);
+    assert.equal(st.syncs, 0);
+    const r = await sa.syncNow(conn);
+    assert.equal(r.ok, true);
+    assert.equal((await sa.syncStatus(conn)).syncs, 1);
+    assert.equal(await sa.syncStatus({ url: conn.url, token: 'wrong' }), null);
+    assert.equal(await sa.syncStatus({ url: 'http://example.com:1', token: 'x' }), null, 'never off loopback');
+  } finally {
+    sa.stop(conn.child);
+  }
+});
+
 test('attach adopts a sidecar another client won the race for (exit 3)', async () => {
   const dir = tmp();
   const srv = http.createServer((req, res) => {

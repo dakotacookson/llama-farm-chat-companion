@@ -52,6 +52,9 @@ let pendingPair = null;
 let localConn = null;
 let localChild = null;
 let localStarting = null;
+// Bumped whenever the user leaves local mode; a local start that began under
+// an older generation must not take the window back when it finishes.
+let localGen = 0;
 const SERVICE_MODE = process.argv.includes('--service') ||
   process.env.COMPANION_SERVICE === '1';
 const HIDDEN_START = process.argv.includes('--hidden');
@@ -718,10 +721,30 @@ function sidecarSpec() {
 }
 async function startLocal() {
   if (localStarting) return localStarting;
+  const gen = localGen;
   localStarting = (async () => {
     if (localConn) { showFarm(localConn.url); return { ok: true }; }
     try {
       const conn = await standalone.attach({ spec: sidecarSpec(), log: debugLog });
+      if (gen !== localGen) {
+        // the user switched to a farm while the local Harness was starting
+        debugLog('local start superseded by a farm connection; stopping it');
+        if (conn.child) standalone.stop(conn.child);
+        return { ok: false, cancelled: true, message: 'Switched to a farm' };
+      }
+      // Re-attaching to the sidecar this process already started must keep
+      // it: stopping "the old child" here killed the sidecar just attached to
+      // (ERR_CONNECTION_REFUSED on the next load).
+      const sameChild = !conn.child && localChild && localChild.exitCode === null &&
+        conn.pid && conn.pid === localChild.pid;
+      if (sameChild) {
+        localConn = { url: normalizeUrl(conn.url), token: conn.token };
+        try { refreshTrayMenu(); } catch (_) {}
+        writeConfig(Object.assign({}, readConfig(), { mode: 'local' }));
+        debugLog('local harness ' + localConn.url + ' (re-attached to own sidecar)');
+        await connectSaved(localConn.url, readConfig());
+        return { ok: true };
+      }
       if (localChild && localChild !== conn.child) standalone.stop(localChild);
       localChild = conn.child || null;
       if (localChild) {
@@ -742,6 +765,7 @@ async function startLocal() {
       return { ok: true };
     } catch (e) {
       const message = (e && e.message) || String(e);
+      if (gen !== localGen) return { ok: false, cancelled: true, message };
       if (currentState.mode === 'setup') sendState({ localError: message });
       else showError(message);
       return { ok: false, message };
@@ -779,7 +803,14 @@ async function loginAndSync(base, username, password, pin) {
 // Leave local mode (a farm sign-in, or the user chose Connect to a farm).
 // A sidecar this process started is stopped; one the TUI started keeps running.
 function leaveLocal() {
-  if (!localConn) return;
+  localGen++;
+  if (!localConn) {
+    // a local start may still be in flight: forget the local choice so it
+    // neither wins the window nor comes back on the next launch
+    const cfg = savedConfig();
+    if (cfg.mode === 'local') { delete cfg.mode; writeConfig(cfg); }
+    return;
+  }
   stopHarness();
   removeFarmView();
   localConn = null;

@@ -70,6 +70,9 @@
   .tabs button:hover { color: var(--text); }
   .tabs button.active { background: var(--raised); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.04) inset; }
   .pane[hidden] { display: none; }
+  /* author display rules (e.g. .error-wrap{display:flex}) must not beat the
+     hidden attribute, or the error card renders under the setup page */
+  [hidden] { display: none !important; }
   label { display: block; font-size: 12px; color: var(--text-2); margin: 0 0 6px; }
   .field { position: relative; margin-bottom: 14px; }
   input {
@@ -278,7 +281,7 @@
         </div>
         <button type="button" class="btn primary" id="login">Sign in</button>
         <label class="check" id="stayLocalRow" style="margin-top:12px; display:none">
-          <input type="checkbox" id="stayLocal" checked>
+          <input type="checkbox" id="stayLocal">
           <span>Keep working on this computer and sync with this farm</span>
         </label>
         <div class="hint" id="stayLocalHint" style="margin:6px 0 0; display:none">Your local chats, memory, boards, automations and saved provider keys go to your farm account and stay in sync. Works offline; changes go up when the farm is reachable.</div>

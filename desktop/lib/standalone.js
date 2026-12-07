@@ -180,7 +180,7 @@ async function attach({ dir = dataDir(), spec = null, timeoutMs = START_TIMEOUT_
     // The sidecar outlives the window (detached, unref'd) and serves the UI,
     // so after an app update the old one would keep serving the old UI.
     // Replace it when the bundled build is newer than the running process.
-    if (!isStale(live, spec)) return { url: live.url, token: live.token, child: null };
+    if (!isStale(live, spec)) return { url: live.url, token: live.token, child: null, pid: Number(live.pid) || 0 };
     log('standalone: running sidecar pid ' + live.pid + ' predates the installed build; restarting it');
     await retire(live);
   }

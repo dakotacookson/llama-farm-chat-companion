@@ -45,3 +45,31 @@ jobs:
         with:
           gradle-version: '8.7'
       - run: gradle testReleaseUnitTest --no-daemon --stacktrace
+
+  lint:
+    # Report-only: surfaces lint/audit issues without blocking.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: ESLint (desktop, report-only)
+        working-directory: desktop
+        run: npx --yes eslint@9 . || true
+      - name: Prettier check (report-only)
+        run: npx --yes prettier@3 --check "desktop/**/*.{js,json,md,css,html}" || true
+      - name: npm audit (report-only)
+        working-directory: desktop
+        run: npm audit --omit=dev || true
+      - name: Android lint (report-only)
+        working-directory: android
+        run: gradle lint --no-daemon || true

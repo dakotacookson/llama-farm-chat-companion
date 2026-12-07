@@ -76,6 +76,40 @@ test('attach starts the sidecar, writes sidecar.json, and owns the child', async
   }
 });
 
+test('isStale: only a bundled build newer than the running sidecar', () => {
+  const dir = tmp();
+  const exe = path.join(dir, 'llama-farm.exe');
+  fs.writeFileSync(exe, '');
+  const now = Math.floor(Date.now() / 1000);
+  const bundled = { argv: [exe], source: 'bundled' };
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, bundled), true);
+  assert.equal(sa.isStale({ pid: 1, started: now + 60 }, bundled), false);
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [exe], source: 'checkout' }), false);
+  assert.equal(sa.isStale({ pid: 1 }, bundled), false, 'no start time: keep it');
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, null), false);
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [path.join(dir, 'gone')], source: 'bundled' }), false);
+});
+
+test('attach replaces a sidecar left running from an older install', async () => {
+  const dir = tmp();
+  const first = await sa.attach({ dir, spec: { argv: [process.execPath, FAKE], cwd: '', source: 'checkout' }, timeoutMs: 15000 });
+  let second = null;
+  try {
+    // pretend the running sidecar started long before the installed build
+    const rt = path.join(dir, sa.RUNTIME_FILE);
+    const doc = JSON.parse(fs.readFileSync(rt, 'utf8'));
+    doc.started = 1;
+    fs.writeFileSync(rt, JSON.stringify(doc));
+    second = await sa.attach({ dir, spec: { argv: [process.execPath, FAKE], cwd: '', source: 'bundled' }, timeoutMs: 15000 });
+    assert.ok(second.child, 'a fresh sidecar was started');
+    assert.notEqual(second.url, first.url);
+    assert.equal(await sa.probe(first.url, first.token, 1000), false, 'the old sidecar is gone');
+  } finally {
+    sa.stop(first.child);
+    if (second) sa.stop(second.child);
+  }
+});
+
 test('attach adopts a sidecar another client won the race for (exit 3)', async () => {
   const dir = tmp();
   const srv = http.createServer((req, res) => {

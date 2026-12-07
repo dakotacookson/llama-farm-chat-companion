@@ -142,13 +142,48 @@ function writeSidecarSpec(dir, spec) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A live sidecar is stale when it runs from an older copy of the bundled
+// executable than the one now installed: the runtime file's `started` (unix
+// seconds) is before the executable's mtime. Only the bundled build is
+// checked; a TUI/dev checkout sidecar is never replaced from here.
+function isStale(live, spec) {
+  if (!live || !spec || spec.source !== 'bundled' || !Array.isArray(spec.argv)) return false;
+  const started = Number(live.started) || 0;
+  if (!started || !live.pid) return false;
+  let mtime = 0;
+  try { mtime = fs.statSync(spec.argv[0]).mtimeMs / 1000; } catch (_) { return false; }
+  return mtime > started + 1;
+}
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; }
+}
+
+// Stop a sidecar this process did not start (its pid is in the runtime file)
+// and wait for it to go, so the data-dir lock is free for the new one.
+async function retire(live, timeoutMs = 10000) {
+  const pid = Number(live.pid) || 0;
+  if (!pid || pid === process.pid) return;
+  try { process.kill(pid, 'SIGTERM'); } catch (_) {}
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && alive(pid)) await sleep(200);
+  if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch (_) {} await sleep(500); }
+}
+
 // attach() returns {url, token, child}. child is set only when this call
 // started the sidecar: the caller owns it and stops it on quit; a sidecar
 // someone else started (the TUI, another launch) is left running.
 async function attach({ dir = dataDir(), spec = null, timeoutMs = START_TIMEOUT_MS,
   log = () => {} } = {}) {
   const live = readRuntime(dir);
-  if (live && await probe(live.url, live.token)) return { url: live.url, token: live.token, child: null };
+  if (live && await probe(live.url, live.token)) {
+    // The sidecar outlives the window (detached, unref'd) and serves the UI,
+    // so after an app update the old one would keep serving the old UI.
+    // Replace it when the bundled build is newer than the running process.
+    if (!isStale(live, spec)) return { url: live.url, token: live.token, child: null };
+    log('standalone: running sidecar pid ' + live.pid + ' predates the installed build; restarting it');
+    await retire(live);
+  }
   if (!spec) {
     throw new Error('No local Harness found. Install the farm next to the companion ' +
       '(../Llama-RPC-Farm with a .venv) or set LLAMA_FARM_SIDECAR to the farm app command.');
@@ -213,4 +248,5 @@ function stop(child) {
 module.exports = {
   RUNTIME_FILE, SIDECAR_FILE, EXIT_ALREADY_RUNNING,
   dataDir, readRuntime, isLoopbackHttp, probe, resolveSidecar, writeSidecarSpec, attach, stop, pair,
+  isStale,
 };

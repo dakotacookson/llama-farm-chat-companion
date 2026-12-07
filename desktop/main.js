@@ -1080,7 +1080,22 @@ function showError(message) {
     message: message || 'The farm did not respond.' };
   sendState({});
 }
+function isLocalBase(base) {
+  return !!(localConn && normalizeUrl(base) === normalizeUrl(localConn.url));
+}
+
 async function connectSaved(base, cfg) {
+  // The local Harness has no user sign-in. The companion proves itself with
+  // the per-launch token, always, whatever the farm login was. Never send the
+  // farm's key/pin there, and never write the local URL over the farm's
+  // shared sign-in. (cfg here is the FARM's saved connection.)
+  if (isLocalBase(base)) {
+    setAuthHeader(base, localConn.token);
+    debugLog("connectSaved local " + base);
+    if (!serviceActive()) await applyHarness(base, cfg.harness !== false);
+    showFarm(base);
+    return;
+  }
   applyCertificatePin(base, cfg.pin_sha256 || "");
   let key = effectiveKey(cfg);
   if (key && (cfg.authMode || 'none') !== 'key') {
@@ -1125,6 +1140,7 @@ async function setCompanionCookie(base, on) {
   } catch (_) {}
 }
 async function harnessHeaders(base) {
+  if (isLocalBase(base)) return { Authorization: 'Bearer ' + localConn.token };
   const cfg = readConfig();
   const key = effectiveKey(cfg);
   if ((cfg.authMode || 'none') === 'key' && key) {
@@ -1505,6 +1521,12 @@ function acpSessionEmitter(session, eventFn) {
 }
 
 function farmMcpServers(base, cfg) {
+  if (isLocalBase(base)) {
+    return [{
+      type: 'http', name: 'farm', url: normalizeUrl(localConn.url).replace(/\/+$/, '') + '/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer ' + localConn.token }],
+    }];
+  }
   const key = effectiveKey(cfg || readConfig());
   if (!key) return [];
   let url = '';

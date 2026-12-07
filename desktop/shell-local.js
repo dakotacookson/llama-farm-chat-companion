@@ -195,7 +195,7 @@ function renderState() {
   if (m === 'setup-service') {
     showPane('paneService');
     $('serviceErr').textContent = state.error || '';
-    $('serviceDownload').disabled = false;
+    $('serviceDownload').disabled = !!state.serviceProgress;
     $('serviceDownload').textContent = state.error ? 'Try again' : 'Download';
     renderServiceProgress();
   }
@@ -219,8 +219,7 @@ window.companion.onState((s) => {
   state = Object.assign({}, s || {});
   const changed = state.mode !== lastMode;
   lastMode = state.mode;
-  if (changed || state.mode === 'connected' || state.mode === 'error') renderState();
-  else if (state.mode === 'setup-service') renderServiceProgress();
+  if (changed || state.mode === 'connected' || state.mode === 'error' || state.mode === 'setup-service') renderState();
 });
 window.companion.state().then((s) => { state = Object.assign({}, s || {}); lastMode = state.mode; renderState(); }).catch(() => {});
 

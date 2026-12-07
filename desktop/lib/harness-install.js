@@ -23,7 +23,12 @@ function assetName(platform = process.platform, arch = process.arch) {
 // with this app, as `harness-local`. `lrf` always points at the current one,
 // so the one command follows the mode the app is in.
 let VARIANT = "farm";
-function setVariant(v) { VARIANT = v === "local" ? "local" : "farm"; }
+let LOCAL_ROOTS = [];
+// extraRoots: folders that hold harness-local/ (the downloaded local service)
+function setVariant(v, extraRoots = []) {
+  VARIANT = v === "local" ? "local" : "farm";
+  LOCAL_ROOTS = VARIANT === "local" ? extraRoots.filter(Boolean) : [];
+}
 function variant() { return VARIANT; }
 function resDir() { return VARIANT === "local" ? "harness-local" : "harness"; }
 
@@ -148,6 +153,7 @@ function chooseRelease(releases, asset, pinnedTag = "") {
 
 function manifestPath() {
   const roots = [];
+  for (const r of LOCAL_ROOTS) roots.push(path.join(r, resDir(), "manifest.json"));
   if (process.resourcesPath) roots.push(path.join(process.resourcesPath, resDir(), "manifest.json"));
   roots.push(path.join(__dirname, "..", "resources", resDir(), "manifest.json"));
   for (const p of roots) {
@@ -192,6 +198,7 @@ async function findRelease(asset, pinnedTag = "") {
 
 function bundledHarnessPath(asset = assetName()) {
   const roots = [];
+  for (const r of LOCAL_ROOTS) roots.push(path.join(r, resDir(), asset));
   if (process.resourcesPath) roots.push(path.join(process.resourcesPath, resDir(), asset));
   roots.push(path.join(__dirname, "..", "resources", resDir(), asset));
   for (const p of roots) {

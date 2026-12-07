@@ -46,6 +46,13 @@ if [ -z "${SKIP_SIDECAR:-}" ]; then
 fi
 
 if [ -n "$SERVICE_ONLY" ]; then
+  step "Local TUI (shipped inside the service download)"
+  mkdir -p "$LOCAL/build/dist/sidecar/harness-local"
+  ASSET=harness-$OS-$GOARCH
+  (cd "$LOCAL/tui" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$LOCAL/build/dist/sidecar/harness-local/$ASSET" .)
+  printf '{"tag": "local", "asset": "%s", "sha256": "%s"}\n' "$ASSET" "$(sha "$LOCAL/build/dist/sidecar/harness-local/$ASSET")" \
+    > "$LOCAL/build/dist/sidecar/harness-local/manifest.json"
+
   step "Service download"
   mkdir -p "$LOCAL/build/release"
   OUT=$LOCAL/build/release/llama-harness-service-$OS-$GOARCH.tar.gz

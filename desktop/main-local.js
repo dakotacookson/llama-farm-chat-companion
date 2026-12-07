@@ -30,7 +30,9 @@ const vcs = require('./lib/vcs');
 const plugins = require('./lib/plugins');
 const terminal = require('./lib/terminal');
 const harnessInstall = require('./lib/harness-install');
-harnessInstall.setVariant('local');
+// the local TUI ships in the installer (build-local) or in the downloaded service
+harnessInstall.setVariant('local', [
+  require('./lib/service-download').serviceDir(app.getPath('userData'), app.getVersion())]);
 const acp = require('./lib/acp');
 const standalone = require('./lib/standalone');
 const appMode = require('./lib/mode');
@@ -340,6 +342,8 @@ function downloadService() {
       return { ok: true };
     } catch (e) {
       const message = (e && e.message) || String(e);
+      debugLog('service download failed: ' + message);
+      currentState.serviceProgress = null;
       showServiceStep(message);
       return { ok: false, message };
     }

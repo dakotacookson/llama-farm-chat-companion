@@ -47,6 +47,17 @@ try {
   }
 
   if ($ServiceOnly) {
+    Step 'Local TUI (shipped inside the service download)'
+    $tdir = Join-Path $Farm 'build\dist\sidecar\harness-local'
+    New-Item -ItemType Directory -Force -Path $tdir | Out-Null
+    Push-Location (Join-Path $Farm 'tui')
+    $env:CGO_ENABLED = '0'
+    Run 'go' @('build', '-trimpath', '-ldflags', '-s -w', '-o', (Join-Path $tdir 'harness-windows-amd64.exe'), '.')
+    Pop-Location
+    $tsha = (Get-FileHash -Algorithm SHA256 (Join-Path $tdir 'harness-windows-amd64.exe')).Hash.ToLower()
+    [IO.File]::WriteAllText((Join-Path $tdir 'manifest.json'),
+      "{`"tag`": `"local`", `"asset`": `"harness-windows-amd64.exe`", `"sha256`": `"$tsha`"}`n")
+
     Step 'Service download'
     $rel = Join-Path $Farm 'build\release'
     New-Item -ItemType Directory -Force -Path $rel | Out-Null

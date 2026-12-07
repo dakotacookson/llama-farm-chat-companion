@@ -67,7 +67,11 @@
       "license": "build/EULA.txt",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
-      "artifactName": "${name}-${version}-${os}-${arch}-setup.${ext}"
+      "artifactName": "${name}-${version}-${os}-${arch}-setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh"
     },
     "portable": {
       "artifactName": "${name}-${version}-${os}-${arch}-portable.${ext}"

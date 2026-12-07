@@ -95,3 +95,50 @@ def test_artifacts_list_parses_rows(monkeypatch):
     rows = terminal.artifacts_list("u")
     assert [r["path"] for r in rows] == ["a.txt", "b.txt"]
     assert rows[0]["size"] == 3
+
+
+def _install_env(monkeypatch, tmp_path, image_ok):
+    monkeypatch.setattr(terminal, "_port_conflict", lambda: "")
+    monkeypatch.setattr(terminal, "docker_available", lambda: True)
+    monkeypatch.setattr(terminal, "ensure_api_key", lambda: "k")
+    monkeypatch.setattr(terminal, "container_state", lambda: {"exists": False, "running": False})
+    s = {"container": "llama-harness-terminal", "image": "img:test", "port": 8110,
+         "bind_host": "127.0.0.1", "storage_dir": str(tmp_path / "store"),
+         "restart": "unless-stopped", "memory": "2g", "cpus": "1.0", "pids_limit": 256,
+         "allowed_domains": [], "extra_args": [], "api_key": "k", "url": ""}
+    monkeypatch.setattr(terminal, "settings", lambda: s)
+    calls = []
+
+    def fake_run(args, timeout=600):
+        calls.append(list(args))
+        ok = image_ok if args[:2] == ["image", "inspect"] else True
+        return {"ok": ok, "code": 0 if ok else 1, "out": "", "err": ""}
+
+    monkeypatch.setattr(terminal, "_run", fake_run)
+    return calls
+
+
+def test_install_reuses_a_downloaded_image(monkeypatch, tmp_path):
+    # the container was removed but the ~7 GB image is still there: no pull
+    calls = _install_env(monkeypatch, tmp_path, image_ok=True)
+    assert terminal.install()["ok"] is True
+    assert not any(c[0] == "pull" for c in calls)
+    assert calls[-1][0] == "run"
+
+
+def test_install_pulls_when_the_image_is_missing_or_asked(monkeypatch, tmp_path):
+    calls = _install_env(monkeypatch, tmp_path, image_ok=False)
+    terminal.install()
+    assert ["pull", "img:test"] in calls
+    calls = _install_env(monkeypatch, tmp_path, image_ok=True)
+    terminal.install(update_image=True)
+    assert ["pull", "img:test"] in calls
+
+
+def test_a_downloaded_image_counts_as_installed(monkeypatch):
+    import runtime_setup
+    monkeypatch.setattr(terminal, "container_state", lambda: {"exists": False})
+    monkeypatch.setattr(terminal, "image_present", lambda image="": True)
+    assert runtime_setup.terminal_installed() is True
+    monkeypatch.setattr(terminal, "image_present", lambda image="": False)
+    assert runtime_setup.terminal_installed() is False

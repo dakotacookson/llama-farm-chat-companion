@@ -700,7 +700,9 @@ def install_terminal():
     if not docker_state().get("ready"):
         return _done(cid, False, error="Open Terminal needs Docker running", action="retry")
     from farm_addons import terminal
-    yield {"id": cid, "event": "log", "message": "Pulling the Open Terminal image (this can take a while)…"}
+    yield {"id": cid, "event": "log", "message": (
+        "Creating the Open Terminal container from the downloaded image…" if terminal.image_present()
+        else "Pulling the Open Terminal image (this can take a while)…")}
     r = terminal.install()
     if not r.get("ok"):
         return _done(cid, False, error=r.get("error") or "install failed", action="retry")
@@ -710,7 +712,9 @@ def install_terminal():
 def terminal_installed() -> bool:
     try:
         from farm_addons import terminal
-        return bool(terminal.container_state().get("exists"))
+        # the container, or just its downloaded image: the container is
+        # recreated from it in seconds (the image is ~7 GB to download again)
+        return bool(terminal.container_state().get("exists") or terminal.image_present())
     except Exception:  # noqa: BLE001
         return False
 

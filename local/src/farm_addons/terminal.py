@@ -208,7 +208,18 @@ def status() -> dict:
     }
 
 
-def install() -> dict:
+def image_present(image: str = "") -> bool:
+    """The Open Terminal image is already downloaded (it is ~7 GB)."""
+    try:
+        return bool(_run(["image", "inspect", "--format", "{{.Id}}",
+                          image or settings()["image"]], timeout=20).get("ok"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def install(update_image: bool = False) -> dict:
+    """Create (or start) the container. A downloaded image is reused: it is
+    pulled only when missing, or when update_image asks for the newest one."""
     if not docker_available():
         return {"ok": False, "docker": False,
                 "error": "Docker is not installed or not running.",
@@ -230,9 +241,10 @@ def install() -> dict:
     msg = _port_conflict()
     if msg:
         return {"ok": False, "error": msg, "port_conflict": True}
-    pull = _run(["pull", s["image"]], timeout=1800)
-    if not pull.get("ok"):
-        return {"ok": False, "error": "docker pull failed", "detail": pull}
+    if update_image or not image_present(s["image"]):
+        pull = _run(["pull", s["image"]], timeout=1800)
+        if not pull.get("ok"):
+            return {"ok": False, "error": "docker pull failed", "detail": pull}
     host_path = os.path.abspath(os.path.expanduser(s["storage_dir"]))
     host = s["bind_host"]
     prefix = "" if host in ("", "0.0.0.0") else host + ":"

@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Follow the staging -> main promotion flow (promote-guard on main only
+  # accepts PRs from staging).
+  - package-ecosystem: "npm"
+    directory: "/desktop"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "staging"
+    schedule:
+      interval: "weekly"

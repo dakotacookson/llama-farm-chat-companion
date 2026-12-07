@@ -83,6 +83,11 @@ func saveFileConfig(c fileConfig) {
 }
 
 func main() {
+	// lrf follows the app's mode (mode.go): farm runs the farm TUI; also
+	// `lrf mode farm|local`
+	if code, handled := dispatch(os.Args[0], os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	c := loadFileConfig()
 	chat := flag.String("chat", c.Chat, "chat id to open")
 	model := flag.String("model", c.Model, "chat model id")
@@ -127,6 +132,8 @@ func main() {
 		},
 		LoadOutbox: loadOutbox,
 		SaveOutbox: saveOutbox,
+		Mode:       readMode,
+		SetMode:    writeMode,
 	})
 	// Native terminal selection/copy/paste is the default: enabling mouse
 	// reporting hijacks the terminal's own selection and makes drags laggy.
@@ -144,6 +151,10 @@ func main() {
 	// Restore the terminal's default foreground/background after the TUI.
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
 	if m, ok := final.(*ui.Model); ok {
+		if m.SwitchedTo() == modeFarm {
+			// /mode farm: hand the terminal to the farm TUI right away
+			os.Exit(runFarmTUI(nil))
+		}
 		if cmd := m.ExitResumeCommand(); cmd != "" {
 			fmt.Println("\nResume this chat: " + cmd)
 		}

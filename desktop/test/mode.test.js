@@ -68,3 +68,23 @@ test('downloaded service: names per OS/CPU and lookup per app version', () => {
   assert.equal(sd.installedSpec(ud, '3.1.0').source, 'downloaded');
   assert.equal(sd.installedSpec(ud, '3.2.0'), null, 'another version needs its own download');
 });
+
+test('lrf runs the local TUI (the mode launcher) whenever it is installed, in both modes', () => {
+  const d = tmp();
+  const farm = path.join(d, 'harness');
+  fs.writeFileSync(farm, 'f');
+  assert.equal(hi.aliasTarget(farm), farm, 'farm-only install: lrf is the farm TUI');
+  fs.writeFileSync(path.join(d, process.platform === 'win32' ? 'harness-local.exe' : 'harness-local'), 'l');
+  assert.equal(path.basename(hi.aliasTarget(farm)).replace('.exe', ''), 'harness-local');
+});
+
+test('installer installs the terminal commands and removes them on a real uninstall', () => {
+  const nsh = fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customInstall[\s\S]*tui-setup\.ps1/);
+  assert.match(nsh, /!macro customUnInstall\s+\$\{ifNot\} \$\{isUpdated\}[\s\S]*'lrf\.exe','lrf\.cmd','harness\.exe','harness-local\.exe'/);
+  const ps = fs.readFileSync(path.join(__dirname, '..', 'build', 'tui-setup.ps1'), 'utf8');
+  assert.match(ps, /Copy-Item -Force \$local \(Join-Path \$dir 'harness-local\.exe'\)/);
+  assert.match(ps, /Remove-Item -Force -ErrorAction SilentlyContinue \(Join-Path \$dir 'lrf\.cmd'\)/);
+  const pkg = require('../package.json');
+  assert.ok(pkg.build.extraResources.some((r) => r.to === 'tui-setup.ps1'));
+});

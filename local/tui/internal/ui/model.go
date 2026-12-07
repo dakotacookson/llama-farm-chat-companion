@@ -61,6 +61,9 @@ type Options struct {
 	// StartLocal attaches to (or starts) the local Harness; used to reconnect
 	// when it went away. The TUI only ever talks to the local Harness.
 	StartLocal func(context.Context) (string, string, error)
+	// Mode / SetMode read and save the app's mode ("farm" | "local") for /mode
+	Mode    func() string
+	SetMode func(string) error
 }
 
 type Model struct {
@@ -166,6 +169,7 @@ type Model struct {
 	started          bool
 	cfgLoaded        bool
 	exitHint         bool
+	switchTo         string
 	queue            []string
 	listPicker       *listPicker
 	board            *boardView
@@ -308,6 +312,7 @@ var localCommands = []commandSpec{
 	{"delete", "Delete a session (pick, or by name)", false},
 	{"stop", "Stop the current model response", false},
 	{"clear", "Clear the active session history", false},
+	{"mode", "Show or switch the app mode: /mode farm | /mode local", false},
 	{"fork", "Fork the active session", true},
 	{"archive", "Archive the active session", true},
 	{"import", "Pick and import a session JSON file", false},
@@ -5731,6 +5736,29 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.noticeCmd("already in the main chat")
 	case "quit", "q":
 		return tea.Quit
+	case "mode":
+		want := strings.ToLower(strings.TrimSpace(arg))
+		switch want {
+		case "":
+			cur := "farm"
+			if m.opts.Mode != nil && m.opts.Mode() == "local" {
+				cur = "local"
+			}
+			return m.noticeCmd("mode: " + cur + " (this TUI is local mode) · /mode farm switches to your farm")
+		case "local":
+			return m.noticeCmd("already in local mode")
+		case "farm":
+			if m.opts.SetMode == nil {
+				return m.noticeCmd("switching modes is not available here")
+			}
+			if err := m.opts.SetMode("farm"); err != nil {
+				return m.noticeCmd("could not switch: " + err.Error())
+			}
+			m.switchTo = "farm"
+			return tea.Quit
+		default:
+			return m.noticeCmd("use /mode farm or /mode local")
+		}
 	case "new":
 		return m.newChatCmd(arg)
 	case "session":
@@ -6486,6 +6514,7 @@ const helpText = `Harness terminal commands:
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from the Harness
+  /mode [farm|local]      show or switch the app mode (farm opens the farm TUI)
   /quit                   exit
 
 Keys: enter send · shift+enter newline · esc/ctrl+x stop · ctrl+n new chat
@@ -8387,6 +8416,9 @@ func (m *Model) currentMachineLabel() string {
 	}
 	return hid
 }
+
+// SwitchedTo is the mode /mode switched to before quitting ("" if none).
+func (m *Model) SwitchedTo() string { return m.switchTo }
 
 func (m *Model) ExitResumeCommand() string {
 	if !m.exitHint || m.chat.ID == "" {

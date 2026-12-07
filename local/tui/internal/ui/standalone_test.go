@@ -17,8 +17,16 @@ func TestNoFarmCommands(t *testing.T) {
 			t.Fatalf("/%s must not exist in the local-only TUI", c.Name)
 		}
 	}
+	// the one way back to farm mode is /mode (it hands over to the farm TUI)
+	var keep []string
+	for _, line := range strings.Split(helpText, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "/mode ") {
+			keep = append(keep, line)
+		}
+	}
+	help := strings.ToLower(strings.Join(keep, "\n"))
 	for _, bad := range []string{"/login", "/sync", "/local", "farm"} {
-		if strings.Contains(strings.ToLower(helpText), bad) {
+		if strings.Contains(help, bad) {
 			t.Fatalf("helpText still mentions %q", bad)
 		}
 	}

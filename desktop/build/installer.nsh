@@ -39,3 +39,23 @@
   !insertmacro _stopApp
   !insertmacro _stopLocalHarness
 !macroend
+
+; Terminal commands (lrf, harness, harness-local in
+; %LOCALAPPDATA%\Programs\Harness): installed/overwritten with this version
+; after the files are copied (resources\tui-setup.ps1).
+!macro customInstall
+  DetailPrint "Installing the terminal commands (lrf)..."
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\tui-setup.ps1" -Resources "$INSTDIR\resources"`
+  Pop $0
+!macroend
+
+; ...and deleted on a real uninstall (not when an upgrade runs the old
+; uninstaller: the new install puts them straight back). Inline: the app's
+; files are already gone at this point.
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    DetailPrint "Removing the terminal commands (lrf)..."
+    nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:LOCALAPPDATA + '\Programs\Harness'; Get-Process -Name lrf,harness,harness-local -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like ($$d + '\*') } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500; foreach ($$f in 'lrf.exe','lrf.cmd','harness.exe','harness-local.exe') { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $$d $$f) }; Get-ChildItem $$d -Filter 'lrf.exe.old-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem $$d -ErrorAction SilentlyContinue)) { Remove-Item $$d -ErrorAction SilentlyContinue }; $$p = [Environment]::GetEnvironmentVariable('Path','User'); if ($$p) { [Environment]::SetEnvironmentVariable('Path', (($$p -split ';' | Where-Object { $$_ -and $$_.TrimEnd('\') -ne $$d }) -join ';'), 'User') }"`
+    Pop $0
+  ${endIf}
+!macroend

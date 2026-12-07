@@ -259,7 +259,7 @@ async function installHarness() {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     await fsp.copyFile(tmp, dest);
     if (process.platform !== "win32") await fsp.chmod(dest, 0o755);
-    const alias = await pointAlias(dest);
+    const alias = await pointAlias(aliasTarget(dest));
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: true, path: dest, alias,
@@ -269,15 +269,38 @@ async function installHarness() {
   }
 }
 
-// Point `lrf` at dest (a copy on Windows, a symlink elsewhere).
-async function pointAlias(dest) {
+// What `lrf` runs. The local TUI doubles as the mode launcher (it reads the
+// app's mode.json every start and runs the farm TUI in farm mode), so when it
+// is installed lrf is always it, in both modes; otherwise the farm TUI.
+function aliasTarget(dest) {
+  const dir = path.dirname(dest);
+  const local = path.join(dir, process.platform === "win32" ? "harness-local.exe" : "harness-local");
+  try { if (fs.statSync(local).isFile()) return local; } catch (_) {}
+  return dest;
+}
+
+// Point `lrf` at target (a copy on Windows, a symlink elsewhere). A running
+// lrf.exe cannot be overwritten on Windows but can be renamed: move it aside.
+async function pointAlias(target) {
   const alias = aliasPath();
-  try { await fsp.unlink(alias); } catch (_) {}
+  const dir = path.dirname(alias);
   try {
-    if (process.platform === "win32") await fsp.copyFile(dest, alias);
-    else await fsp.symlink(path.basename(dest), alias);
+    for (const n of await fsp.readdir(dir)) {
+      if (/^lrf\.exe\.old-\d+$/.test(n)) await fsp.unlink(path.join(dir, n)).catch(() => {});
+    }
+  } catch (_) {}
+  try { await fsp.unlink(alias); } catch (e) {
+    if (e && e.code !== "ENOENT") {
+      try { await fsp.rename(alias, alias + ".old-" + Date.now()); } catch (_) {}
+    }
+  }
+  try {
+    if (process.platform === "win32") await fsp.copyFile(target, alias);
+    else await fsp.symlink(path.basename(target), alias);
   } catch (_) {
-    try { await fsp.copyFile(dest, alias); } catch (_) {}
+    try { await fsp.copyFile(target, alias); } catch (e) {
+      console.warn("[harness] could not update lrf:", e && e.message);
+    }
   }
   return alias;
 }
@@ -306,7 +329,7 @@ async function ensureHarness() {
       if (want !== have) return installHarness();
     }
     // the mode may have changed since lrf was set: make it follow
-    if (!await aliasMatches(dest)) await pointAlias(dest);
+    if (!await aliasMatches(aliasTarget(dest))) await pointAlias(aliasTarget(dest));
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: false, path: dest, alias: aliasPath() };
@@ -316,6 +339,6 @@ async function ensureHarness() {
 }
 
 module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
-  setVariant, variant,
+  setVariant, variant, aliasTarget,
   releaseForAsset, chooseRelease, readManifest, manifestPath,
   addToUserPath, addToUnixPath, bundledHarnessPath };

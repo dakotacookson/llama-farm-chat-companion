@@ -54,6 +54,10 @@
       {
         "from": "build/EULA.txt",
         "to": "EULA.txt"
+      },
+      {
+        "from": "build/tui-setup.ps1",
+        "to": "tui-setup.ps1"
       }
     ],
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",

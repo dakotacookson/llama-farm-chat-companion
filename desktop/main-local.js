@@ -1944,6 +1944,9 @@ async function startLocal() {
       debugLog('local harness ' + localConn.url + (conn.child ? ' (started)' : ' (attached)'));
       setAuthHeader(localConn.url, localConn.token);
       applyRuntimePath();
+      // Drop downloaded service builds from older app versions once the old
+      // one has been retired/replaced, so upgrades don't accumulate them.
+      try { await serviceDownload.cleanupOld(app.getPath('userData'), app.getVersion()); } catch (_) {}
       return { ok: true };
     } catch (e) {
       const message = (e && e.message) || String(e);

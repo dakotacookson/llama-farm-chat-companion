@@ -82,7 +82,7 @@ test('attach starts the sidecar, writes sidecar.json, and owns the child', async
   }
 });
 
-test('isStale: only a bundled build newer than the running sidecar', () => {
+test('isStale: any newer executable makes the running sidecar stale (bundled or downloaded)', () => {
   const dir = tmp();
   const exe = path.join(dir, 'llama-harness-service.exe');
   fs.writeFileSync(exe, '');
@@ -90,7 +90,8 @@ test('isStale: only a bundled build newer than the running sidecar', () => {
   const bundled = { argv: [exe], source: 'bundled' };
   assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, bundled), true);
   assert.equal(sa.isStale({ pid: 1, started: now + 60 }, bundled), false);
-  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [exe], source: 'checkout' }), false);
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [exe], source: 'downloaded' }), true);
+  assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [exe], source: 'checkout' }), true);
   assert.equal(sa.isStale({ pid: 1 }, bundled), false, 'no start time: keep it');
   assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, null), false);
   assert.equal(sa.isStale({ pid: 1, started: now - 3600 }, { argv: [path.join(dir, 'gone')], source: 'bundled' }), false);

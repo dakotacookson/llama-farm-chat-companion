@@ -28,6 +28,20 @@ function serviceDir(userData, version) {
   return path.join(userData, "service", String(version || "dev"));
 }
 
+// Remove every downloaded service version except `keepVersion` (and in-progress
+// temp/part entries). Call after the running old service has been stopped so
+// Windows can release the files. Best-effort; never throws.
+async function cleanupOld(userData, keepVersion) {
+  const root = path.join(userData, "service");
+  const keep = String(keepVersion || "");
+  let names = [];
+  try { names = await fsp.readdir(root); } catch (_) { return; }
+  for (const d of names) {
+    if (d === keep || d === keep + ".new" || d.endsWith(".part")) continue;
+    await fsp.rm(path.join(root, d), { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 // The downloaded service for this app version, as a resolveSidecar() spec.
 function installedSpec(userData, version) {
   const exe = path.join(serviceDir(userData, version), EXE);
@@ -158,12 +172,8 @@ async function download({ userData, version, onProgress = () => {}, api = API,
     await fsp.rm(tmp, { force: true });
   }
   // older versions' services are not needed any more
-  for (const d of await fsp.readdir(root)) {
-    if (d !== path.basename(dest) && !d.endsWith(".part")) {
-      await fsp.rm(path.join(root, d), { recursive: true, force: true }).catch(() => {});
-    }
-  }
+  await cleanupOld(userData, version);
   return installedSpec(userData, version);
 }
 
-module.exports = { assetName, serviceDir, installedSpec, download, unsafeEntries, EXE };
+module.exports = { assetName, serviceDir, installedSpec, download, cleanupOld, unsafeEntries, EXE };

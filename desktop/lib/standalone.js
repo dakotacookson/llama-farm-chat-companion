@@ -177,7 +177,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // seconds) is before the executable's mtime. Only the bundled build is
 // checked; a TUI/dev checkout sidecar is never replaced from here.
 function isStale(live, spec) {
-  if (!live || !spec || spec.source !== 'bundled' || !Array.isArray(spec.argv)) return false;
+  // Any spec whose executable is newer than the running sidecar (a bundled
+  // upgrade OR a freshly downloaded service for a new app version) makes the
+  // live one stale. Previously only bundled builds were checked, so an
+  // upgrade kept re-attaching to the OLD downloaded service.
+  if (!live || !spec || !Array.isArray(spec.argv) || !spec.argv.length) return false;
   const started = Number(live.started) || 0;
   if (!started || !live.pid) return false;
   let mtime = 0;

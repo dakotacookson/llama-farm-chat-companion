@@ -32,6 +32,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "farm-preload.js",
       "shell.html",
       "shell.js",
       "lib/**",

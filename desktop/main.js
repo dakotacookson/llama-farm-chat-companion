@@ -738,6 +738,8 @@ function showFarm(base) {
       webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         partition: 'persist:farm', spellcheck: true,
+        // only a file picker, answered for the local Harness alone (below)
+        preload: path.join(__dirname, 'farm-preload.js'),
       },
     });
     win.contentView.addChildView(farmView);
@@ -957,6 +959,25 @@ async function pairBackgroundOnce(base, key, pin) {
   }
   const r = await standalone.pair(conn, { url: base, key, pin: pin || '' });
   debugLog('background pair ' + base + ': ' + (r.ok ? 'ok' : r.message));
+  if (!r.ok) {
+    // say it once per farm: silently not syncing looked like lost chats
+    const cfg = readConfig();
+    const seen = cfg.syncNoticeFor === normalizeUrl(base);
+    if (!seen) {
+      writeConfig(Object.assign({}, cfg, { syncNoticeFor: normalizeUrl(base) }));
+      const old = /does not support sync|update it/i.test(String(r.message || ''));
+      pushNotification({
+        title: old ? 'This farm cannot sync yet' : 'Could not start syncing with the farm',
+        message: old
+          ? 'Your local chats, memory and settings stay on this computer until the farm is updated to a version with sync. Nothing is lost.'
+          : 'Local work stays on this computer and syncs once the farm accepts it. ' + String(r.message || ''),
+        status: 'sync',
+      });
+    }
+  } else {
+    const cfg = readConfig();
+    if (cfg.syncNoticeFor) { delete cfg.syncNoticeFor; writeConfig(cfg); }
+  }
 }
 async function currentChatId() {
   if (!farmView || farmView.webContents.isDestroyed()) return '';
@@ -2718,6 +2739,29 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
 });
 ipcMain.handle('app:reload', () => reload());
 ipcMain.handle('mode:back-to-farm', () => backToFarm());
+// File picker for the local Harness page (e.g. Settings > Local > Choose
+// llama-server). Refused unless the request comes from the farm view while
+// it shows this computer's own local Harness: a remote farm page can never
+// open dialogs or read paths here.
+ipcMain.handle('local:pick-file', async (e, opts = {}) => {
+  try {
+    if (!localConn || !farmView || e.sender !== farmView.webContents) return { ok: false, error: 'local only' };
+    const here = new URL(e.senderFrame ? e.senderFrame.url : e.sender.getURL());
+    const mine = new URL(localConn.url);
+    if (here.origin !== mine.origin || !standalone.isLoopbackHttp(localConn.url)) return { ok: false, error: 'local only' };
+    const program = String(opts.program || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60);
+    const filters = program && process.platform === 'win32'
+      ? [{ name: program, extensions: ['exe'] }, { name: 'All files', extensions: ['*'] }] : [];
+    const r = await dialog.showOpenDialog(win, {
+      title: String(opts.title || 'Choose a file').slice(0, 80),
+      properties: ['openFile'], filters,
+    });
+    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, path: r.filePaths[0] };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
 ipcMain.handle('app:open-setup', (_e, tab) => showSetup(tab === 'connect' || tab === 'local' ? tab : ''));
 ipcMain.handle('setup:local', async (_e, { harness, workspace } = {}) => {
   const cfg = savedConfig();

@@ -7,10 +7,15 @@
 # -ServiceOnly builds only the service download for releases:
 #   local\build\release\llama-harness-service-windows-amd64.tar.gz (+ .sha256)
 #
+# Rebuilds are incremental when the folder is kept between builds: pip runs
+# only when the requirements change, the service (PyInstaller, the slow step)
+# only when local\ changes, npm ci only when package-lock.json changes. Each
+# step keeps a hash stamp next to its output. -Clean ignores the stamps.
+#
 # Needs: Python 3.12 (py launcher or python on PATH), Go 1.22+, Node 20+.
 # Writes build.status (RUNNING/OK/FAILED) next to this script and logs to
 # build.log, so a scheduled task or SSH session can wait on it.
-param([switch]$SkipSidecar, [switch]$ServiceOnly)
+param([switch]$SkipSidecar, [switch]$ServiceOnly, [switch]$Clean)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Farm = Join-Path $Root 'local'
@@ -24,6 +29,29 @@ function Run($exe, [string[]]$argv) {
   if ($LASTEXITCODE -ne 0) { throw "$exe $($argv -join ' ') failed with exit code $LASTEXITCODE" }
 }
 
+# One hash over the given files/folders (relative path + content), skipping
+# build outputs and caches.
+function Get-TreeHash([string]$base, [string[]]$items) {
+  $skip = '\\(\.venv|build|tui|tests|__pycache__|node_modules|\.pytest_cache)(\\|$)'
+  $lines = foreach ($i in $items) {
+    $p = Join-Path $base $i
+    if (Test-Path $p -PathType Leaf) { $files = @(Get-Item $p) }
+    elseif (Test-Path $p) { $files = Get-ChildItem $p -Recurse -File }
+    else { continue }
+    foreach ($f in $files) {
+      $rel = $f.FullName.Substring($base.Length)
+      if ($rel -match $skip) { continue }
+      $rel + ':' + (Get-FileHash -Algorithm SHA256 $f.FullName).Hash
+    }
+  }
+  $text = (($lines | Sort-Object) -join "`n")
+  $sha = [Security.Cryptography.SHA256]::Create()
+  ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))) -replace '-', ''
+}
+function Test-Stamp([string]$file, [string]$hash) {
+  (-not $Clean) -and (Test-Path $file) -and ((Get-Content $file -Raw).Trim() -eq $hash)
+}
+
 try {
   if (-not $SkipSidecar) {
     Step 'Python environment'
@@ -32,10 +60,26 @@ try {
       if (Get-Command py -ErrorAction SilentlyContinue) { Run 'py' @('-3.12', '-m', 'venv', (Join-Path $Farm '.venv')) }
       else { Run 'python' @('-m', 'venv', (Join-Path $Farm '.venv')) }
     }
-    Run $venvPy @('-m', 'pip', 'install', '-q', '--upgrade', 'pip')
-    Run $venvPy @('-m', 'pip', 'install', '-q', '-r', (Join-Path $Farm 'requirements-dev.txt'))
+    $reqHash = Get-TreeHash $Farm @('requirements.txt', 'requirements-dev.txt')
+    $reqStamp = Join-Path $Farm '.venv\.requirements-stamp'
+    if (Test-Stamp $reqStamp $reqHash) {
+      Write-Host '(requirements unchanged: keeping the Python environment)'
+    } else {
+      Run $venvPy @('-m', 'pip', 'install', '-q', '--upgrade', 'pip')
+      Run $venvPy @('-m', 'pip', 'install', '-q', '-r', (Join-Path $Farm 'requirements-dev.txt'))
+      Set-Content -Path $reqStamp -Value $reqHash -Encoding ascii
+    }
 
     Step 'Local Harness service (PyInstaller)'
+    $svcHash = Get-TreeHash $Farm @('src', 'ui', 'packaging', 'config', 'agents', 'docs', 'requirements.txt',
+      'VERSION', 'LICENSE', 'EULA.md', 'THIRD-PARTY-LICENSES.md', 'release-signing-public.pem')
+    $svcStamp = Join-Path $Farm 'build\dist\sidecar\.source-stamp'
+    $svcExe = Join-Path $Farm 'build\dist\sidecar\llama-harness-service.exe'
+    $svcFresh = (Test-Path $svcExe) -and (Test-Stamp $svcStamp $svcHash)
+  }
+  if (-not $SkipSidecar -and $svcFresh) {
+    Write-Host '(local\ unchanged since the last build: reusing the service)'
+  } elseif (-not $SkipSidecar) {
     Push-Location $Farm
     Remove-Item -Recurse -Force build\dist, build\work -ErrorAction SilentlyContinue
     & $venvPy packaging\build_catalogs.py --out build\catalogs
@@ -43,6 +87,7 @@ try {
     Run $venvPy @('packaging\license_inventory.py', '--out', 'build\licenses')
     Run $venvPy @('-m', 'PyInstaller', 'packaging\sidecar.spec', '--distpath', 'build\dist', '--workpath', 'build\work', '-y', '--log-level', 'WARN')
     Run (Join-Path $Farm 'build\dist\sidecar\llama-harness-service.exe') @('--selftest')
+    Set-Content -Path $svcStamp -Value $svcHash -Encoding ascii
     Pop-Location
   }
 
@@ -87,7 +132,16 @@ try {
   Step 'Desktop app'
   Push-Location $Desk
   Run 'node' @('scripts\stage-sidecar.js', '--from', (Join-Path $Farm 'build\dist\sidecar'))
-  if (-not (Test-Path 'node_modules')) { Run 'npm.cmd' @('ci', '--no-audit', '--no-fund') }
+  $lockHash = Get-TreeHash $Desk @('package-lock.json')
+  $lockStamp = Join-Path $Desk 'node_modules\.lock-stamp'
+  if (Test-Stamp $lockStamp $lockHash) {
+    Write-Host '(package-lock.json unchanged: keeping node_modules)'
+  } else {
+    Run 'npm.cmd' @('ci', '--no-audit', '--no-fund')
+    Set-Content -Path $lockStamp -Value $lockHash -Encoding ascii
+  }
+  # electron-builder writes into dist; clear the last installer so only this one is listed
+  Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
   $env:LLAMA_LOCAL_BUILD = '1'
   Run 'npx.cmd' @('electron-builder', '--config', 'electron-builder.config.js', '--win', 'nsis', '--publish', 'never')
   Pop-Location

@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('companion', {
   nodeStatus: () => ipcRenderer.invoke('node:status'),
   installNode: () => ipcRenderer.invoke('node:install'),
   reload: () => ipcRenderer.invoke('app:reload'),
-  openSetup: () => ipcRenderer.invoke('app:open-setup'),
+  openSetup: (tab) => ipcRenderer.invoke('app:open-setup', tab),
   useLocal: (harness, workspace) => ipcRenderer.invoke('setup:local', { harness, workspace }),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openTheme: () => ipcRenderer.invoke('app:open-theme'),

@@ -403,6 +403,8 @@ function setupState() {
     savedFarm: !!normalizeUrl(savedConfig().url),
     farmUrl: localConn ? normalizeUrl(savedConfig().url) : '',
     setupTab: currentState.setupTab || '',
+    localStarting: !!localStarting,
+    localError: '',
   };
 }
 
@@ -724,6 +726,10 @@ async function startLocal() {
   const gen = localGen;
   localStarting = (async () => {
     if (localConn) { showFarm(localConn.url); return { ok: true }; }
+    // Switch the window now: a first start takes ~30s on Windows, and the
+    // old farm view staying up made the switch look like it did nothing.
+    if (currentState.mode !== 'setup') showSetup('local');
+    else sendState({ setupTab: 'local', localStarting: true, localError: '' });
     try {
       const conn = await standalone.attach({ spec: sidecarSpec(), log: debugLog });
       if (gen !== localGen) {
@@ -771,8 +777,10 @@ async function startLocal() {
       return { ok: false, message };
     } finally {
       localStarting = null;
+      if (currentState.mode === 'setup') sendState({ localStarting: false });
     }
   })();
+  if (currentState.mode === 'setup') sendState({ localStarting: true });
   return localStarting;
 }
 // Sign in from local mode and stay local: the local Harness pairs with the
@@ -2491,7 +2499,7 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
   }
 });
 ipcMain.handle('app:reload', () => reload());
-ipcMain.handle('app:open-setup', () => showSetup());
+ipcMain.handle('app:open-setup', (_e, tab) => showSetup(tab === 'connect' || tab === 'local' ? tab : ''));
 ipcMain.handle('setup:local', async (_e, { harness, workspace } = {}) => {
   const cfg = savedConfig();
   cfg.harness = harness !== false;

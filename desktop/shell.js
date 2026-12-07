@@ -75,20 +75,36 @@ function showSetupTab(tab) {
   $('setupSub').textContent = SETUP_COPY[tab][1];
   setStatus('');
 }
+// "Starting…" progress, shown for any local start (button, tray, menu,
+// toolbar, app launch): the main process reports it as state.localStarting.
+let localTimer = null;
+function showLocalStarting(on) {
+  if (on && !localTimer) {
+    const t0 = Date.now();
+    setBusy(true, 'Starting the local Harness… (first start can take a minute)');
+    localTimer = setInterval(() => {
+      const s = Math.round((Date.now() - t0) / 1000);
+      setStatus(`Starting the local Harness… ${s}s (first start can take a minute)`, 'warn');
+    }, 1000);
+  } else if (!on && localTimer) {
+    clearInterval(localTimer);
+    localTimer = null;
+    setBusy(false);
+    setStatus('');
+  }
+}
 async function useLocal() {
-  const t0 = Date.now();
-  setBusy(true, 'Starting the local Harness… (first start can take a minute)');
-  const timer = setInterval(() => {
-    const s = Math.round((Date.now() - t0) / 1000);
-    setStatus(`Starting the local Harness… ${s}s (first start can take a minute)`, 'warn');
-  }, 1000);
+  showLocalStarting(true);
   try {
     const r = await window.companion.useLocal($('harness').checked, $('workspace').value.trim());
-    if (!r || !r.ok) { setStatus((r && r.message) || 'Could not start the local Harness', 'bad'); setBusy(false); }
+    if (!r || !r.ok) {
+      showLocalStarting(false);
+      if (!(r && r.cancelled)) setStatus((r && r.message) || 'Could not start the local Harness', 'bad');
+    }
   } catch (e) {
+    showLocalStarting(false);
     setStatus(e.message || String(e), 'bad');
-    setBusy(false);
-  } finally { clearInterval(timer); }
+  }
 }
 $('tabLocal').addEventListener('click', () => showSetupTab('local'));
 $('tabConnect').addEventListener('click', () => showSetupTab('connect'));
@@ -140,6 +156,7 @@ $('installNode')?.addEventListener('click', async () => {
 
 function renderState() {
   const m = state.mode || 'setup';
+  if (m !== 'setup') showLocalStarting(false);
   document.body.classList.toggle('connected', m === 'connected');
   document.body.classList.toggle('error', m === 'error');
   document.body.classList.toggle('blocked', m === 'blocked');
@@ -153,6 +170,8 @@ function renderState() {
     $('tbDot').classList.remove('on');
   }
   if (m === 'connected') {
+    $('tbMode').textContent = state.local ? 'Connect to a farm' : 'Use locally';
+    $('tbMode').dataset.mode = state.local ? 'local' : 'farm';
     $('tbHost').textContent = state.host || state.url || '';
     $('tbStatus').textContent = state.loading ? 'Loading…' : (state.local ? 'Running' : 'Connected');
     $('tbDot').classList.toggle('on', !state.loading);
@@ -162,12 +181,13 @@ function renderState() {
   if (m === 'setup') {
     // The choice shows until a farm is saved (first run), or when it was
     // asked for (/login, menu). A saved-farm user sees the farm form as before.
-    const choose = !state.savedFarm || !!state.setupTab || !!state.local;
-    $('modeTabs').hidden = !choose;
-    if (!choose) showSetupTab('connect');
-    else if (state.setupTab) showSetupTab(state.setupTab);
+    // Always offer both: a saved farm must never hide the way back to
+    // local mode. A saved-farm user just starts on the Connect tab.
+    $('modeTabs').hidden = false;
+    if (state.setupTab) showSetupTab(state.setupTab);
     else if (!setupTab) showSetupTab(state.savedFarm ? 'connect' : 'local');
-    if (state.localError) { setStatus(state.localError, 'bad'); setBusy(false); }
+    if (state.localError) { showLocalStarting(false); setStatus(state.localError, 'bad'); setBusy(false); }
+    else showLocalStarting(!!state.localStarting);
     if (state.url && !state.local && !$('url').value) $('url').value = state.url;
     if (state.local && state.farmUrl && !$('url').value) $('url').value = state.farmUrl;
     $('stayLocalRow').style.display = state.local ? '' : 'none';
@@ -282,4 +302,22 @@ if (tbUpdate) tbUpdate.addEventListener('click', async () => {
   tbUpdate.textContent = 'Checking…';
   try { await window.companion.runUpdate(); }
   finally { tbUpdate.disabled = false; tbUpdate.textContent = 'Update'; }
+});
+
+// Toolbar: switch between this computer (local) and a farm at any time.
+$('tbMode').addEventListener('click', async () => {
+  const b = $('tbMode');
+  if (b.dataset.mode === 'local') {
+    window.companion.openSetup('connect');
+    return;
+  }
+  b.disabled = true;
+  b.textContent = 'Starting local…';
+  try {
+    // keep the saved harness/workspace choices (undefined = unchanged)
+    const r = await window.companion.useLocal(state.harness !== false, undefined);
+    if (r && !r.ok && !r.cancelled) alert(r.message || 'Could not start the local Harness');
+  } finally {
+    b.disabled = false;
+  }
 });

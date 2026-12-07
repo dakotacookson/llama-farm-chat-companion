@@ -268,33 +268,6 @@ HTTPS URL, one-time pairing code, and TLS fingerprint. The companion exchanges
 the code, stores the returned key, pins the certificate, and opens the paired
 farm. If the app is not installed, the pairing page offers the download.
 
-## Use locally (no farm)
-
-On first launch, choose **Use locally** to run the Harness on this computer:
-no farm and no login. You need an OpenAI-compatible model provider (a cloud
-API, Ollama, LM Studio, or any compatible server), which you add in Harness
-Settings → Providers. Chats, memory, boards and automations stay in a
-private profile:
-
-| OS | Profile folder |
-|---|---|
-| Linux | `$XDG_CONFIG_HOME/llama-farm-standalone` (default `~/.config/...`) |
-| macOS | `~/Library/Application Support/LlamaFarmStandalone` |
-| Windows | `%APPDATA%\LlamaFarmStandalone` |
-
-Set `LLAMA_FARM_DATA_DIR` to move it. Harness Settings → **Local** covers
-diagnostics, backups and restore, offline catalogs, and optional vector
-memory (Qdrant in Docker, installed only when you confirm).
-
-**Connect and sync later:** use `/login` or Connect to a farm, and keep
-*Keep working on this computer and sync* checked. Your local data,
-including saved provider keys, goes to your farm account, and the farm
-account's data comes to this computer. After that it syncs in the
-background, and edits made offline go up on the next connection. When the
-same thing was changed in both places, the newest change wins and the other
-version is kept under Settings → Local → Conflicts. The terminal Harness
-(`lrf --local`, `/login`, `/sync`) shares the same profile.
-
 ## Connect
 
 1. Make sure the farm is reachable on the LAN/VPN, for example Tailscale

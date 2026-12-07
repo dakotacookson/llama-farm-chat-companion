@@ -5,15 +5,13 @@ contextBridge.exposeInMainWorld('companion', {
   test: (url, key, pin) => ipcRenderer.invoke('setup:test', { url, key, pin }),
   connect: (url, apiKey, harness, workspace, pin) =>
     ipcRenderer.invoke('setup:connect', { url, apiKey, harness, workspace, pin }),
-  login: (url, username, password, harness, workspace, pin, stayLocal) =>
-    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace, pin, stayLocal }),
+  login: (url, username, password, harness, workspace, pin) =>
+    ipcRenderer.invoke('setup:login', { url, username, password, harness, workspace, pin }),
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   nodeStatus: () => ipcRenderer.invoke('node:status'),
   installNode: () => ipcRenderer.invoke('node:install'),
   reload: () => ipcRenderer.invoke('app:reload'),
-  openSetup: (tab) => ipcRenderer.invoke('app:open-setup', tab),
-  useLocal: (harness, workspace) => ipcRenderer.invoke('setup:local', { harness, workspace }),
-  backToFarm: () => ipcRenderer.invoke('mode:back-to-farm'),
+  openSetup: () => ipcRenderer.invoke('app:open-setup'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   openTheme: () => ipcRenderer.invoke('app:open-theme'),
   notifications: () => ipcRenderer.invoke('notifications:list'),

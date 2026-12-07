@@ -9,10 +9,6 @@ on:
         description: "Pin bundled TUI to a specific farm release tag (e.g. release-3.0.8); blank = newest stable"
         required: false
         default: ""
-      farm_ref:
-        description: "Llama-RPC-Farm ref for the bundled local Harness sidecar (blank = repo variable FARM_SIDECAR_REF or main)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -177,12 +173,6 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
-      - name: Build local Harness sidecar
-        uses: ./.github/actions/build-sidecar
-        with:
-          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
-      - name: Stage local Harness
-        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:
@@ -234,12 +224,6 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
-      - name: Build local Harness sidecar
-        uses: ./.github/actions/build-sidecar
-        with:
-          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
-      - name: Stage local Harness
-        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:
@@ -297,7 +281,7 @@ jobs:
   linux-arm64:
     name: Build desktop (linux-arm64)
     needs: prepare
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: desktop
@@ -315,12 +299,6 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
-      - name: Build local Harness sidecar
-        uses: ./.github/actions/build-sidecar
-        with:
-          farm_ref: ${{ github.event.inputs.farm_ref || vars.FARM_SIDECAR_REF || 'main' }}
-      - name: Stage local Harness
-        run: node scripts/stage-sidecar.js --from ../farm/dist/sidecar
       - name: Bundle Harness TUI
         run: node scripts/fetch-harness.js
         env:

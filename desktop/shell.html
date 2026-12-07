@@ -70,10 +70,6 @@
   .tabs button:hover { color: var(--text); }
   .tabs button.active { background: var(--raised); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.04) inset; }
   .pane[hidden] { display: none; }
-  /* author display rules (e.g. .error-wrap{display:flex}) must not beat the
-     hidden attribute, or the error card renders under the setup page */
-  [hidden] { display: none !important; }
-  #tbMode.attention { border-color: var(--accent, #6cf); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6cf) 35%, transparent); }
   label { display: block; font-size: 12px; color: var(--text-2); margin: 0 0 6px; }
   .field { position: relative; margin-bottom: 14px; }
   input {
@@ -203,7 +199,6 @@
   <span class="tb-dot" id="tbDot"></span>
   <span class="tb-status" id="tbStatus"></span>
   <span class="tb-spacer"></span>
-  <button type="button" class="small tb-update" id="tbMode" title="Switch between this computer and a farm"></button>
   <button type="button" class="small tb-update" id="tbUpdate" title="Check for updates">Update</button>
   <div class="tb-switch" role="tablist" aria-label="Chat or theme">
     <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Harness</button>
@@ -254,18 +249,9 @@
     </section>
 
     <section class="card">
-      <div class="tabs" id="modeTabs" role="tablist" hidden>
-        <button type="button" role="tab" id="tabLocal" class="active">Use locally</button>
-        <button type="button" role="tab" id="tabConnect">Connect to a farm</button>
-      </div>
-      <h2 id="setupTitle">Connect to your farm</h2>
-      <p class="sub" id="setupSub">Enter the farm URL and sign in.</p>
+      <h2>Connect to your farm</h2>
+      <p class="sub">Enter the farm URL and sign in.</p>
 
-      <div class="pane" id="paneLocal" hidden>
-        <button type="button" class="btn primary" id="startLocal">Use locally</button>
-      </div>
-
-      <div class="pane" id="paneConnect">
       <div class="field">
         <label for="url">Server URL</label>
         <input id="url" type="url" placeholder="https://100.x.y.z:8199" autocomplete="off" spellcheck="false">
@@ -282,12 +268,6 @@
           <input id="password" type="password" autocomplete="current-password">
         </div>
         <button type="button" class="btn primary" id="login">Sign in</button>
-        <label class="check" id="stayLocalRow" style="margin-top:12px; display:none">
-          <input type="checkbox" id="stayLocal">
-          <span>Keep working on this computer and sync with this farm</span>
-        </label>
-        <div class="hint" id="stayLocalHint" style="margin:6px 0 0; display:none">Your local chats, memory, boards, automations and saved provider keys go to your farm account and stay in sync. Works offline; changes go up when the farm is reachable.</div>
-      </div>
       </div>
 
       <div class="field" style="margin-top:16px">

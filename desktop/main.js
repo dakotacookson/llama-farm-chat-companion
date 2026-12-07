@@ -24,7 +24,6 @@ const nodeRuntime = require('./lib/node_runtime');
 const terminal = require('./lib/terminal');
 const harnessInstall = require('./lib/harness-install');
 const acp = require('./lib/acp');
-const standalone = require('./lib/standalone');
 let pluginHost = null;
 let artifactsCache = { root: null, ts: 0, data: null };
 let acpBackendsCache = { ts: 0, data: [] };
@@ -45,34 +44,6 @@ let harnessToken = 0;
 let harnessRunning = false;
 let harnessSocket = null;
 let pendingPair = null;
-// Standalone mode (SPEC-COMPANION-STANDALONE-MODE-001): while set, the app
-// talks to the local Harness sidecar. Its URL + launch token are per-launch,
-// so they overlay readConfig() and are never written over the saved farm
-// connection. localChild is set only when this process started the sidecar.
-let localConn = null;
-let localChild = null;
-let localStarting = null;
-// Bumped whenever the user leaves local mode; a local start that began under
-// an older generation must not take the window back when it finishes.
-let localGen = 0;
-// Hybrid (seamless local <-> farm): once a farm is signed in, the local
-// Harness keeps running in the background, paired with that farm account and
-// syncing. A lost farm then falls back to it without a cold start, and a farm
-// that comes back syncs at once. Opt out with config.hybrid = false.
-let bgLocal = null;          // {url, token} of a running local Harness not on screen
-let fallbackFrom = '';       // farm we fell back from ('' = the user chose local)
-let farmOffline = false;
-let farmFails = 0;
-let farmWatchTimer = null;
-let farmTicking = false;
-let pendingChatId = '';      // chat to reopen after a local <-> farm switch
-function hybridEnabled() { return savedConfig().hybrid !== false; }
-function hostPort(u) {
-  try {
-    const x = new URL(String(u || ''));
-    return x.hostname + ':' + (x.port || '8199');
-  } catch (_) { return ''; }
-}
 const SERVICE_MODE = process.argv.includes('--service') ||
   process.env.COMPANION_SERVICE === '1';
 const HIDDEN_START = process.argv.includes('--hidden');
@@ -154,8 +125,6 @@ async function confirmPairLink(target, current) {
 }
 
 async function handlePairUrl(raw) {
-  // /login and /local can arrive through the OS protocol handler too
-  if (handleModeUrl(raw)) { showMainWindow(); return; }
   const p = parsePairUrl(raw);
   if (!p) return;
   const old = readConfig();
@@ -186,9 +155,7 @@ async function handlePairUrl(raw) {
   if (p.url && p.key) {
     try {
       applyCertificatePin(p.url, p.pin || "");
-      // re-read: the confirm dialog may have been open a while, and a copy
-      // taken before it would undo anything saved meanwhile
-      writeConfig(Object.assign({}, readConfig(), {
+      writeConfig(Object.assign({}, old, {
         url: p.url,
         pin_sha256: p.pin || (target.sameFarm ? old.pin_sha256 : '') || '',
         authMode: 'key',
@@ -221,7 +188,7 @@ function notificationList() {
 function notificationSave(items) {
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    writeFileAtomic(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
+    fs.writeFileSync(userPath('notifications.json'), JSON.stringify((items || []).slice(0, 200)));
   } catch (_) {}
   try {
     if (win && !win.isDestroyed()) win.webContents.send('app:notifications', notificationList());
@@ -253,37 +220,12 @@ function readJsonFile(file, fallback) {
   } catch (_) { return fallback; }
 }
 function readConfig() {
-  const cfg = readJsonFile(userPath('config.json'), {});
-  if (!localConn) return cfg;
-  return Object.assign({}, cfg, {
-    url: localConn.url, authMode: 'key', key: {}, pin_sha256: '', mode: 'local',
-  });
-}
-function savedConfig() {
   return readJsonFile(userPath('config.json'), {});
 }
-// Write a file all at once: a temp file renamed over the target, so a crash
-// or forced quit mid-write never leaves a torn config (which reads as "no
-// config" and drops the user back to login) and another process (the CLI
-// harness reading auth.json) never sees half a file.
-function writeFileAtomic(file, data, opts) {
-  const tmp = file + '.' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, data, opts);
-  try { fs.renameSync(tmp, file); }
-  catch (e) { try { fs.unlinkSync(tmp); } catch (_) {} throw e; }
-}
 function writeConfig(cfg) {
-  if (localConn) {
-    // keep the saved farm connection; only preferences change while local
-    const disk = savedConfig();
-    cfg = Object.assign({}, cfg, {
-      url: disk.url || '', authMode: disk.authMode || 'none', key: disk.key,
-      pin_sha256: disk.pin_sha256 || '', mode: 'local',
-    });
-  }
   try {
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    writeFileAtomic(userPath('config.json'), JSON.stringify(cfg, null, 2));
+    fs.writeFileSync(userPath('config.json'), JSON.stringify(cfg, null, 2));
   } catch (_) {}
 }
 function harnessIdentity() {
@@ -329,10 +271,10 @@ function readSharedAuth() {
 }
 function writeSharedAuth(base, key, pin) {
   const p = sharedAuthPath();
-  if (!p || !key || localConn) return;
+  if (!p || !key) return;
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    writeFileAtomic(p, JSON.stringify({
+    fs.writeFileSync(p, JSON.stringify({
       url: normalizeUrl(base), key, pin_sha256: String(pin || ''),
       updated: new Date().toISOString(),
     }, null, 2), { mode: 0o600 });
@@ -342,9 +284,6 @@ function clearSharedAuth() {
   try { fs.unlinkSync(sharedAuthPath()); } catch (_) {}
 }
 function effectiveKey(cfg) {
-  if (localConn && normalizeUrl(cfg && cfg.url) === normalizeUrl(localConn.url)) {
-    return localConn.token;
-  }
   const shared = readSharedAuth();
   if (shared.key && normalizeUrl(shared.url) === normalizeUrl(cfg && cfg.url)) {
     return String(shared.key);
@@ -358,7 +297,6 @@ function secureStoreAvailable() {
 let sharedAuthKey = "";
 let sharedAuthTimer = null;
 async function importSharedAuth() {
-  if (localConn) return; // local mode ignores farm sign-ins until /login
   const shared = readSharedAuth();
   if (!shared.key || shared.key === sharedAuthKey) return;
   const cfg = readConfig();
@@ -428,13 +366,6 @@ function setupState() {
     pin: cfg.pin_sha256 || '',
     pair: pendingPair,
     secure: secureStoreAvailable(),
-    local: !!localConn,
-    // the Use locally | Connect to a farm choice shows until a farm is saved
-    savedFarm: !!normalizeUrl(savedConfig().url),
-    farmUrl: localConn ? normalizeUrl(savedConfig().url) : '',
-    setupTab: currentState.setupTab || '',
-    localStarting: !!localStarting,
-    localError: '',
   };
 }
 
@@ -507,9 +438,6 @@ function confirmFirstCertificate(host, fingerprint) {
   return p;
 }
 
-// fingerprints the user confirmed this session (handed to the local Harness
-// when it pairs, so it pins the same certificate)
-const confirmedPins = {};
 function applyCertificatePin(base, pin) {
   let want = normalizePin(pin);
   let host = "";
@@ -533,8 +461,6 @@ function applyCertificatePin(base, pin) {
         if (!ok) { callback(-2); return; }
         try {
           const cfg = readConfig();
-          confirmedPins[host || request.hostname] =
-            got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
           if (!cfg.pin_sha256) {
             cfg.pin_sha256 = got.toUpperCase().replace(/(..)(?=.)/g, "$1:");
             writeConfig(cfg);
@@ -634,14 +560,12 @@ function removeFarmView() {
 function wireFarm(wc) {
   wc.setWindowOpenHandler(({ url }) => {
     if (isFarmUrl(url)) return { action: 'allow' };
-    if (handleModeUrl(url)) return { action: 'deny' };
     safeExternal(url);
     return { action: 'deny' };
   });
   const guard = (event, url) => {
     if (isFarmUrl(url)) return;
     event.preventDefault();
-    if (handleModeUrl(url)) return;
     safeExternal(url);
   };
   wc.on('will-navigate', guard);
@@ -651,7 +575,7 @@ function wireFarm(wc) {
     const key = effectiveKey(cfg);
     if (!farmKeyInjected) {
       farmKeyInjected = true;
-      if ((cfg.authMode || 'none') === 'key' && key && !localConn) {
+      if ((cfg.authMode || 'none') === 'key' && key) {
         wc.executeJavaScript(
           "try{localStorage.setItem('farm-access-key', " + JSON.stringify(key) +
           ");localStorage.removeItem('farm-session');}catch(e){}")
@@ -663,14 +587,6 @@ function wireFarm(wc) {
     }
     wc.executeJavaScript(COMPANION_JS).catch(() => {});
     checkAssistantAccess(wc).catch(() => {});
-    if (pendingChatId) {
-      const id = JSON.stringify(pendingChatId);
-      pendingChatId = '';
-      wc.executeJavaScript("(async()=>{for(let i=0;i<80;i++){try{if(typeof _asstSelectChat==='function'&&window._asst){" +
-        "try{switchToTab('assistant')}catch(e){}try{await _asstLoadChats()}catch(e){}" +
-        "await _asstSelectChat(" + id + ");return true}}catch(e){}await new Promise(r=>setTimeout(r,250))}return false})()")
-        .catch(() => {});
-    }
   });
   wc.on('did-start-loading', () => sendState({ loading: true }));
   wc.on('did-stop-loading', () => {
@@ -679,12 +595,6 @@ function wireFarm(wc) {
   });
   wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (isMainFrame && code !== -3) {
-      const base = normalizeUrl(savedConfig().url);
-      if (!localConn && base && hybridEnabled()) {
-        farmOffline = true;
-        fallbackToLocal(base, 'load failed ' + code).catch(() => {});
-        return;
-      }
       showError('Could not load the farm (' + code + ').\n' + (desc || '') + '\n' + (url || ''));
     }
   });
@@ -727,10 +637,7 @@ function showFarm(base) {
   farmKeyInjected = false;
   applyCertificatePin(base, cfg.pin_sha256 || "");
   currentState = {
-    mode: 'connected', url: base,
-    host: localConn ? 'Local' : originOf(base).replace(/^https?:\/\//, ''),
-    local: !!localConn,
-    fallback: !!(localConn && fallbackFrom), farmBack: false,
+    mode: 'connected', url: base, host: originOf(base).replace(/^https?:\/\//, ''),
     loading: true, authMode: cfg.authMode || 'none',
   };
   if (!farmView) {
@@ -738,8 +645,6 @@ function showFarm(base) {
       webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         partition: 'persist:farm', spellcheck: true,
-        // only a file picker, answered for the local Harness alone (below)
-        preload: path.join(__dirname, 'farm-preload.js'),
       },
     });
     win.contentView.addChildView(farmView);
@@ -752,350 +657,21 @@ function showFarm(base) {
   if (accentTimer) clearInterval(accentTimer);
   accentTimer = setInterval(readAccent, 2500);
 }
-function showSetup(tab) {
+function showSetup() {
   stopHarness();
   removeFarmView();
-  currentState = { mode: 'setup', setupTab: tab || '' };
   const s = setupState();
   currentState = Object.assign({}, s, { mode: 'setup' });
   sendState({});
-}
-
-// ---------- standalone (local Harness) ----------
-function sidecarSpec() {
-  return standalone.resolveSidecar({
-    resourcesPath: app.isPackaged ? process.resourcesPath : '',
-    appDir: __dirname,
-  });
-}
-async function startLocal({ persist = true, syncFirst = true } = {}) {
-  if (localStarting) return localStarting;
-  const gen = localGen;
-  const run = (async () => {
-    if (localConn) { showFarm(localConn.url); return { ok: true }; }
-    // A user switch from a reachable farm: pull the latest first (bounded),
-    // so the chat they were in is there. A fallback skips this (farm is gone).
-    if (syncFirst && bgLocal && !farmOffline) {
-      await Promise.race([standalone.syncNow(bgLocal, 8000), new Promise((r) => setTimeout(r, 8000))]);
-    }
-    // Switch the window now: a first start takes ~30s on Windows, and the
-    // old farm view staying up made the switch look like it did nothing.
-    if (currentState.mode !== 'setup') showSetup('local');
-    else sendState({ setupTab: 'local', localStarting: true, localError: '' });
-    try {
-      const conn = await standalone.attach({ spec: sidecarSpec(), log: debugLog });
-      if (gen !== localGen) {
-        // the user switched to a farm while the local Harness was starting:
-        // keep it in the background (hybrid) or stop it
-        debugLog('local start superseded by a farm connection');
-        if (hybridEnabled()) {
-          if (conn.child) { localChild = conn.child; watchLocalChild(conn.child); }
-          bgLocal = { url: normalizeUrl(conn.url), token: conn.token };
-        } else if (conn.child) standalone.stop(conn.child);
-        return { ok: false, cancelled: true, message: 'Switched to a farm' };
-      }
-      // Re-attaching to the sidecar this process already started must keep
-      // it: stopping "the old child" here killed the sidecar just attached to
-      // (ERR_CONNECTION_REFUSED on the next load).
-      const sameChild = !conn.child && localChild && localChild.exitCode === null &&
-        conn.pid && conn.pid === localChild.pid;
-      if (sameChild) {
-        localConn = { url: normalizeUrl(conn.url), token: conn.token };
-        bgLocal = null;
-        try { refreshTrayMenu(); } catch (_) {}
-        if (persist) writeConfig(Object.assign({}, readConfig(), { mode: 'local' }));
-        debugLog('local harness ' + localConn.url + ' (re-attached to own sidecar)');
-        await connectSaved(localConn.url, readConfig());
-        return { ok: true };
-      }
-      if (localChild && localChild !== conn.child) standalone.stop(localChild);
-      localChild = conn.child || null;
-      if (localChild) {
-        localChild.on('exit', (code, signal) => {
-          debugLog('local harness exited code=' + code + ' signal=' + (signal || ''));
-          if (localChild && localChild.exitCode !== null) localChild = null;
-          bgLocal = null;
-          if (localConn && !quitting) {
-            localConn = null;
-            showError('The local Harness stopped. Choose Retry to start it again.');
-          }
-        });
-      }
-      localConn = { url: normalizeUrl(conn.url), token: conn.token };
-      bgLocal = null;
-      try { refreshTrayMenu(); } catch (_) {}
-      if (persist) writeConfig(Object.assign({}, readConfig(), { mode: 'local' }));
-      debugLog('local harness ' + localConn.url + (localChild ? ' (started)' : ' (attached)'));
-      await connectSaved(localConn.url, readConfig());
-      return { ok: true };
-    } catch (e) {
-      const message = (e && e.message) || String(e);
-      if (gen !== localGen) return { ok: false, cancelled: true, message };
-      if (currentState.mode === 'setup') sendState({ localError: message });
-      else showError(message);
-      return { ok: false, message };
-    } finally {
-      if (currentState.mode === 'setup') sendState({ localStarting: false });
-    }
-  })();
-  // Cleared on every path, early returns included: a stale settled promise
-  // here made every later "Use locally" return at once and do nothing.
-  localStarting = run.finally(() => { if (localStarting === guarded) localStarting = null; });
-  const guarded = localStarting;
-  if (currentState.mode === 'setup') sendState({ localStarting: true });
-  return localStarting;
-}
-// Sign in from local mode and stay local: the local Harness pairs with the
-// farm and syncs in the background (spec §9.1, local by default).
-async function loginAndSync(base, username, password, pin) {
-  try {
-    const disk = savedConfig();
-    let host = '';
-    try { host = new URL(base).hostname; } catch (_) {}
-    let usePin = String(pin || '').trim() ||
-      (normalizeUrl(disk.url) === base ? disk.pin_sha256 || '' : '');
-    const key = await login(base, username, password, usePin);
-    if (!key) return { ok: false, message: 'Sync needs an API key, and this farm did not issue one for the session' };
-    usePin = usePin || confirmedPins[host] || '';
-    const r = await standalone.pair(localConn, { url: base, key, pin: usePin });
-    if (!r.ok) return { ok: false, message: r.message };
-    // remember the farm (for Connect to a farm later) without leaving local
-    const cfg = savedConfig();
-    Object.assign(cfg, { url: base, authMode: 'key', key: encryptKey(key),
-      pin_sha256: usePin, mode: 'local' });
-    try { writeFileAtomic(userPath('config.json'), JSON.stringify(cfg, null, 2)); } catch (_) {}
-    showFarm(localConn.url);
-    return { ok: true, synced: true, message: 'Connected. Syncing with ' + host + ' in the background.' };
-  } catch (e) {
-    return { ok: false, message: (e && e.message) || String(e) };
-  }
-}
-// Leave local mode (a farm sign-in, or the user chose Connect to a farm).
-// A sidecar this process started is stopped; one the TUI started keeps running.
-function leaveLocal() {
-  localGen++;
-  if (!localConn) {
-    // a local start may still be in flight: forget the local choice so it
-    // neither wins the window nor comes back on the next launch
-    const cfg = savedConfig();
-    if (cfg.mode === 'local') { delete cfg.mode; writeConfig(cfg); }
-    return;
-  }
-  stopHarness();
-  removeFarmView();
-  // hybrid: the local Harness stays up (paired, syncing) for instant fallback
-  if (hybridEnabled()) bgLocal = localConn;
-  else if (localChild) { standalone.stop(localChild); localChild = null; }
-  localConn = null;
-  fallbackFrom = '';
-  try { refreshTrayMenu(); } catch (_) {}
-  const cfg = savedConfig();
-  delete cfg.mode;
-  writeConfig(cfg);
-  setAuthHeader('', '');
-}
-
-// ---------- hybrid: background local Harness + farm watch ----------
-function watchLocalChild(child) {
-  child.on('exit', (code, signal) => {
-    debugLog('background local harness exited code=' + code + ' signal=' + (signal || ''));
-    if (localChild === child) localChild = null;
-    if (!localConn) bgLocal = null;
-  });
-}
-let bgStarting = null;
-function ensureBackgroundLocal() {
-  // single-flight: farm connect paths can fire together on startup
-  if (!bgStarting) bgStarting = ensureBackgroundLocalOnce().finally(() => { bgStarting = null; });
-  return bgStarting;
-}
-async function ensureBackgroundLocalOnce() {
-  if (localConn) return localConn;
-  if (bgLocal && await standalone.probe(bgLocal.url, bgLocal.token)) return bgLocal;
-  bgLocal = null;
-  const spec = sidecarSpec();
-  if (!spec) return null;
-  try {
-    const conn = await standalone.attach({ spec, log: debugLog });
-    // track a process we started before anything else, so quit stops it
-    if (conn.child) {
-      if (localChild && localChild !== conn.child && localChild.exitCode === null) standalone.stop(localChild);
-      localChild = conn.child;
-      watchLocalChild(conn.child);
-    }
-    if (localConn) return localConn;   // a local switch won meanwhile
-    bgLocal = { url: normalizeUrl(conn.url), token: conn.token };
-    debugLog('background local harness ' + bgLocal.url);
-    return bgLocal;
-  } catch (e) {
-    debugLog('background local harness unavailable: ' + ((e && e.message) || e));
-    return null;
-  }
-}
-// Pair the local profile with the farm the user signed in to and sync it.
-let pairInFlight = null;
-function pairBackground(base, key, pin) {
-  if (!pairInFlight) pairInFlight = pairBackgroundOnce(base, key, pin).finally(() => { pairInFlight = null; });
-  return pairInFlight;
-}
-async function pairBackgroundOnce(base, key, pin) {
-  if (!hybridEnabled() || !base || !key) return;
-  const conn = await ensureBackgroundLocal();
-  if (!conn) return;
-  const st = await standalone.syncStatus(conn);
-  if (st && st.paired) {
-    if (normalizeUrl(st.farm_url) === normalizeUrl(base)) {
-      standalone.syncNow(conn).catch(() => {});
-      return;
-    }
-    if (hostPort(st.farm_url) !== hostPort(base)) {
-      debugLog('local profile is paired with ' + st.farm_url + '; not re-pairing with ' + base);
-      return;
-    }
-    // same farm, scheme changed (its HTTPS was switched on/off): move the
-    // pairing to the new URL so sync keeps working
-    debugLog('farm URL changed ' + st.farm_url + ' -> ' + base + '; re-pairing');
-    await standalone.call(conn, 'DELETE', '/api/standalone/sync', null, 5000);
-  }
-  const r = await standalone.pair(conn, { url: base, key, pin: pin || '' });
-  debugLog('background pair ' + base + ': ' + (r.ok ? 'ok' : r.message));
-  if (!r.ok) {
-    // say it once per farm: silently not syncing looked like lost chats
-    const cfg = readConfig();
-    const seen = cfg.syncNoticeFor === normalizeUrl(base);
-    if (!seen) {
-      writeConfig(Object.assign({}, cfg, { syncNoticeFor: normalizeUrl(base) }));
-      const old = /does not support sync|update it/i.test(String(r.message || ''));
-      pushNotification({
-        title: old ? 'This farm cannot sync yet' : 'Could not start syncing with the farm',
-        message: old
-          ? 'Your local chats, memory and settings stay on this computer until the farm is updated to a version with sync. Nothing is lost.'
-          : 'Local work stays on this computer and syncs once the farm accepts it. ' + String(r.message || ''),
-        status: 'sync',
-      });
-    }
-  } else {
-    const cfg = readConfig();
-    if (cfg.syncNoticeFor) { delete cfg.syncNoticeFor; writeConfig(cfg); }
-  }
-}
-async function currentChatId() {
-  if (!farmView || farmView.webContents.isDestroyed()) return '';
-  try {
-    return String(await Promise.race([
-      farmView.webContents.executeJavaScript("(window._asst && _asst.chatId) || ''"),
-      new Promise((r) => setTimeout(() => r(''), 1500)),
-    ]) || '');
-  } catch (_) { return ''; }
-}
-async function farmReachable(base) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 6000);
-  try {
-    const r = await farmSession.fetch(base + '/api/version', { signal: ctl.signal });
-    return r.status < 500;
-  } catch (_) {
-    return false;
-  } finally { clearTimeout(t); }
-}
-async function fallbackToLocal(base, why) {
-  if (localConn || localStarting) return;
-  debugLog('farm unreachable (' + why + '); continuing locally');
-  pendingChatId = await currentChatId();
-  fallbackFrom = base;
-  const r = await startLocal({ persist: false, syncFirst: false });
-  if (!r.ok && !r.cancelled) {
-    fallbackFrom = '';
-    showError('Lost the farm, and the local Harness could not start: ' + (r.message || ''));
-  }
-}
-async function onFarmBack(base) {
-  debugLog('farm reachable again: ' + base);
-  const conn = localConn || bgLocal;
-  if (conn) {
-    standalone.syncNow(conn).then((r) => debugLog('sync after reconnect: ' + (r.ok ? 'ok' : 'HTTP ' + r.status)))
-      .catch(() => {});
-  }
-  if (localConn && fallbackFrom) sendState({ farmBack: true });
-}
-async function farmTick() {
-  if (farmTicking || quitting) return;
-  farmTicking = true;
-  try {
-    const cfg = savedConfig();
-    const base = normalizeUrl(cfg.url);
-    if (!base || ((cfg.authMode || 'none') === 'none' && !effectiveKey(cfg))) return;
-    // pin is host-scoped, so applying it in local mode (http view) is harmless
-    applyCertificatePin(base, cfg.pin_sha256 || '');
-    const ok = await farmReachable(base);
-    if (ok) {
-      farmFails = 0;
-      if (farmOffline) { farmOffline = false; await onFarmBack(base); }
-      return;
-    }
-    farmFails += 1;
-    if (!farmOffline && farmFails >= 2) {
-      farmOffline = true;
-      if (!localConn && currentState.mode === 'connected' && hybridEnabled()) {
-        await fallbackToLocal(base, 'no answer for 20s');
-      }
-    }
-  } finally { farmTicking = false; }
-}
-function startFarmWatch() {
-  if (farmWatchTimer) return;
-  farmWatchTimer = setInterval(() => { farmTick().catch(() => {}); }, 10000);
-}
-// Back from a fallback (or any local session) to the saved farm: push local
-// changes first so the farm has them, then reopen the same chat there.
-async function backToFarm() {
-  const base = fallbackFrom || normalizeUrl(savedConfig().url);
-  if (!base) { showSetup('connect'); return { ok: false }; }
-  pendingChatId = await currentChatId();
-  const conn = localConn || bgLocal;
-  if (conn) {
-    sendState({ loading: true });
-    await Promise.race([standalone.syncNow(conn, 15000), new Promise((r) => setTimeout(r, 15000))]);
-  }
-  leaveLocal();
-  await connectSaved(base, readConfig());
-  return { ok: true };
-}
-// llamafarm-companion://login and ://local come from the Harness composer's
-// /login and /local (ui/static/app.js) in desktop-companion mode.
-function handleModeUrl(url) {
-  let u;
-  try { u = new URL(String(url || '')); } catch (_) { return false; }
-  if (u.protocol !== 'llamafarm-companion:') return false;
-  const what = (u.hostname || u.pathname.replace(/^\/+/, '')).toLowerCase();
-  if (what === 'login') { showSetup('connect'); return true; }
-  if (what === 'local') { startLocal(); return true; }
-  return false;
 }
 function showError(message) {
   stopHarness();
   removeFarmView();
   const s = setupState();
-  currentState = { mode: 'error', url: s.url, local: !!localConn || readJsonFile(userPath('config.json'), {}).mode === 'local',
-    message: message || 'The farm did not respond.' };
+  currentState = { mode: 'error', url: s.url, message: message || 'The farm did not respond.' };
   sendState({});
 }
-function isLocalBase(base) {
-  return !!(localConn && normalizeUrl(base) === normalizeUrl(localConn.url));
-}
-
 async function connectSaved(base, cfg) {
-  // The local Harness has no user sign-in. The companion proves itself with
-  // the per-launch token, always, whatever the farm login was. Never send the
-  // farm's key/pin there, and never write the local URL over the farm's
-  // shared sign-in. (cfg here is the FARM's saved connection.)
-  if (isLocalBase(base)) {
-    setAuthHeader(base, localConn.token);
-    debugLog("connectSaved local " + base);
-    if (!serviceActive()) await applyHarness(base, cfg.harness !== false);
-    showFarm(base);
-    return;
-  }
   applyCertificatePin(base, cfg.pin_sha256 || "");
   let key = effectiveKey(cfg);
   if (key && (cfg.authMode || 'none') !== 'key') {
@@ -1114,7 +690,6 @@ async function connectSaved(base, cfg) {
   }
   if (key) writeSharedAuth(base, key, cfg.pin_sha256 || "");
   debugLog("connectSaved " + base + " " + (cfg.authMode || "none") + " key=" + !!key + " pin=" + !!cfg.pin_sha256);
-  if (!localConn && key) pairBackground(base, key, cfg.pin_sha256 || '').catch(() => {});
   if ((cfg.authMode || 'none') === 'key') {
     if (!key) { showSetup(); return; }
     setAuthHeader(base, key);
@@ -1140,7 +715,6 @@ async function setCompanionCookie(base, on) {
   } catch (_) {}
 }
 async function harnessHeaders(base) {
-  if (isLocalBase(base)) return { Authorization: 'Bearer ' + localConn.token };
   const cfg = readConfig();
   const key = effectiveKey(cfg);
   if ((cfg.authMode || 'none') === 'key' && key) {
@@ -1521,12 +1095,6 @@ function acpSessionEmitter(session, eventFn) {
 }
 
 function farmMcpServers(base, cfg) {
-  if (isLocalBase(base)) {
-    return [{
-      type: 'http', name: 'farm', url: normalizeUrl(localConn.url).replace(/\/+$/, '') + '/mcp',
-      headers: [{ name: 'Authorization', value: 'Bearer ' + localConn.token }],
-    }];
-  }
   const key = effectiveKey(cfg || readConfig());
   if (!key) return [];
   let url = '';
@@ -2240,7 +1808,7 @@ function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   try {
     const b = win.isMaximized() ? win.getNormalBounds() : win.getBounds();
-    writeFileAtomic(userPath('window-state.json'), JSON.stringify({
+    fs.writeFileSync(userPath('window-state.json'), JSON.stringify({
       x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized(),
     }));
   } catch (_) {}
@@ -2535,9 +2103,6 @@ function refreshTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open Llama Farm Harness", click: showMainWindow },
     { label: "Connection settings…", click: () => { showMainWindow(); showSetup(); } },
-    localConn
-      ? { label: "Connect to a farm…", click: () => { showMainWindow(); showSetup('connect'); } }
-      : { label: "Use locally", click: () => { showMainWindow(); startLocal(); } },
     { type: "separator" },
     { label: "Start automatically at login", type: "checkbox",
       checked: autostartEnabled(), click: (item) => setAutostart(item.checked) },
@@ -2592,8 +2157,6 @@ function buildMenu() {
       label: 'Companion',
       submenu: [
         { label: 'Connection settings…', accelerator: 'CmdOrCtrl+,', click: () => showSetup() },
-        { label: 'Use locally', click: () => startLocal() },
-        { label: 'Connect to a farm…', click: () => showSetup('connect') },
         { label: 'Trust farm HTTPS certificate…', click: () => trustFarmCA() },
         { label: 'Choose workspace…', click: () => chooseWorkspace() },
         { label: 'Use home folder as workspace', click: () => useHomeWorkspace() },
@@ -2664,18 +2227,12 @@ async function openChat() {
 }
 function reload() {
   if (farmView) { farmView.webContents.reload(); return; }
-  if (localConn || savedConfig().mode === 'local') { localConn = null; startLocal(); return; }
   const cfg = readConfig();
   const base = normalizeUrl(cfg.url);
   if (base && ((cfg.authMode || 'none') !== 'none' || effectiveKey(cfg))) connectSaved(base, cfg);
   else showSetup();
 }
 async function logout() {
-  const synced = localConn || bgLocal;
-  if (synced) await standalone.call(synced, 'DELETE', '/api/standalone/sync', null, 5000);
-  leaveLocal();
-  if (bgLocal && localChild) { standalone.stop(localChild); localChild = null; }
-  bgLocal = null;
   try {
     if (farmSession) await farmSession.clearStorageData({
       storages: ['cookies', 'localstorage', 'cachestorage', 'serviceworkers'],
@@ -2707,7 +2264,6 @@ ipcMain.handle('workspace:pick', async () => {
 ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
-  leaveLocal();
   const old = readConfig();
   const useKey = String(key || '').trim() || effectiveKey(old);
   let usePin = String(pin || '').trim() || old.pin_sha256 || '';
@@ -2727,15 +2283,12 @@ ipcMain.handle('setup:connect', async (_e, { url, key, harness, workspace, pin }
   if (!serviceActive()) await applyHarness(base, useHarness);
   pendingPair = null;
   showFarm(base);
-  pairBackground(base, useKey, usePin).catch(() => {});
   return { ok: true, message: 'Connected' };
 });
-ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace, pin, stayLocal }) => {
+ipcMain.handle('setup:login', async (_e, { url, username, password, harness, workspace, pin }) => {
   const base = normalizeUrl(url);
   if (!base) return { ok: false, message: 'Enter a valid http(s) server URL' };
-  if (stayLocal && localConn) return loginAndSync(base, username, password, pin);
   try {
-    leaveLocal();
     const old = readConfig();
     let usePin = String(pin || '').trim() || old.pin_sha256 || '';
     const loginKey = await login(base, username, password, usePin);
@@ -2753,46 +2306,13 @@ ipcMain.handle('setup:login', async (_e, { url, username, password, harness, wor
     if (!serviceActive()) await applyHarness(base, useHarness);
     pendingPair = null;
     showFarm(base);
-    pairBackground(base, loginKey, usePin).catch(() => {});
     return { ok: true, message: 'Logged in' };
   } catch (e) {
     return { ok: false, message: (e && e.message) || String(e) };
   }
 });
 ipcMain.handle('app:reload', () => reload());
-ipcMain.handle('mode:back-to-farm', () => backToFarm());
-// File picker for the local Harness page (e.g. Settings > Local > Choose
-// llama-server). Refused unless the request comes from the farm view while
-// it shows this computer's own local Harness: a remote farm page can never
-// open dialogs or read paths here.
-ipcMain.handle('local:pick-file', async (e, opts = {}) => {
-  try {
-    if (!localConn || !farmView || e.sender !== farmView.webContents) return { ok: false, error: 'local only' };
-    const here = new URL(e.senderFrame ? e.senderFrame.url : e.sender.getURL());
-    const mine = new URL(localConn.url);
-    if (here.origin !== mine.origin || !standalone.isLoopbackHttp(localConn.url)) return { ok: false, error: 'local only' };
-    const program = String(opts.program || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60);
-    const filters = program && process.platform === 'win32'
-      ? [{ name: program, extensions: ['exe'] }, { name: 'All files', extensions: ['*'] }] : [];
-    const r = await dialog.showOpenDialog(win, {
-      title: String(opts.title || 'Choose a file').slice(0, 80),
-      properties: ['openFile'], filters,
-    });
-    if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
-    return { ok: true, path: r.filePaths[0] };
-  } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
-  }
-});
-ipcMain.handle('app:open-setup', (_e, tab) => showSetup(tab === 'connect' || tab === 'local' ? tab : ''));
-ipcMain.handle('setup:local', async (_e, { harness, workspace } = {}) => {
-  const cfg = savedConfig();
-  cfg.harness = harness !== false;
-  cfg.mode = 'local';
-  if (workspace !== undefined) cfg.workspace = String(workspace || '').trim();
-  writeConfig(cfg);
-  return startLocal();
-});
+ipcMain.handle('app:open-setup', () => showSetup());
 ipcMain.handle('app:open-external', (_e, url) => {
   safeExternal(url || readConfig().url || '');
   return true;
@@ -2845,11 +2365,7 @@ app.on('before-quit', (e) => {
   Promise.race([
     sendHarnessDisconnect(base),
     new Promise((r) => setTimeout(r, 700)),
-  ]).finally(() => {
-    markService(false);
-    if (localChild) standalone.stop(localChild);
-    app.quit();
-  });
+  ]).finally(() => { markService(false); app.quit(); });
 });
 
 const gotLock = SERVICE_MODE || app.requestSingleInstanceLock();
@@ -2890,14 +2406,11 @@ if (!gotLock) {
     if (!HIDDEN_START) maybePromptAutostart();
     const cfg = readConfig();
     const base = normalizeUrl(cfg.url);
-    if (cfg.mode === 'local') {
-      await startLocal();
-    } else if (base && ((cfg.authMode || 'none') !== 'none' || effectiveKey(cfg))) {
+    if (base && ((cfg.authMode || 'none') !== 'none' || effectiveKey(cfg))) {
       await connectSaved(base, cfg);
     } else {
       showSetup();
     }
-    startFarmWatch();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
       else showMainWindow();

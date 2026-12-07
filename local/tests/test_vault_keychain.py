@@ -56,7 +56,11 @@ def test_a_different_keychain_key_never_discards_the_file_key(tmp_path):
     assert key == "FILEKEY" and p.exists() and "differs" in where
 
 
-def test_unusable_keychain_falls_back_to_the_file(tmp_path):
+def test_unusable_keychain_falls_back_to_the_file(tmp_path, monkeypatch):
+    # On a host with a real keychain (e.g. the macOS CI runner), the
+    # backend=None case would pick it up; force "no keychain" so the
+    # fallback-to-file path is deterministic on every platform.
+    monkeypatch.setattr(V, "detect", lambda: None)
     p, r, w, rm = _io(tmp_path)
     key, where = V.resolve("acct", r, w, rm, lambda: "K", FakeKC(broken=True))
     assert (key, where) == ("K", "file") and p.read_text().strip() == "K"

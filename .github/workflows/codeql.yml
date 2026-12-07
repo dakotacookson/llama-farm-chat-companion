@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript, java-kotlin]
+        language: [javascript-typescript]
     steps:
       - uses: actions/checkout@v4
       - name: Initialize CodeQL

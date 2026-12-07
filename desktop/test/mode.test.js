@@ -88,3 +88,17 @@ test('installer installs the terminal commands and removes them on a real uninst
   const pkg = require('../package.json');
   assert.ok(pkg.build.extraResources.some((r) => r.to === 'tui-setup.ps1'));
 });
+
+test('installer closes the app, service and terminals by executable path, from 64-bit PowerShell', () => {
+  const nsh = fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /!macro customCheckAppRunning[\s\S]*stop-app\.ps1[\s\S]*-InstDir "\$INSTDIR"/);
+  assert.match(nsh, /Sysnative\\WindowsPowerShell/);
+  const stop = fs.readFileSync(path.join(__dirname, '..', 'build', 'stop-app.ps1'), 'utf8');
+  assert.match(stop, /Win32_Process/);
+  // Get-Process .Path is empty for 64-bit processes in the 32-bit installer
+  for (const f of ['installer.nsh', 'stop-app.ps1', 'tui-setup.ps1']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'build', f), 'utf8')
+      .split('\n').filter((l) => !/^\s*[;#]/.test(l)).join('\n');
+    assert.doesNotMatch(src, /\$\$?_\.Path\b/, f + ' filters on Get-Process .Path');
+  }
+});

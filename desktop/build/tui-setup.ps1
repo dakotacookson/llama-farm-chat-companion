@@ -26,10 +26,14 @@ function Remove-FromUserPath([string]$d) {
   [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
 }
 
+# Win32_Process.ExecutablePath, not Get-Process .Path: from a 32-bit
+# PowerShell the latter is empty for 64-bit processes.
 function Stop-From([string]$d, [string[]]$names) {
-  Get-Process -Name $names -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path.StartsWith($d + '\', [StringComparison]::OrdinalIgnoreCase) } |
-    Stop-Process -Force -ErrorAction SilentlyContinue
+  $want = $names | ForEach-Object { $_.ToLower() + '.exe' }
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $want -contains $_.Name.ToLower() -and
+      $_.ExecutablePath.StartsWith($d + '\', [StringComparison]::OrdinalIgnoreCase) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 if ((Test-Path $local) -or (Test-Path $farm)) {

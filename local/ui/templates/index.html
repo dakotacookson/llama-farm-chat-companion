@@ -1,0 +1,1699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Llama Harness</title>
+  <script>
+  (function () {
+    try {
+      var q = new URLSearchParams(location.search || "");
+      if (q.get("companion") === "1" || q.get("companion") === "true") {
+        window.__FARM_COMPANION__ = true;
+        document.documentElement.classList.add("companion-boot");
+      }
+    } catch (e) {}
+  })();
+  </script>
+  <style>
+    /* Companion clients boot straight into the Harness: hide the page until
+       the initial tab is chosen so the dashboard never flashes first. */
+    html.companion-boot body { visibility: hidden !important; }
+  </style>
+  {% if not standalone %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500&display=swap">
+  {% endif %}
+  <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css?v={{ asset_v }}">
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
+  <link rel="stylesheet" href="/static/vendor/xterm/xterm.css?v={{ asset_v }}">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v={{ asset_v }}">
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png?v={{ asset_v }}">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{ asset_v }}">
+</head>
+<body{% if companion %} class="companion"{% endif %}{% if standalone %} data-farm-mode="standalone"{% endif %}>
+  <canvas id="bg-waves" aria-hidden="true"></canvas>
+  <aside id="sidebar" aria-label="Primary">
+    <div class="sidebar-brand">
+      <div class="brand-icon"><img src="/static/logo.png?v={{ asset_v }}" alt="Llama Harness logo"></div>
+      <div class="brand-text">
+        <span class="brand-title">Llama Harness</span>
+      </div>
+    </div>
+    <nav aria-label="sections">
+      <div class="nav-sec">
+        <button data-tab="assistant" class="active" title="Harness — chat, vision, voice, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Harness</span></button>
+      </div>
+      <div class="nav-sec" hidden>
+        <button data-tab="addons-mcp" title="MCP servers: tools and integrations"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
+        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
+        <button data-tab="addons-prompts" title="Reusable prompt templates"><i class="fa-solid fa-message"></i><span>Prompts</span></button>
+        <button data-tab="addons-agents" title="Custom sub-agent roles"><i class="fa-solid fa-robot"></i><span>Agents</span></button>
+        <button data-tab="addons-plugins" title="Desktop plugins and shared commands"><i class="fa-solid fa-plug-circle-check"></i><span>Plugins</span></button>
+        <button data-tab="addons-rag" title="Memory: brain, Qdrant, Obsidian"><i class="fa-solid fa-brain"></i><span>Memory</span></button>
+        <button data-tab="addons-terminal" title="Sandboxed terminal (Open Terminal)"><i class="fa-solid fa-terminal"></i><span>Terminals</span></button>
+      </div>
+      <div class="nav-sec">
+        <button data-tab="settings" title="Settings"><i class="fa-solid fa-gear"></i><span>Settings</span></button>
+      </div>
+    </nav>
+    <div id="login-chip" class="login-chip" style="display:none"></div>
+    <div class="sidebar-footer">
+    </div>
+  </aside>
+  <button id="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse"><i class="fa-solid fa-angles-left"></i></button>
+
+  <main>
+    <div id="farm-status-strip" class="farm-status" role="region" aria-label="Status">
+      <button type="button" class="fs-main" id="fs-palette" title="Command palette (Ctrl/Cmd+K)">
+        <i class="fa-solid fa-magnifying-glass"></i><span>Search or run a command…</span><kbd>⌘K</kbd>
+      </button>
+      <span class="fs-item" id="fs-version" title="Version"></span>
+      <span class="fs-spacer"></span>
+      <button type="button" class="small" id="fs-settings" hidden title="Back to the Harness"><i class="fa-solid fa-arrow-left"></i> Back to Harness</button>
+      
+    </div>
+<!-- Settings -->
+    <section id="tab-settings" class="tab">
+      <h2>Settings</h2>
+      <div class="card settings-search" id="settings-search-card" style="padding:10px 12px;margin-bottom:10px">
+        <div style="display:flex;gap:8px;align-items:center">
+          <i class="fa-solid fa-magnifying-glass" style="color:var(--muted)"></i>
+          <input id="settings-search" type="search" placeholder="Search settings…" autocomplete="off" aria-label="Search settings" style="flex:1">
+          <span class="hint" id="settings-search-count"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Theme</h3>
+        <p class="hint">Pick a theme below. The toggle switches its light/dark variant (custom themes are absolute and ignore it). Applies instantly, persists in this browser.</p>
+        <div class="row theme-chip-row">
+          <div class="seg-ctl" id="theme-mode-seg" role="group" aria-label="Light or dark variant">
+            <button type="button" data-mode="dark"><i class="fa-solid fa-moon"></i><span>Dark</span></button>
+            <button type="button" data-mode="light"><i class="fa-solid fa-sun"></i><span>Light</span></button>
+          </div>
+          <label class="theme-genre-pick">
+            <i class="fa-solid fa-water"></i><span>Background</span>
+            <select id="set-ribbons-mode" aria-label="Background style"></select>
+          </label>
+          <label class="theme-genre-pick">
+            <i class="fa-solid fa-gem"></i><span>Genre</span>
+            <select id="theme-genre" aria-label="Theme genre">
+              <option value="geology">Geology</option>
+              <option value="retro">Retro Tech</option>
+              <option value="shows">Shows</option>
+              <option value="books">Books</option>
+              <option value="famous">Famous Sites</option>
+            </select>
+          </label>
+          <button type="button" id="set-theme-random" class="chip-switch" aria-pressed="false" title="Pick a random background on every page reload">
+            <span class="chip-knob"><i class="fa-solid fa-dice"></i></span>
+            <span class="chip-label">Random</span>
+          </button>
+          <button type="button" id="set-calm" class="chip-switch" aria-pressed="true" title="Turn the animated background and ambient effects on or off">
+            <span class="chip-knob"><i class="fa-solid fa-wind"></i></span>
+            <span class="chip-label" id="set-calm-label">Animations on</span>
+          </button>
+        </div>
+        <div id="theme-grid" class="theme-grid"></div>
+        <details id="theme-builder-wrap" class="collapsible-panel">
+          <summary><i class="fa-solid fa-palette"></i> <span id="theme-builder-title">Build a custom theme</span></summary>
+          <div class="theme-builder-panel">
+            <p class="hint" style="margin-top:0">Pick colors below — the whole page updates live as you drag. Save stores it in <code>config/custom_themes.json</code>.</p>
+            <label class="wide" style="margin-bottom:12px">Theme name <input id="theme-builder-name" maxlength="40" placeholder="My theme"></label>
+            <label class="wide" style="margin-bottom:12px">Start from <select id="theme-builder-seed"></select></label>
+            <div class="row theme-fx-row">
+              <label>Ribbon glow <span class="theme-fx-val" id="theme-fx-glow-v">100%</span>
+                <input type="range" id="theme-fx-glow" min="0" max="2" step="0.05" value="1"></label>
+              <label>Ribbon vivid <span class="theme-fx-val" id="theme-fx-sat-v">100%</span>
+                <input type="range" id="theme-fx-sat" min="0" max="2.5" step="0.05" value="1"></label>
+              <label>Ribbon opacity <span class="theme-fx-val" id="theme-fx-alpha-v">100%</span>
+                <input type="range" id="theme-fx-alpha" min="0.2" max="2.5" step="0.05" value="1"></label>
+            </div>
+            <div id="theme-builder-rows" class="theme-builder-grid"></div>
+            <div class="row" style="margin-top:12px; justify-content:flex-end">
+              <button type="button" class="small" id="theme-builder-delete" style="color:var(--bad); border-color:var(--bad)">Delete</button>
+              <button type="button" class="small" id="theme-builder-cancel">Cancel</button>
+              <button type="button" class="small" id="theme-builder-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save theme</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="card" id="settings-defaults-card">
+        <details id="defaults-wrap" class="collapsible-panel">
+          <summary><i class="fa-solid fa-sliders"></i> <span>General</span></summary>
+          <div class="theme-builder-panel">
+          <div class="row">
+            <label class="wide">Hugging Face token (for gated models)
+              <div style="display:flex;gap:6px;align-items:center">
+                <input id="set-hf-token" type="password" placeholder="hf_… — only needed for gated models" autocomplete="off">
+                <button type="button" class="small" id="set-hf-token-toggle" title="Show/hide token"><i class="fa-solid fa-eye"></i></button>
+                <button type="button" class="small danger" id="set-hf-token-clear" title="Remove the saved token">Clear</button>
+              </div>
+              <small class="hint" id="set-hf-token-hint">Not set — gated downloads will fail.</small>
+            </label>
+          </div>
+          <p class="hint" style="margin:-8px 0 10px">Stored encrypted on this computer. Needed only for models that require accepting a licence on Hugging Face.</p>
+          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+            <label class="hw-chip" title="Serve MCP, Skills, Prompts and Agents over plain HTTP on this computer">
+              <input type="checkbox" id="set-addons-plain-http">
+              <span class="chip-name">Plain HTTP add-on endpoint (this computer only)</span>
+            </label>
+          </div>
+          <p class="hint" style="margin:-4px 0 10px">Lets local tools reach <code>/mcp</code>, <code>/skills</code>, <code>/prompts</code> and <code>/agents</code> without TLS. Listens on 127.0.0.1 only.</p>
+          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+            <label class="wide">Skills storage directory
+              <input id="set-skills-dir" placeholder="default: the Harness data folder">
+              <small class="hint">Installed skills are kept here. Leave blank for the default.</small>
+            </label>
+          </div>
+          <p class="hint" id="set-skills-dir-effective" style="margin:-8px 0 10px"></p>
+        <div class="actions">
+          <button type="button" id="set-save">Save</button>
+        </div>
+        <div id="set-status"></div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+  <div id="memory-point-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="memory-point-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:1040px; width:min(96vw,1040px)">
+      <div class="modal-header">
+        <h3 id="memory-point-modal-title"><i class="fa-solid fa-magnifying-glass-chart"></i> Memory point</h3>
+        <button class="small" id="memory-point-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-body" id="memory-point-modal-body" style="max-height:74vh; overflow:auto">
+        <div class="hint">Loading…</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="docs-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-docs-close></div>
+    <div class="docs-dialog" role="dialog" aria-modal="true" aria-label="Help and documentation">
+      <div class="docs-head">
+        <h3><i class="fa-solid fa-book-open"></i> Help &amp; documentation</h3>
+        <input id="docs-search" type="search" placeholder="Search help…" autocomplete="off" aria-label="Search help">
+        <button type="button" class="small" data-docs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="docs-body">
+        <nav id="docs-nav" class="docs-nav" aria-label="Help topics"></nav>
+        <div id="docs-content" class="docs-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="cmd-palette" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-cmd-close></div>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="cmd-input-row"><i class="fa-solid fa-magnifying-glass"></i>
+        <input id="cmd-input" placeholder="Jump to a tab, model, machine, or action…" autocomplete="off" aria-label="Command palette search">
+        <kbd>esc</kbd></div>
+      <div id="cmd-results" class="cmd-results" role="listbox"></div>
+      <div class="cmd-foot"><span>↑/↓ move · enter run</span><span id="cmd-count"></span></div>
+    </div>
+  </div>
+
+
+  <div id="confirm-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-cf-cancel></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:440px">
+      <div class="modal-header"><h3 id="cf-title">Confirm</h3></div>
+      <div class="modal-body"><p id="cf-body" class="hint" style="margin:0"></p></div>
+      <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--border-soft)">
+        <button type="button" class="small" data-cf-cancel>Cancel</button>
+        <button type="button" class="small danger" id="cf-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+    <section id="tab-addons-mcp" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">MCP</h2><div class="hint" style="margin-top:2px">Host MCP servers behind one authenticated endpoint.</div></div>
+        <span id="addons-status" class="serving-ind">…</span>
+      </div>
+      <div id="addons-mcp-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Run MCP servers on this computer and give the Harness (and your other local tools) one endpoint for all of them. Tools appear as <code>server__tool</code>.</p>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <label class="wide" style="flex:1; min-width:280px">Local endpoint <input id="addons-endpoint-input" readonly style="width:100%"></label>
+          <button class="small" id="addons-copy-endpoint"><i class="fa-solid fa-copy"></i> Copy</button>
+          <button class="small" id="addons-skillmd-btn"><i class="fa-solid fa-file-lines"></i> SKILL.md</button>
+          <button class="small" id="addons-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+        </div>
+        <div id="addons-runtimes" class="hint" style="margin-top:6px"></div>
+        <div id="addons-updates" class="hint" style="margin-top:6px"></div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <div style="flex:1; min-width:200px">
+            <h3 style="margin:0"><i class="fa-solid fa-box-archive"></i> Backup &amp; restore</h3>
+            <p class="hint" style="margin:4px 0 0">A bundle scoped to <b>your key</b>: its allowed skills + memory points (+ config for admins). Restore imports skills under your ownership.</p>
+          </div>
+          <button class="small" id="addons-backup-download"><i class="fa-solid fa-download"></i> Download backup</button>
+          <input type="file" id="addons-backup-file" accept=".zip" hidden>
+          <button class="small" id="addons-backup-restore-btn"><i class="fa-solid fa-upload"></i> Restore…</button>
+          <label class="hw-chip" title="Also re-upsert memory points when restoring"><input type="checkbox" id="addons-backup-memory"><span class="chip-name">restore memory</span></label>
+          <label class="hw-chip" title="Admin only: restore addons.yaml from the bundle"><input type="checkbox" id="addons-backup-config"><span class="chip-name">restore config</span></label>
+        </div>
+        <div id="addons-backup-msg" class="hint" style="margin-top:6px"></div>
+      </div>
+
+      <div id="addons-runtime-banner" class="addons-banner warn" style="display:none"></div>
+
+      <div class="card">
+        <div class="row" style="align-items:center; justify-content:space-between">
+          <h3 style="margin:0">Install from the MCP registry</h3>
+          <button class="small" id="addons-custom-new"><i class="fa-solid fa-plus"></i> Custom server</button>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-reg-q" placeholder="Search all MCP servers by name or description" style="flex:1; min-width:240px">
+          <button class="small" id="addons-reg-refresh" title="Re-fetch the catalog from the registry"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="addons-filter-bar">
+          <div class="addons-filter-chips" data-reg-group="runtime">
+            <span class="addons-filter-label"><i class="fa-solid fa-microchip"></i> Runtime</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
+              <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
+              <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
+              <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+            </span>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="transport">
+            <span class="addons-filter-label"><i class="fa-solid fa-network-wired"></i> Transport</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
+              <button type="button" class="hw-chip" data-reg-value="http">http</button>
+              <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+            </span>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="status">
+            <span class="addons-filter-label"><i class="fa-solid fa-circle-check"></i> Status</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="active">active</button>
+              <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+            </span>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="sort">
+            <span class="addons-filter-label"><i class="fa-solid fa-sort"></i> Sort</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
+              <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
+              <button type="button" class="hw-chip" data-reg-value="new">newest</button>
+              <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
+              <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+            </span>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="extra">
+            <span class="addons-filter-label"><i class="fa-solid fa-filter"></i> Only</span>
+            <span class="filter-seg"><button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable</button></span>
+          </div>
+        </div>
+        <div id="addons-reg-results" style="margin-top:8px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-reg-footer" class="row" style="margin-top:8px; gap:10px; align-items:center; flex-wrap:wrap; display:none">
+          <span id="addons-reg-count" class="hint"></span>
+          <span style="flex:1"></span>
+          <label class="auto-refresh">Per page <select id="addons-reg-pagesize"><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></label>
+          <div id="addons-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin:0"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed servers</h3>
+        <div id="addons-servers"><span class="hint">loading…</span></div>
+      </div>
+
+      <div id="addons-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-modal-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header">
+            <h3 id="addons-modal-title"><i class="fa-solid fa-plug"></i> MCP server</h3>
+            <button class="small" id="addons-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="modal-body">
+            <div class="row" style="gap:10px; flex-wrap:wrap">
+              <label>Display name <input id="addons-f-name" placeholder="GitHub"></label>
+              <label>Namespace <input id="addons-f-ns" placeholder="github"></label>
+              <label>Transport <select id="addons-f-transport"><option value="stdio">stdio</option><option value="http">streamable http</option><option value="sse">sse</option></select></label>
+              <label>Runtime <select id="addons-f-runtime"><option value="npx">npx</option><option value="uvx">uvx</option><option value="pipx">pipx</option><option value="docker">docker</option><option value="dnx">dnx</option><option value="remote">remote</option><option value="custom">custom command</option></select></label>
+            </div>
+            <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+              <label class="hw-chip" title="Start this server on hub boot and allow it to be used"><input type="checkbox" id="addons-f-enabled" checked><span class="chip-name">Enabled</span></label>
+              <label class="hw-chip" title="Check the registry for newer versions and offer to update"><input type="checkbox" id="addons-f-autoupdate"><span class="chip-name">Auto-update</span></label>
+              <label title="Confine filesystem writes (opt-in; network stays available)">Sandbox
+                <select id="addons-f-sandbox" style="width:auto">
+                  <option value="">default</option>
+                  <option value="off">off</option>
+                  <option value="auto">auto</option>
+                  <option value="bwrap">bubblewrap</option>
+                  <option value="firejail">firejail</option>
+                </select>
+              </label>
+            </div>
+            <div class="hint" style="margin:8px 0 4px">Server spec (JSON). <code>env</code> values are written to the secrets vault and never echoed back.</div>
+            <div id="addons-code" style="height:360px; border:1px solid var(--border-soft); border-radius:6px"></div>
+
+            <div class="hint" style="margin:12px 0 4px; font-weight:600"><i class="fa-solid fa-key"></i> Environment variables</div>
+            <div id="addons-env-rows"></div>
+            <button type="button" class="small" id="addons-env-add">Add variable</button>
+
+            <div class="hint" style="margin:12px 0 4px; font-weight:600"><i class="fa-solid fa-cubes"></i> Services (Docker dependencies)</div>
+            <div class="hint" style="margin:0 0 6px">The hub installs/starts these and wires the env var into the server. Leave host port blank to auto-assign.</div>
+            <div id="addons-dep-rows"></div>
+            <button type="button" class="small" id="addons-dep-add">Add service</button>
+
+            <div id="addons-modal-note" class="hint" style="margin-top:6px"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-validate">Validate</button>
+            <button type="button" class="small" id="addons-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-logs-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-logs-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:900px; width:min(96vw,900px)">
+          <div class="modal-header"><h3 id="addons-logs-title"><i class="fa-solid fa-terminal"></i> Logs</h3>
+            <button class="small" id="addons-logs-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-logs-out" style="max-height:60vh; overflow:auto"></pre></div>
+        </div>
+      </div>
+
+      <div id="addons-skillmd-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skillmd-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-skillmd-title"><i class="fa-solid fa-file-lines"></i> Generated SKILL.md</h3>
+            <button class="small" id="addons-skillmd-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Generated from live state for your current key. Point other AIs at the endpoint described here.</p>
+            <pre class="log-box" id="addons-skillmd-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skillmd-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-skillmd-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-text-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-text-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-text-title"><i class="fa-solid fa-code"></i> Client config</h3>
+            <button class="small" id="addons-text-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" id="addons-text-hint" style="margin:0 0 8px">Hand this to your AI. Replace <code>&lt;key&gt;</code> with the Harness key.</p>
+            <pre class="log-box" id="addons-text-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-text-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-clients-title"><i class="fa-solid fa-code"></i> Client configuration</h3>
+            <button class="small" id="addons-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Paste into your MCP client and replace <code>&lt;key&gt;</code> with the Harness key.</p>
+            <pre class="log-box" id="addons-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-agents" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-robot"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Agents</h2><div class="hint" style="margin-top:2px">Private custom sub-agent roles. Built-in team agents are read-only.</div></div>
+        <span id="addons-agents-status" class="serving-ind">…</span>
+        <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="hint" style="margin:12px 0">Custom agents are Markdown role files. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Create a private agent</h3>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-agents-name" placeholder="Agent name" style="min-width:180px">
+          <input id="addons-agents-desc" placeholder="Description" style="flex:1; min-width:220px">
+          <select id="addons-agents-model" style="min-width:220px" title="Model"><option value="">Same as Chat</option></select>
+          <select id="addons-agents-edit" title="File edit policy">
+            <option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option>
+          </select>
+          <select id="addons-agents-terminal" title="Terminal/shell policy">
+            <option value="ask">terminal: ask</option><option value="allow">terminal: allow</option><option value="deny">terminal: deny</option>
+          </select>
+        </div>
+        <textarea id="addons-agents-body" rows="6" placeholder="Role prompt — responsibilities, rules, output format" style="width:100%; box-sizing:border-box; margin-top:8px"></textarea>
+        <div class="row" style="gap:8px; align-items:center; margin-top:8px">
+          <button class="small" id="addons-agents-create"><i class="fa-solid fa-plus"></i> Create agent</button>
+          <span id="addons-agents-msg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
+          <button class="small" id="addons-agents-copy-url">Copy URL</button>
+          <button class="small" id="addons-agents-export"><i class="fa-solid fa-file-zipper"></i> Download .zip</button>
+        </div>
+        <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Available agents</h3>
+        <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
+        <div id="addons-agents-list"><span class="hint">loading…</span></div>
+      </div>
+      <div id="addons-agent-view-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-agent-modal-close></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-view-title" style="max-width:780px">
+          <div class="modal-header">
+            <h3 id="addons-agent-view-title"><i class="fa-solid fa-robot"></i> Agent</h3>
+            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
+          </div>
+          <div class="modal-body">
+            <pre id="addons-agents-view" class="log-box" style="white-space:pre-wrap;max-height:62vh;overflow:auto">Select an agent.</pre>
+          </div>
+        </div>
+      </div>
+      <div id="addons-agent-edit-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-agent-modal-close></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-edit-title" style="max-width:640px">
+          <div class="modal-header">
+            <h3 id="addons-agent-edit-title"><i class="fa-solid fa-pen"></i> Edit agent</h3>
+            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
+          </div>
+          <div class="modal-body">
+            <p class="hint" id="addons-agent-edit-desc" style="margin:0 0 10px"></p>
+            <label>Model <select id="addons-agent-edit-model" style="min-width:320px"></select></label>
+            <div class="row" style="gap:8px; align-items:center; margin-top:14px">
+              <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save model</button>
+              <button type="button" class="small" data-agent-modal-close>Cancel</button>
+              <span id="addons-agent-edit-msg" class="hint"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-skills" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-book"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Skills</h2><div class="hint" style="margin-top:2px">Install and serve Agent Skills to any client.</div></div>
+        <span id="addons-skills-status" class="serving-ind">…</span>
+      </div>
+      <div id="addons-skills-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
+
+      <div class="card">
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-skills-url" placeholder="GitHub repo / .zip URL / raw SKILL.md URL" style="flex:1; min-width:260px">
+          <button class="small" id="addons-skills-install">Install from URL</button>
+          <input id="addons-skills-path" placeholder="or a local folder" style="flex:1; min-width:200px">
+          <button class="small" id="addons-skills-import-path">Import path</button>
+          <input type="file" id="addons-skills-file" accept=".zip" hidden>
+          <button class="small" id="addons-skills-upload-btn">Upload .zip</button>
+          <button class="small" id="addons-skills-custom">Add custom</button>
+          <span style="flex:1"></span>
+          <button class="small" id="addons-skills-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+          <button class="small" id="addons-skills-copy-scoped" title="Copy the scoped skills URL (derived token, not your API key)"><i class="fa-solid fa-link"></i> Copy scoped URL</button>
+          <button class="small" id="addons-skills-export" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-file-zipper"></i> Download all (.zip)</button>
+        </div>
+        <div id="addons-skills-msg" class="hint" style="margin-top:6px"></div>
+        <div id="addons-skills-store" class="hint" style="margin-top:4px"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Skill registry</h3>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-skills-reg-q" placeholder="Search all skills by name, slug or description" style="flex:1; min-width:240px">
+          <label class="hw-chip" title="Only show verified skills"><input type="checkbox" id="addons-skills-verified"><span class="chip-name">verified only</span></label>
+          <select id="addons-skills-cat"><option value="">all categories</option></select>
+          <label class="auto-refresh">Per page <select id="addons-skills-pagesize"><option>20</option><option>50</option><option>100</option></select></label>
+          <button class="small" id="addons-skills-reg-refresh">Refresh</button>
+        </div>
+        <div id="addons-skills-reg-count" class="hint" style="margin-top:6px"></div>
+        <div class="hint" style="margin-top:2px">Indexed from SkillMD sitemaps — the full catalog (~1.7M skills), paginated and searchable. First open builds the index in the background.</div>
+        <div id="addons-skills-reg-results" style="margin-top:6px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-skills-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Serve skills to other machines</h3>
+        <p class="hint" style="margin:0 0 8px">Point OpenCode (or any client) at this key's endpoint — it serves <code>index.json</code> plus the skill files this key may see. OpenCode sends no auth header, so the key rides in the path.</p>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-skills-serve-url" readonly style="flex:1; min-width:260px">
+          <button class="small" id="addons-skills-copy-url">Copy URL</button>
+          <button class="small" id="addons-skills-copy-snippet">Copy OpenCode snippet</button>
+        </div>
+        <pre id="addons-skills-snippet" class="log-box" style="margin-top:8px; white-space:pre-wrap"></pre>
+        <p class="hint" style="margin:6px 0 0">Treat this URL as a secret: anyone holding it can read your skills.</p>
+      </div>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0; flex:1">Skill curator</h3>
+          <button class="small" id="addons-skills-curator-scan"><i class="fa-solid fa-wand-magic-sparkles"></i> Scan for proposals</button>
+        </div>
+        <p class="hint" style="margin:4px 0 8px">Suggestions for duplicate, stale, or weakly described skills. Nothing changes until you apply an action.</p>
+        <div id="addons-skills-curator"><span class="hint">No scan yet.</span></div>
+      </div>
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0; flex:1">Learned skill candidates</h3>
+          <span class="hint">Scanned automatically from successful episodes</span>
+        </div>
+        <p class="hint" style="margin:4px 0 8px">Promote to install as a skill, or dismiss. Nothing is installed without review.</p>
+        <div id="addons-learning-list"><span class="hint">loading…</span></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed skills</h3>
+        <div id="addons-skills-list"><span class="hint">loading…</span></div>
+      </div>
+
+      <div id="addons-skills-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skills-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-code"></i> Skills client setup</h3>
+            <button class="small" id="addons-skills-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-skills-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skills-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-skills-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-skill-view-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skill-view-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-skill-view-title"><i class="fa-solid fa-book"></i> Skill</h3>
+            <button class="small" id="addons-skill-view-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><div class="log-box" id="addons-skill-view-out" style="max-height:60vh; overflow:auto"></div></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skill-view-copy">Copy</button>
+            <button type="button" class="small" id="addons-skill-view-download">Download</button>
+            <button type="button" class="small danger" id="addons-skill-view-delete">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-skill-create-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skill-create-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:720px; width:min(96vw,720px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-plus"></i> New skill</h3>
+            <button class="small" id="addons-skill-create-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <div class="row" style="gap:10px; flex-wrap:wrap">
+              <label>Name <input id="addons-skill-name" placeholder="my-skill"></label>
+              <label>License <input id="addons-skill-license" placeholder="optional"></label>
+            </div>
+            <label class="wide" style="display:block; margin-top:6px">Description (what + when) <textarea id="addons-skill-desc" rows="2" style="width:100%"></textarea></label>
+            <label class="wide" style="display:block; margin-top:6px">Instructions (Markdown) <textarea id="addons-skill-body" rows="10" style="width:100%; font-family:monospace"></textarea></label>
+            <div id="addons-skill-create-msg" class="hint" style="margin-top:6px"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skill-create-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save skill</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-prompts" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-message"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Prompts</h2><div class="hint" style="margin-top:2px">Install, create, and serve reusable prompt templates.</div></div>
+      </div>
+      <p class="hint" style="margin:12px 0">Prompts are reusable markdown templates. Installed prompts appear as slash commands in the Harness and are served to clients through a scoped catalog.</p>
+      <div class="card">
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-prompts-url" placeholder="Prompt URL" style="flex:1; min-width:240px">
+          <button class="small" id="addons-prompts-install-url">Install URL</button>
+          <input type="file" id="addons-prompts-file" accept=".zip,.md" hidden>
+          <button class="small" id="addons-prompts-upload">Upload</button>
+          <button class="small" id="addons-prompts-clients"><i class="fa-solid fa-code"></i> Client config</button>
+          <button class="small" id="addons-prompts-export"><i class="fa-solid fa-file-zipper"></i> Download all</button>
+        </div>
+        <div id="addons-prompts-msg" class="hint" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Create a prompt</h3>
+        <div class="row" style="gap:8px; flex-wrap:wrap">
+          <input id="addons-prompts-name" placeholder="Name" style="flex:1; min-width:160px">
+          <input id="addons-prompts-desc" placeholder="Description" style="flex:2; min-width:220px">
+        </div>
+        <textarea id="addons-prompts-body" placeholder="Prompt body. Use $ARGUMENTS for the user's text." style="width:100%; min-height:130px; margin-top:8px"></textarea>
+        <button class="small" id="addons-prompts-create" style="margin-top:8px"><i class="fa-solid fa-plus"></i> Create</button>
+      </div>
+      <div class="card">
+        <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0; flex:1">Prompt catalog</h3>
+          <button class="small" id="addons-prompts-catalog-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-prompts-cat-q" placeholder="Search prompts" style="flex:1; min-width:240px">
+          <select id="addons-prompts-cat-category"><option value="">all categories</option></select>
+          <select id="addons-prompts-cat-sort"><option value="new">newest</option><option value="az">A–Z</option><option value="old">oldest</option></select>
+          <label class="auto-refresh">Per page <select id="addons-prompts-cat-pagesize"><option>20</option><option>50</option><option>100</option></select></label>
+        </div>
+        <div id="addons-prompts-cat-count" class="hint" style="margin-top:6px"></div>
+        <div id="addons-prompts-catalog" style="margin-top:8px"><span class="hint">loading…</span></div>
+        <div id="addons-prompts-cat-pager" class="row" style="gap:4px; flex-wrap:wrap; margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed prompts</h3>
+        <div id="addons-prompts-list"><span class="hint">loading…</span></div>
+      </div>
+    </section>
+
+    <section id="tab-addons-plugins" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-plug-circle-check"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Desktop plugins &amp; commands</h2><div class="hint" style="margin-top:2px">Install OpenCode-compatible plugins and sync them to connected companions.</div></div>
+        <span id="addons-plugins-status" class="serving-ind">…</span>
+      </div>
+      <div id="addons-plugins-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Plugins run locally on connected companions. Install from a URL/zip, import a server-side path, or install an npm package from the OpenCode catalog. </p>
+
+      <div class="card">
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-plugins-url" placeholder="GitHub repo / .zip URL / OpenCode plugin package URL" style="flex:1; min-width:260px">
+          <button class="small" id="addons-plugins-install-url">Install from URL</button>
+          <input id="addons-plugins-path" placeholder="or a local folder / zip" style="flex:1; min-width:200px">
+          <button class="small" id="addons-plugins-import-path">Import path</button>
+          <input type="file" id="addons-plugins-file" accept=".zip,application/zip" hidden>
+          <button class="small" id="addons-plugins-upload"><i class="fa-solid fa-upload"></i> Upload .zip</button>
+          <input id="addons-plugins-npm" placeholder="npm package (e.g. opencode-notify)" style="min-width:220px">
+          <button class="small" id="addons-plugins-install-npm"><i class="fa-solid fa-download"></i> Install npm</button>
+          <span style="flex:1"></span>
+          <button class="small" id="addons-plugins-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+        </div>
+        <div id="addons-plugins-msg" class="hint" style="margin-top:6px"></div>
+        <div id="addons-plugins-dir" class="hint" style="margin-top:4px"></div>
+        <div class="hint" style="margin-top:6px">Zips must contain <code>plugin.json</code> + <code>index.js</code>, or an OpenCode package with <code>package.json</code> + <code>main</code>.</div>
+        <div class="hint" style="margin-top:6px; border-left:3px solid var(--warn); padding-left:8px"><b>OpenCode compatibility is partial.</b> Supported: tools, agents, providers, storage, plugin commands, real chat session IDs, core session/message/tool/permission/file events, native toasts, tool before/after hooks, and worktree events. Not supported: TUI/terminal-UI plugins, OAuth/provider-login plugins, LSP/editor integrations, full internal event streams, and plugins needing the full OpenCode runtime. Installing OpenCode separately does not extend the companion’s adapter.</div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <div style="flex:1; min-width:200px"><h3 style="margin:0"><i class="fa-solid fa-store"></i> OpenCode plugin registry</h3></div>
+          <button class="small" id="addons-plugins-reg-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px">
+          <input id="addons-plugins-reg-q" placeholder="Search all plugins by name, description or tag" style="flex:1; min-width:240px">
+          <label class="auto-refresh">Per page <select id="addons-plugins-reg-pagesize"><option>20</option><option>50</option><option>100</option></select></label>
+          <span id="addons-plugins-reg-count" class="hint"></span>
+        </div>
+        <div class="hint" style="margin-top:2px">Curated from awesome-opencode. Catalog presence does not guarantee compatibility; review the source before installing.</div>
+        <div class="addons-filter-bar" id="addons-plugins-reg-filters" style="margin-top:8px"></div>
+        <div id="addons-plugins-reg-results" style="margin-top:6px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-plugins-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed plugins</h3>
+        <div id="addons-plugins-list"><span class="hint">loading…</span></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Shared slash commands</h3>
+        <p class="hint" style="margin:0 0 8px">JSON array of commands available to every user: name, description, template, agent, model, subagent.</p>
+        <textarea id="addons-commands-json" rows="8" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+        <div class="row" style="margin-top:8px"><button type="button" class="small" id="addons-commands-save">Save commands</button><span id="addons-commands-msg" class="hint"></span></div>
+      </div>
+
+      <div id="addons-plugins-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-plugins-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-code"></i> Plugin client setup</h3>
+            <button class="small" id="addons-plugins-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-plugins-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-plugins-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-rag" class="tab">
+      <div class="card" id="memory-hub" style="padding:18px">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+          <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-brain"></i></div>
+          <div style="flex:1; min-width:200px">
+            <h2 style="margin:0; font-size:1.3em">Memory</h2>
+            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer. The Harness brain is file-first; Qdrant is a derived index and Obsidian a mirror.</div>
+          </div>
+          <button class="small" id="memory-hub-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div id="memory-hub-stats" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-top:16px"></div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; margin-top:14px">
+          <span class="hint">loading…</span>
+        </div>
+      </div>
+
+      <div id="memory-panel-rag" style="display:none">
+      <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+      <div class="card" id="rag-providers-card">
+        <h2 style="margin:0"><i class="fa-solid fa-database"></i> Memory · RAG</h2>
+        <div class="hint" style="margin-top:6px">Choose a vector store provider. More providers can be added over time.</div>
+        <div id="rag-providers" style="margin-top:8px">…</div>
+      </div>
+
+      <div id="rag-panel-qdrant" style="display:none">
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <button class="small" id="rag-back"><i class="fa-solid fa-arrow-left"></i> Providers</button>
+          <h2 style="margin:0"><i class="fa-solid fa-database"></i> RAG · Qdrant</h2>
+          <span id="qdrant-status" class="serving-ind">…</span>
+        </div>
+        <div id="qdrant-banner" class="addons-banner warn" style="display:none; margin-top:8px"></div>
+        <div class="hint" style="margin-top:6px">Qdrant is Docker-managed. Install / start / stop and collection creation are <b>admin-only</b> — an admin can provision it for users who don't have it. Scoped keys can only touch their granted collections.</div>
+        <div class="row" style="margin-top:10px; gap:8px; flex-wrap:wrap">
+          <button class="small" id="qdrant-install"><i class="fa-solid fa-download"></i> Install / start Qdrant</button>
+          <button class="small" id="qdrant-stop"><i class="fa-solid fa-stop"></i> Stop</button>
+          <button class="small" id="qdrant-restart"><i class="fa-solid fa-rotate"></i> Restart</button>
+          <button class="small" id="qdrant-logs-btn"><i class="fa-solid fa-file-lines"></i> Logs</button>
+          <a class="small" id="qdrant-dashboard" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Dashboard</a>
+          <button class="small" id="qdrant-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+          <button class="small danger" id="qdrant-uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>
+        </div>
+        <pre id="qdrant-logs" class="hint" style="display:none; max-height:220px; overflow:auto; margin-top:8px"></pre>
+      </div>
+
+      <details class="card" style="margin-top:12px">
+        <summary style="cursor:pointer; display:flex; align-items:center; gap:8px; font-weight:600">
+          <i class="fa-solid fa-sliders"></i> Docker config
+          <span class="hint" style="font-weight:400">edit · Save · Recreate to apply</span>
+        </summary>
+        <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">
+          <label>Container <input id="qdrant-cfg-container" style="width:150px"></label>
+          <label>Image <input id="qdrant-cfg-image" style="width:200px"></label>
+          <label>HTTP port <input id="qdrant-cfg-http" type="number" style="width:100px"></label>
+          <label>gRPC port <input id="qdrant-cfg-grpc" type="number" style="width:100px"></label>
+          <label>Restart <input id="qdrant-cfg-restart" style="width:130px"></label>
+          <label>Bind host <input id="qdrant-cfg-bindhost" style="width:130px" placeholder="127.0.0.1"></label>
+          <label>Service API key <input id="qdrant-cfg-apikey" type="text" autocomplete="off" spellcheck="false" style="width:210px; font-family:monospace" placeholder="(set — leave blank to keep)"></label>
+        </div>
+        <div class="hint" style="margin-top:6px">Keep <b>Bind host = 127.0.0.1</b> and a <b>Service API key</b> so Qdrant is not reachable directly — all access then goes through this app's key-gated proxy. Blank API key = keep current.</div>
+        <label class="wide" style="display:block; margin-top:8px">Storage dir (host path → /qdrant/storage) <input id="qdrant-cfg-storage" style="width:100%"></label>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap">
+          <label>Bind mode (e.g. z) <input id="qdrant-cfg-bindmode" style="width:110px" placeholder="(none)"></label>
+          <label style="flex:1; min-width:260px">Extra docker run args <input id="qdrant-cfg-extra" style="width:100%" placeholder="--cpus 2 --memory 4g"></label>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px">
+          <button class="small" id="qdrant-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+          <button class="small" id="qdrant-recreate"><i class="fa-solid fa-arrows-rotate"></i> Recreate container</button>
+          <span id="qdrant-cfg-msg" class="hint"></span>
+        </div>
+      </details>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h3 style="margin:0"><i class="fa-solid fa-layer-group"></i> Collections</h3>
+          <span id="qdrant-collections-count" class="serving-ind">…</span>
+          <button class="small" id="qdrant-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:6px; margin-top:10px; flex-wrap:wrap; align-items:center">
+          <input id="qdrant-new-name" placeholder="new collection name" style="min-width:200px; flex:1">
+          <input id="qdrant-new-size" type="number" placeholder="vector size" value="768" style="width:120px" title="vector dimension">
+          <select id="qdrant-new-distance" title="distance metric"><option>Cosine</option><option>Euclid</option><option>Dot</option><option>Manhattan</option></select>
+          <button class="small" id="qdrant-create" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-plus"></i> Create</button>
+        </div>
+        <div id="qdrant-collections" style="margin-top:10px; display:flex; flex-direction:column; gap:6px"></div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h3 style="margin:0"><i class="fa-solid fa-file-import"></i> Ingest into a collection</h3>
+          <span class="hint" style="margin-left:auto">chunk → embed (chosen model) → upsert</span>
+        </div>
+        <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap; align-items:flex-end">
+          <label style="flex:1; min-width:220px">Embedding model
+            <select id="rag-ingest-model" style="width:100%"><option value="">loading models…</option></select>
+          </label>
+          <label style="flex:1; min-width:180px">Collection
+            <input id="rag-ingest-collection" list="rag-ingest-coll-list" placeholder="existing or new name" style="width:100%">
+            <datalist id="rag-ingest-coll-list"></datalist>
+          </label>
+          <label>Distance
+            <select id="rag-ingest-distance"><option>Cosine</option><option>Euclid</option><option>Dot</option><option>Manhattan</option></select>
+          </label>
+          <label>Chunk <input id="rag-ingest-chunk" type="number" value="900" min="64" style="width:90px"></label>
+          <label>Overlap <input id="rag-ingest-overlap" type="number" value="120" min="0" style="width:90px"></label>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+          <label>Source
+            <select id="rag-ingest-source-type">
+              <option value="file">file path (this computer)</option>
+              <option value="url">url</option>
+              <option value="text">paste text</option>
+            </select>
+          </label>
+          <input id="rag-ingest-source-value" placeholder="/path/to/file, https://…, or paste text" style="flex:1; min-width:260px">
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; align-items:center; flex-wrap:wrap">
+          <button class="small" id="rag-ingest-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-bolt"></i> Ingest</button>
+          <span id="rag-ingest-msg" class="hint"></span>
+        </div>
+        <p class="hint" style="margin:6px 0 0">The model list comes from your providers. The collection's vector size is probed from the selected model; a mismatch with an existing collection is rejected instead of corrupting it.</p>
+      </div>
+
+      </div><!-- /rag-panel-qdrant -->
+      </div><!-- /memory-panel-rag -->
+
+      <div id="memory-panel-graph" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-diagram-project"></i> Memory Graph</h2>
+            <span id="memory-graph-status" class="serving-ind">…</span>
+            <button class="small" id="memory-graph-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+          </div>
+          <div class="hint" style="margin-top:6px">Choose a graph provider to install or configure. Open it to manage status, settings, and its client config.</div>
+          <div id="memory-graph-providers" style="margin-top:10px">…</div>
+        </div>
+      </div>
+
+      <div id="memory-panel-viz" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-circle-nodes"></i> Memory Visualize</h2>
+            <span id="memory-viz-status" class="serving-ind">…</span>
+          </div>
+          <div style="display:flex; gap:12px; margin-top:10px; align-items:stretch">
+            <div style="flex:1; min-width:0; display:flex; flex-direction:column">
+              <div style="position:relative; height:68vh; background:var(--bg); border-radius:10px; overflow:hidden">
+                <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
+              </div>
+              <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
+              <div id="memory-viz-focus" class="card" style="display:none; margin-top:10px; padding:10px; border:1px solid var(--border-soft)">
+                <div style="display:flex; align-items:center; gap:8px">
+                  <i class="fa-solid fa-crosshairs" style="color:var(--accent)"></i>
+                  <b id="memory-viz-focus-title" style="flex:1; overflow-wrap:anywhere">Focus</b>
+                  <button class="small" id="memory-viz-focus-exit" title="Exit focus (Esc)" aria-label="Exit focus"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div id="memory-viz-focus-meta" class="hint" style="margin-top:4px"></div>
+                <div id="memory-viz-focus-list" style="margin-top:6px; display:flex; flex-direction:column; gap:3px"></div>
+              </div>
+            </div>
+            <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
+              <div style="margin-bottom:10px">
+                <div class="addons-filter-label" style="margin-bottom:6px">View</div>
+                <div class="viz-mode-seg" id="chips-viz-mode">
+                  <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-share-nodes"></i> Points</button>
+                  <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
+                <b>Layers</b>
+                <button class="small" id="memory-viz-refresh" style="margin-left:auto" title="Reload collections"><i class="fa-solid fa-rotate"></i></button>
+              </div>
+              <div id="memory-viz-list" class="hint">…</div>
+              <div style="margin-top:8px; display:flex; align-items:center; gap:6px">
+                <label style="flex:1">Max points <input id="memory-viz-max" type="number" min="10" placeholder="all" style="width:90px" title="Total points to draw; blank = all"></label>
+              </div>
+              <div style="margin-top:10px">
+                <button class="small" id="memory-viz-run" style="width:100%; background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Visualize selected</button>
+              </div>
+              <div id="memory-viz-legend" style="margin-top:10px"></div>
+            </aside>
+          </div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Click any node to zoom in on it and see its direct connections; click a related node to follow the link, or press Esc / the ✕ button to zoom back out. Each collection is a colour layer; the Harness brain is a file-backed layer (core blocks + active records); select several to combine.</div>
+        </div>
+      </div>
+    </section>
+
+    {% if assistant_enabled %}
+<section id="tab-addons-terminal" class="tab">
+  <div class="card" style="padding:18px">
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+      <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-terminal"></i></div>
+      <div style="flex:1; min-width:200px">
+        <h2 style="margin:0; font-size:1.3em">Terminals</h2>
+        <div class="hint" style="margin-top:2px">Docker-managed Open Terminal sandbox: your own Linux account and private home folder.</div>
+      </div>
+      <span id="term-addon-status" class="serving-ind">…</span>
+    </div>
+    <div class="row" style="margin-top:14px; gap:8px; flex-wrap:wrap">
+      <button type="button" class="small" id="term-addon-install" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Install / Start</button>
+      <button type="button" class="small" id="term-addon-stop">Stop</button>
+      <button type="button" class="small" id="term-addon-restart">Restart</button>
+      <label class="hw-chip" title="Also delete all per-user home directories"><input type="checkbox" id="term-addon-purge"><span class="chip-name">Purge data on uninstall</span></label>
+      <button type="button" class="small danger" id="term-addon-uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>
+    </div>
+    <div id="term-addon-docker" class="hint" style="margin-top:8px"></div>
+    <div class="row" style="gap:8px; align-items:flex-end; margin-top:10px; flex-wrap:wrap">
+      <label class="wide" style="flex:1; min-width:280px">Storage directory (host path mounted at <code>/home</code>)
+        <input id="term-addon-storage" placeholder="/mnt/nas/open-terminal or //10.0.0.75/share/...">
+      </label>
+      <button type="button" class="small" id="term-addon-save-storage"><i class="fa-solid fa-floppy-disk"></i> Save storage</button>
+      <button type="button" class="small" id="term-addon-recreate"><i class="fa-solid fa-rotate"></i> Recreate to apply</button>
+    </div>
+    <div class="hint" style="margin-top:4px">Use a folder on this computer. The new path applies when the container is recreated; existing data stays at the old path. Restart alone does not change Docker mounts.</div>
+    <div class="hint" style="margin-top:6px"><b>Isolation note:</b> per-user Linux accounts and 0700 homes separate workspaces, but users share the container kernel, network, and process list. Use one container per user if users must be isolated from each other.</div>
+    <pre id="term-addon-out" class="log-box" style="margin-top:10px; max-height:180px; overflow:auto; display:none; white-space:pre-wrap"></pre>
+  </div>
+  <div class="card" style="padding:18px">
+    <h3 style="margin-top:0"><i class="fa-solid fa-play"></i> Sandbox console</h3>
+    <p class="hint" style="margin-top:0">Commands run inside the sandbox as <b>this user</b>, not directly on this computer. Your workspace persists in the container home.</p>
+    <label class="wide">Command <textarea id="term-cmd" rows="3" placeholder="pwd && ls -la" style="font-family:var(--font-mono, monospace)"></textarea></label>
+    <div class="row" style="gap:8px; align-items:flex-end; margin-top:8px">
+      <label>Session <input id="term-session" value="addon-page" style="width:160px"></label>
+      <label>Timeout <input id="term-timeout" type="number" min="1" max="300" value="30" style="width:80px"></label>
+      <button type="button" class="small" id="term-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Run</button>
+    </div>
+    <pre id="term-output" class="log-box" style="margin-top:10px; min-height:160px; max-height:420px; overflow:auto; white-space:pre-wrap"></pre>
+  </div>
+</section>
+
+    <section id="tab-assistant" class="tab active">
+      <div class="asst-header">
+        <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+        <div class="asst-head-copy" style="flex:1; min-width:200px">
+          <h2 id="asst-page-title" style="margin:0; font-size:1.3em">Harness</h2>
+          <div class="hint" style="margin-top:2px">Chat, vision, audio, memory, tools, sub-agents, Kanban board, automations, artifacts, and terminal execution — all on this computer.</div>
+        </div>
+        <span id="asst-machine-chip" class="asst-machine-chip" title="Current machine"><i class="fa-solid fa-laptop"></i><span>This computer</span></span>
+        <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
+        <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
+      </div>
+
+      <div class="asst-wrap" id="asst-wrap">
+        <div class="card asst-shell" id="asst-shell">
+        <div class="asst-drawer-scrim" id="asst-drawer-scrim"></div>
+        <aside class="asst-side-window" id="asst-side-window">
+          <div class="asst-side-tabs" role="tablist" aria-label="Harness side panel">
+            <button type="button" class="active" data-asst-side="chats" role="tab" title="Chats"><i class="fa-solid fa-comments"></i><span class="asst-side-tab-label">Chats</span></button>
+            <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
+            <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
+            <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
+            <button type="button" data-asst-side="tasks" role="tab" title="Tasks for this chat"><i class="fa-solid fa-list-check"></i><span class="asst-side-tab-label">Tasks</span><span id="asst-tasks-badge" class="badge" hidden>0</span></button>
+            <button type="button" id="asst-side-auto-tab" data-asst-side="automations" role="tab" title="Automations and heartbeats"><i class="fa-solid fa-clock-rotate-left"></i><span class="asst-side-tab-label">Automations</span></button>
+            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Machine backend"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Machine</span></button>
+          </div>
+          <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
+            <div class="asst-side-toolbar">
+              <span class="hint">Your chats</span>
+              <button type="button" class="asst-tool-act" id="asst-chat-select-toggle" title="Select multiple chats"><i class="fa-solid fa-square-check"></i> Select</button>
+              <button type="button" class="asst-tool-act" id="asst-chat-select-all" title="Select all visible chats"><i class="fa-solid fa-list-check"></i> All</button>
+              <button type="button" class="asst-tool-act" id="asst-chat-refresh" title="Refresh chats"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <input type="search" id="asst-chat-search" placeholder="Search chats…" autocomplete="off" class="asst-chat-search">
+            <div id="asst-chat-list" class="asst-chat-list"><span class="hint">loading…</span></div>
+            <div id="asst-chat-pager" class="asst-pager"></div>
+            <div id="asst-chat-bulk" class="asst-chat-bulk" hidden>
+              <span id="asst-chat-bulk-count" class="hint">0 selected</span>
+            </div>
+            <button type="button" class="small asst-chat-new-btn" id="asst-chat-new"><i class="fa-solid fa-plus"></i> New chat</button>
+            <div class="asst-chat-foot">
+              <button type="button" class="small" id="asst-chat-undo"><i class="fa-solid fa-rotate-left"></i> Undo</button>
+              <button type="button" class="small" id="asst-chat-fork"><i class="fa-solid fa-code-branch"></i> Fork</button>
+              <button type="button" class="small" id="asst-chat-export"><i class="fa-solid fa-download"></i> Export</button>
+              <button type="button" class="small" id="asst-chat-import"><i class="fa-solid fa-upload"></i> Import</button>
+              <button type="button" class="small" id="asst-chat-clear"><i class="fa-solid fa-eraser"></i> Clear</button>
+              <button type="button" class="small danger" id="asst-chat-delete"><i class="fa-solid fa-trash"></i> Delete</button>
+              <input type="file" id="asst-chat-import-file" accept="application/json,.json" hidden>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-tools" role="tabpanel" hidden>
+            <p class="hint" style="margin:0 0 6px">Only checked tools are offered to the model in this conversation.</p>
+            <div id="asst-context-summary" class="hint" aria-live="polite" style="margin:0 0 10px; padding:6px 8px; border-radius:7px; background:var(--inset)"></div>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Skills <span class="badge" id="asst-skills-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="skills">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="skills">None</button></span>
+              </summary>
+              <div id="asst-skills-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+            <details class="asst-tool-group" id="asst-agents-tools-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Agents <span class="badge" id="asst-agent-roles-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" id="asst-agent-roles-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button></span>
+              </summary>
+              <div id="asst-agent-roles-pick" class="asst-tool-list"><span class="hint">Loading agents…</span></div>
+              <p class="hint" style="margin:6px 2px 0">The role catalog from <b>Add-ons → Agents</b>. These are the roles <code>spawn_agents</code> and Kanban board cards can use; add, edit, or remove roles there and they appear here.</p>
+            </details>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Prompts <span class="badge" id="asst-prompts-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="prompts">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="prompts">None</button></span>
+              </summary>
+              <div id="asst-prompts-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>MCP servers <span class="badge" id="asst-mcp-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="mcp">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="mcp">None</button></span>
+              </summary>
+              <div id="asst-mcp-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Plugins <span class="badge" id="asst-plugins-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="plugins">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="plugins">None</button></span>
+              </summary>
+              <div id="asst-plugins-pick" class="asst-tool-list"><span class="hint">No plugin tools loaded.</span></div>
+            </details>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Backend</b></summary>
+              <div class="asst-tool-list">
+                <label class="asst-tool" title="Runs commands in this user's sandbox container.">
+                  <input type="checkbox" id="asst-terminal-toggle">
+                  <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
+                </label>
+              </div>
+            </details>
+          </div>
+          <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint">Files created in your sandbox</span>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-select-toggle" title="Select multiple artifacts"><i class="fa-solid fa-square-check"></i> Select</button>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-select-all" title="Select all artifacts"><i class="fa-solid fa-list-check"></i> All</button>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
+            <input type="search" id="asst-artifacts-search" placeholder="Search artifacts…" autocomplete="off" class="asst-chat-search">
+            <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
+              <span class="hint" id="asst-artifacts-selcount">0 selected</span>
+            </div>
+            <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+            <div id="asst-artifacts-pager" class="asst-pager"></div>
+            <div class="asst-chat-foot asst-artifact-foot">
+              <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
+              <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-tasks" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint" id="asst-tasks-chat">Tasks for this chat</span>
+              <button type="button" class="asst-tool-act" id="asst-tasks-refresh" title="Refresh tasks"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <div id="asst-todos" class="asst-todos">
+              <div class="asst-todos-head">
+                <span class="asst-todos-title"><i class="fa-solid fa-list-check"></i> Tasks</span>
+                <span id="asst-todos-count" class="hint"></span>
+              </div>
+              <div id="asst-todos-list" class="asst-todos-list"></div>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-automations" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint">Scheduled tasks &amp; heartbeats</span>
+              <button type="button" class="asst-tool-act" id="asst-auto-refresh" title="Refresh automations"><i class="fa-solid fa-rotate"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-auto-new" title="New automation"><i class="fa-solid fa-plus"></i></button>
+            </div>
+            <p class="hint" style="margin:0 0 6px">Schedules that run on this computer while the Harness is open.</p>
+            <input type="search" id="asst-auto-search" placeholder="Search automations…" autocomplete="off" class="asst-chat-search">
+            <div id="asst-auto-list" class="hint">Loading…</div>
+            <div id="asst-auto-pager" class="asst-pager"></div>
+            <div id="asst-auto-modal" class="modal hidden" aria-hidden="true">
+              <div class="modal-backdrop" id="asst-auto-backdrop"></div>
+              <div class="modal-dialog" style="max-width:620px">
+                <div class="modal-header"><h3 id="asst-auto-title"><i class="fa-solid fa-clock-rotate-left"></i> New automation</h3>
+                  <button type="button" class="small" id="asst-auto-close"><i class="fa-solid fa-xmark"></i></button></div>
+                <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+                  <label>Name <input id="asst-auto-name" placeholder="Nightly repo check"></label>
+                  <div class="row" style="gap:8px">
+                    <label>Trigger <select id="asst-auto-trigger"><option value="cron">Recurring schedule</option><option value="once">One-time</option><option value="event">Event</option></select></label>
+                    <label id="asst-auto-event-wrap" style="display:none">Event <select id="asst-auto-event"><option value="chat_created">Chat created</option><option value="chat_saved">Chat saved</option><option value="chat_deleted">Chat deleted</option></select></label>
+                  </div>
+                  <label id="asst-auto-cron-wrap">Cron / interval <input id="asst-auto-cron" placeholder="0 3 * * *"></label>
+                  <label id="asst-auto-once-wrap" style="display:none">Run once at <input id="asst-auto-once" type="datetime-local"></label>
+                  <div class="row" style="gap:8px">
+                    <label>Mode <select id="asst-auto-kind"><option value="task">Task</option><option value="heartbeat">Heartbeat</option></select></label>
+                    <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Harness agent</option></select></label>
+                  </div>
+                  <label id="asst-auto-command-wrap">Command <textarea id="asst-auto-command" rows="3" placeholder="pwd && git status --short"></textarea></label>
+                  <label id="asst-auto-prompt-wrap" style="display:none">Agent prompt <textarea id="asst-auto-prompt" rows="3" placeholder="Check the repo and report changes."></textarea></label>
+                  <label id="asst-auto-model-wrap" style="display:none">Model <select id="asst-auto-model"></select></label>
+                  <label id="asst-auto-harness-wrap" style="display:none">Companion app
+                    <select id="asst-auto-harness"><option value="">Use currently selected companion</option></select>
+                  </label>
+                  <div class="row" style="gap:8px">
+                    <label>Workspace <input id="asst-auto-workspace" placeholder="companion workspace path"></label>
+                    <label id="asst-auto-timeout-wrap">Timeout <input id="asst-auto-timeout" type="number" min="1" max="3600" value="60"></label>
+                  </div>
+                  <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Retry while offline</option></select></label>
+                  <div class="row" style="gap:8px">
+                    <label>Max output tokens <input id="asst-auto-tokens" type="number" min="0" step="1024" value="0" title="0 = the model's default. This limits generated output, not the context window; the context window follows the model's real size."></label>
+                  </div>
+                  <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>
+                  <div class="hint" id="asst-auto-msg"></div>
+                </div>
+                <div class="modal-footer"><button type="button" class="small" id="asst-auto-save">Save automation</button></div>
+              </div>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-desktop" role="tabpanel" hidden>
+            <details id="asst-desktop-agent" class="asst-tool-group" open>
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Machine backend</b></summary>
+              <div class="asst-tool-list">
+                <div id="asst-harness-cards" class="asst-harness-cards"></div>
+                <span id="asst-desktop-agent-hint" class="hint">Machine harness unavailable.</span>
+                <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
+                  <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
+                  <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                  <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
+                </div>
+                <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
+                <div class="hint" style="margin-top:6px">Status and Diff only work when the companion workspace is a Git repository. Browse works for any folder. These are desktop-workspace tools; the Open Terminal sandbox uses its own files and Artifacts.</div>
+              </div>
+            </details>
+          </div>
+          <div class="asst-side-pane" id="asst-side-agents" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint" id="asst-agents-cap">Sub-agents</span>
+              <button type="button" class="asst-tool-act" id="asst-agent-select-toggle" title="Select multiple agents"><i class="fa-solid fa-square-check"></i> Select</button>
+              <button type="button" class="asst-tool-act" id="asst-agent-select-all" title="Select all visible agents"><i class="fa-solid fa-list-check"></i> All</button>
+              <button type="button" class="asst-tool-act" id="asst-agents-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-agents-board" title="Shared run board"><i class="fa-solid fa-clipboard-list"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-agents-chief" title="Chief of Staff"><i class="fa-solid fa-user-tie"></i></button>
+            </div>
+            <div class="asst-agents-context" id="asst-agents-context"></div>
+            <input type="search" id="asst-agent-search" placeholder="Search agents…" autocomplete="off" class="asst-chat-search">
+            <div id="asst-agents-list" class="asst-agent-list"><span class="hint">Loading…</span></div>
+            <div id="asst-agents-pager" class="asst-pager"></div>
+            <div class="asst-chat-foot asst-agent-foot">
+              <button type="button" class="small danger" id="asst-agent-delete" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
+          </div>
+        </aside>
+        <div class="asst-main" id="asst-main">
+          <div id="asst-agent-view" class="asst-agent-view" hidden>
+            <div class="asst-agent-view-head">
+              <button type="button" class="small" id="asst-agent-back"><i class="fa-solid fa-arrow-left"></i> Back to chat</button>
+              <span class="asst-agent-view-title" id="asst-agent-view-title"></span>
+              <span class="agent-chip" id="asst-agent-view-chip"></span>
+              <span style="flex:1"></span>
+              <button type="button" class="small danger" id="asst-agent-view-cancel">Cancel agent</button>
+            </div>
+            <div class="asst-agent-view-sub" id="asst-agent-view-sub"></div>
+            <div class="asst-agent-view-log" id="asst-agent-view-log"></div>
+          </div>
+          <div id="asst-log" class="asst-log" role="log" aria-live="polite" aria-relevant="additions text"></div>
+          <div id="asst-agent-live" class="asst-agent-live" hidden></div>
+          <div id="asst-attachments" class="asst-attachments"></div>
+          <div id="asst-outbox" class="asst-outbox" hidden></div>
+          <div class="asst-composer">
+            <div id="asst-command-menu" class="asst-command-menu" hidden></div>
+            <div class="asst-composer-row">
+              <button type="button" class="asst-icon-btn" id="asst-plus-btn" aria-label="Queue an image or document" title="Queue an image or document"><i class="fa-solid fa-plus"></i></button>
+              <input type="file" id="asst-plus-file" multiple hidden accept="image/*,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.xml,.html,.htm,.pdf,.docx,.pptx,.xlsx,.epub,.rtf,.odt,.ods,.odp,.eml,.ipynb,.zip,.py,.js,.ts,.rs,.go,.java,.sql,.log">
+              <textarea id="asst-input" rows="2" aria-label="Message" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+              <button type="button" class="asst-icon-btn" id="asst-audio-btn" aria-label="Voice input" title="Voice input — records, transcribes, and puts the text in the box"><i class="fa-solid fa-microphone"></i></button>
+              <button type="button" class="asst-icon-btn" id="asst-tts-btn" aria-label="Read replies aloud" aria-pressed="false" title="Read replies aloud"><i class="fa-solid fa-volume-high"></i></button>
+              <button type="button" class="asst-icon-btn" id="asst-voice-btn" aria-label="Hands-free voice" aria-pressed="false" title="Hands-free voice (speak; replies aloud)"><i class="fa-solid fa-headphones"></i></button>
+              <button type="button" class="asst-icon-btn asst-stop-btn" id="asst-stop-btn" title="Stop generating" aria-label="Stop generating" hidden><i class="fa-solid fa-square"></i></button>
+              <button type="button" class="asst-icon-btn asst-send-btn" id="asst-send" aria-label="Send message" title="Send"><i class="fa-solid fa-paper-plane"></i></button>
+            </div>
+            <div class="row asst-actions">
+              <span id="asst-mode" class="hint"></span>
+              <span class="hint" style="opacity:.65">Type / for commands</span>
+              <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
+                <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
+              </span>
+              <span style="flex:1"></span>
+            </div>
+          </div>
+        </div>
+        </div>
+        <div id="asst-loading" class="asst-loading hidden" role="status" aria-live="polite">
+          <div class="asst-loading-card">
+            <i class="fa-solid fa-circle-notch fa-spin asst-loading-spinner"></i>
+            <h3 id="asst-loading-title">Loading chat…</h3>
+            <p class="hint" id="asst-loading-detail">Loading history, tools, and settings…</p>
+            <button type="button" class="small" id="asst-loading-retry" hidden>Retry</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="asst-settings-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="asst-settings-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-settings-title" style="max-width:900px; width:min(96vw,900px)">
+          <div class="modal-header">
+            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Harness settings</h3>
+            <button class="small" id="asst-settings-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="modal-body">
+            <div class="asst-settings-grid">
+              <nav class="asst-settings-nav">
+                <button type="button" class="hw-chip active" data-asst-sec="welcome"><i class="fa-solid fa-house"></i> Welcome</button>
+                {% if standalone %}<button type="button" class="hw-chip" data-asst-sec="local"><i class="fa-solid fa-laptop"></i> Local</button>{% endif %}
+                <button type="button" class="hw-chip" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
+                <button type="button" class="hw-chip" data-asst-sec="agents"><i class="fa-solid fa-robot"></i> Agent models</button>
+                <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
+                <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
+                <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
+                <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Machine</button>
+                <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud API</button>
+                <button type="button" class="hw-chip" data-asst-sec="harness-backends"><i class="fa-solid fa-cloud-arrow-up"></i> Cloud Harnesses</button>
+              </nav>
+              <div class="asst-settings-panels">
+                <div class="asst-sec" data-asst-panel="welcome">
+                  <h3>Harness settings</h3>
+                  <p class="hint">Pick a section on the left. <b>Models</b> and <b>Cloud harnesses</b> choose what answers your chats; Context, Memory, Generation, and Machine tune tools and behaviour.</p>
+                  <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:8px">
+                    {% if standalone %}<button type="button" class="small" data-asst-goto="local">Local</button>{% endif %}
+                    <button type="button" class="small" data-asst-goto="models">Models</button>
+                    <button type="button" class="small" data-asst-goto="context">Context</button>
+                    <button type="button" class="small" data-asst-goto="memory">Memory</button>
+                    <button type="button" class="small" data-asst-goto="generation">Generation</button>
+                    <button type="button" class="small" data-asst-goto="desktop">Machine</button>
+                    <button type="button" class="small" data-asst-goto="cloud">Cloud API</button>
+                    <button type="button" class="small" data-asst-goto="harness-backends">Cloud Harnesses</button>
+                  </div>
+                </div>
+                <div class="asst-sec" data-asst-panel="models">
+                  <h3>Models</h3>
+                  <p class="hint">Pick which model each capability uses.</p>
+                  <label>Chat <select id="asst-chat"></select></label>
+                  <label id="asst-agent-label">Agent profile <select id="asst-agent"></select></label>
+                  <label>Vision <select id="asst-vision"></select></label>
+                  <label>Audio (transcription) <select id="asst-audio"></select></label>
+                  <label>TTS (read replies) <select id="asst-tts"></select></label>
+                  <label>Embedding (memory) <select id="asst-embed"></select></label>
+                  <label>Decision <select id="asst-decision"></select></label>
+                  <p class="hint" style="margin:-4px 0 4px">Optional first-pass layer for sorting, ranking, and routing. The Harness uses it when a decision has 2–8 concrete options, then falls back to the chat or automation model when confidence is low.</p>
+                </div>
+                <div class="asst-sec" data-asst-panel="agents" hidden>
+                  <h3>Agent models</h3>
+                  <p class="hint">Assign a model to each sub-agent and Kanban role. Any model you can pick in Chat works here, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code). Unassigned roles fall back to the role's profile model, then the Chat model.</p>
+                  <label class="asst-tool" style="margin:8px 0">
+                    <input type="checkbox" id="asst-board-unified">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Use the Chat model for every board agent</span><span class="asst-tool-desc">Ignore the per-role assignments for Kanban workers and use one model for all of them.</span></span>
+                  </label>
+                  <div id="asst-agent-model-list" class="asst-agent-model-list"><span class="hint">Loading roles…</span></div>
+                </div>
+                <div class="asst-sec" data-asst-panel="context" hidden>
+                  <h3>Context</h3>
+                  <p class="hint">Pick which Skills and MCP servers are offered to the model in the <b>Tools</b> sidebar on the left. Only selected entries are included in the model context.</p>
+                  <label>Auto-compact at
+                    <input type="number" id="asst-compact-pct" min="50" max="100" step="5" value="90" style="width:90px"> %
+                  </label>
+                  <label>Compaction
+                    <select id="asst-compaction-mode">
+                      <option value="summarize">Summarize (LLM)</option>
+                      <option value="truncate">Truncate</option>
+                    </select>
+                  </label>
+                  <p class="hint">Budget comes from the selected chat model's configured <code>ctx-size</code>, split across its parallel slots. Older turns are compacted when the estimated prompt exceeds this percentage. <b>Summarize</b> condenses old turns into a rolling summary with the active model; <b>Truncate</b> drops them behind a marker.</p>
+                  <div id="asst-context-budget" class="asst-ctx-budget hint">Loading context budget…</div>
+                </div>
+                {% if standalone %}
+                <div class="asst-sec" data-asst-panel="local" hidden>
+                  <h3>Local Harness</h3>
+                  <p class="hint">This Harness runs on this computer with its own private profile.</p>
+                  <div id="asst-local-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px"><span class="hint">Loading…</span></div>
+
+                  <h3 style="margin-top:16px">Local model: Omni</h3>
+                  <p class="hint">llama-server settings for Local Omni. Saving restarts it. Leave a field empty for llama.cpp's default.</p>
+                  <div class="row" style="gap:10px; flex-wrap:wrap; align-items:flex-end">
+                    <label>Context <input id="omni-ctx" type="number" min="512" step="1024" style="width:110px"></label>
+                    <label title="Requests served at once (-np). 0 = llama.cpp default">Parallel <input id="omni-parallel" type="number" min="0" max="64" style="width:80px"></label>
+                    <label title="-ngl: a number, auto or all">GPU layers <input id="omni-ngl" type="text" placeholder="default" style="width:90px"></label>
+                    <label>Flash attention <select id="omni-fa"><option value="">default</option><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
+                    <label>Cache K <select id="omni-ck"></select></label>
+                    <label>Cache V <select id="omni-cv"></select></label>
+                    <label class="hw-chip" title="Use the model's own chat template (--jinja)"><input type="checkbox" id="omni-jinja"><span class="chip-name">jinja</span></label>
+                  </div>
+                  <p class="hint" id="omni-estimate" style="margin:6px 0 0"></p>
+                  <label style="display:block;margin-top:8px">Flags (any other llama-server options) <textarea id="omni-flags" rows="2" placeholder="--temp 0.7 --threads 8" style="width:100%;font-family:var(--mono, monospace)"></textarea></label>
+                  <div class="row" style="gap:8px;margin-top:6px;align-items:center">
+                    <button type="button" class="small" id="omni-save"><i class="fa-solid fa-floppy-disk"></i> Save &amp; restart Omni</button>
+                    <button type="button" class="small" id="omni-reset">Defaults</button>
+                    <span id="omni-cfg-status" class="hint"></span>
+                  </div>
+
+                  <h3 style="margin-top:16px">Add-ons</h3>
+                  <div class="row" style="gap:8px; flex-wrap:wrap">
+                    <button type="button" class="small" data-open-tab="addons-mcp"><i class="fa-solid fa-plug"></i> MCP</button>
+                    <button type="button" class="small" data-open-tab="addons-skills"><i class="fa-solid fa-book"></i> Skills</button>
+                    <button type="button" class="small" data-open-tab="addons-prompts"><i class="fa-solid fa-message"></i> Prompts</button>
+                    <button type="button" class="small" data-open-tab="addons-agents"><i class="fa-solid fa-robot"></i> Agents</button>
+                    <button type="button" class="small" data-open-tab="addons-plugins"><i class="fa-solid fa-plug-circle-check"></i> Plugins</button>
+                    <button type="button" class="small" data-open-tab="addons-rag"><i class="fa-solid fa-brain"></i> Memory</button>
+                  </div>
+
+                  <h3 style="margin-top:16px">Diagnostics</h3>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-diag-run"><i class="fa-solid fa-stethoscope"></i> Run diagnostics</button>
+                    <button type="button" class="small" id="asst-local-diag-copy"><i class="fa-solid fa-copy"></i> Copy report</button>
+                    <a class="small" id="asst-local-diag-bundle" href="/api/standalone/diagnostics/bundle" download><i class="fa-solid fa-file-zipper"></i> Download bundle</a>
+                    <span id="asst-local-diag-status" class="hint"></span>
+                  </div>
+                  <div id="asst-local-diag" style="margin-top:8px"></div>
+
+                  <h3 style="margin-top:16px">Catalogs</h3>
+                  <p class="hint">MCP, skill, and plugin catalogs are cached on this computer so you can browse them offline. Each update is verified; roll back if a new one looks wrong.</p>
+                  <div id="asst-local-catalogs"></div>
+
+                  <h3 style="margin-top:16px">Host dependencies</h3>
+                  <p class="hint">Docker is required for Qdrant and Open Terminal. Install it here on this computer.</p>
+                  <div id="asst-local-host-deps" style="margin-top:6px"><span class="hint">Checking…</span></div>
+
+                  <h3 style="margin-top:16px">Vector memory</h3>
+                  <p class="hint">File memory and memory notes are always on. Document collections also need Qdrant, which runs in Docker on this computer. Synced memory and documents are re-indexed here with this computer's embedding model, automatically after each sync and whenever Qdrant comes back.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-qdrant-install"><i class="fa-brands fa-docker"></i> Install Qdrant</button>
+                    <span id="asst-local-qdrant-status" class="hint"></span>
+                  </div>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px">
+                    <button type="button" class="small" id="asst-local-obsidian-install"><i class="fa-solid fa-book-open"></i> Install Obsidian</button>
+                    <span id="asst-local-obsidian-status" class="hint"></span>
+                  </div>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px">
+                    <button type="button" class="small" id="asst-local-reindex"><i class="fa-solid fa-arrows-rotate"></i> Re-index now</button>
+                    <span id="asst-local-index-status" class="hint"></span>
+                  </div>
+                  <p class="hint" style="margin-top:8px"><i class="fa-solid fa-microchip"></i> Local models (engine, vision &amp; audio, embeddings, reranker, Laya) live in one place: <a href="#" id="asst-local-open-models">Model providers → Local</a>.</p>
+
+                  <h3 style="margin-top:16px">Data &amp; backups</h3>
+                  <p class="hint">Backups keep chats, memory, boards, automations, and settings from this profile. Keys stay encrypted to this computer.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-backup"><i class="fa-solid fa-box-archive"></i> Back up now</button>
+                    <span id="asst-local-backup-status" class="hint"></span>
+                  </div>
+                  <div id="asst-local-backups" style="margin-top:8px"></div>
+
+                </div>
+                {% endif %}
+                <div class="asst-sec" data-asst-panel="memory" hidden>
+                  <h3>Memory</h3>
+                  <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
+
+                  <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-bottom:10px">
+                    <div id="asst-brain-status" class="hint">brain: checking…</div>
+                    <div id="asst-brain-budget" class="hint" style="margin-top:4px"></div>
+                    <div id="asst-brain-scopes" class="hint" style="margin-top:4px"></div>
+                    <label>Extraction model
+                      <select id="asst-extract-model"><option value="">Same as chat</option></select>
+                    </label>
+                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
+                      <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <span id="asst-rerank-status" class="hint"></span>
+                      <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
+                      <button type="button" class="small" id="asst-embed-download" hidden title="On-device embeddings for document memory (~23 MB)"><i class="fa-solid fa-download"></i> Download local embedding model</button>
+                    </div>
+                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
+                      <button class="small" id="asst-budget-save">Set budget</button>
+                      <button class="small" id="asst-brain-sync"><i class="fa-solid fa-rotate"></i> Rebuild Qdrant index</button>
+                      <button class="small" id="asst-brain-import"><i class="fa-solid fa-file-import"></i> Import legacy</button>
+                      <button class="small" id="asst-brain-extract"><i class="fa-solid fa-wand-magic-sparkles"></i> Extract facts</button>
+                      <span id="asst-extract-status" class="hint"></span>
+                    </div>
+                    <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
+                  </div>
+
+                  <label>Memory collection <select id="asst-collection"><option value="">(none)</option></select></label>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
+                    <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
+                  </div>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
+                    <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
+                  </div>
+                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. The file store is the source of truth; the selected Qdrant collection is a derived index. <b>Clear/Delete</b> affect only that collection.</div>
+
+                </div>
+                <div class="asst-sec" data-asst-panel="generation" hidden>
+                  <h3>Generation</h3>
+                  <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
+                  <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
+                  <label class="asst-tool" style="margin:8px 0; border:1px solid var(--border-soft); border-radius:8px; padding:8px; background:var(--inset)">
+                    <input type="checkbox" id="asst-code-mode">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Code mode</span><span class="asst-tool-desc">Use the dedicated coding/debugging system prompt: repo rules, root-cause debugging, minimal diff, tests, and machine/workspace switching.</span></span>
+                  </label>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
+                  </div>
+                  <p class="hint" style="margin-top:8px">Your text is appended to the Harness's built-in system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Harness does not override them.</p>
+                </div>
+                <div class="asst-sec" data-asst-panel="desktop" hidden>
+                  <h3>Machine permissions &amp; custom agents</h3>
+                  <p class="hint">Approvals and custom profiles/commands apply to machine-agent sessions only.</p>
+                  <label class="asst-tool" style="margin:8px 0; border:1px solid var(--bad); border-radius:8px; padding:8px; background:var(--bad-dim, rgba(255,99,99,.08));">
+                    <input type="checkbox" id="asst-bypass-perms">
+                    <span class="asst-tool-body"><span class="asst-tool-name" style="color:var(--bad)">Full bypass — trust every tool action</span><span class="asst-tool-desc">Skip all machine permission approvals, including edits, shell, plugins, skills, and MCP resources. Only enable on a machine and account you fully trust.</span></span>
+                  </label>
+                  <div class="hint" style="margin-top:8px">Saved approvals</div>
+                  <div id="asst-perm-rules" class="hint">No saved approvals.</div>
+                  <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
+                  <details class="asst-tool-group">
+                    <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Custom profiles &amp; commands</b></summary>
+                    <label>Custom agent profiles (JSON array)
+                      <textarea id="asst-custom-agents" rows="4" spellcheck="false"></textarea>
+                    </label>
+                    <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
+                  </details>
+                </div>
+                <div class="asst-sec" data-asst-panel="harness-backends" hidden>
+                  <h3>Cloud Harnesses</h3>
+                  <p class="hint">External agent harnesses (starting with Claude Code) detected on your connected machines. A harness runs on the machine that has it installed; if that machine's companion is offline it shows <b>offline</b> here and is never silently swapped for another backend. Only harnesses your key is granted are listed.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-hb-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                    <span id="asst-hb-status" class="hint">Loading…</span>
+                  </div>
+                  <div id="asst-hb-list" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:10px"></div>
+                  <p class="hint" id="asst-hb-hint" style="margin-top:8px"></p>
+                </div>
+                <div class="asst-sec" data-asst-panel="cloud" hidden>
+                  <h3>Model providers</h3>
+                  <p class="hint">Click a provider card to configure, verify, save, or clear it. Configured providers are added to your Chat model list.</p>
+                  <div id="asst-provider-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px"></div>
+                  <div id="asst-provider-modal" class="modal hidden" aria-hidden="true">
+                    <div class="modal-backdrop" data-provider-close></div>
+                    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-provider-modal-title" style="max-width:640px">
+                      <div class="modal-header">
+                        <h3 id="asst-provider-modal-title"><i class="fa-solid fa-cloud"></i> Provider</h3>
+                        <button type="button" class="small" id="asst-provider-close" aria-label="Close">✕</button>
+                      </div>
+                      <div class="modal-body">
+                        <div id="asst-ollama-admin" hidden>
+                          <p class="hint">Ollama Cloud key. Cloud models appear in Chat under <b>Cloud</b>.</p>
+                          <label>Ollama API key
+                            <input type="password" id="asst-cloud-key" autocomplete="off" spellcheck="false" placeholder="Create one at ollama.com/settings/keys">
+                          </label>
+                          <label style="margin-top:8px">Concurrent cloud requests
+                            <input type="number" id="asst-cloud-concurrency" min="1" max="64" step="1" value="3" style="width:90px">
+                          </label>
+                          <p class="hint">Use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat.</p>
+                          <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                            <button type="button" class="small" id="asst-cloud-save"><i class="fa-solid fa-cloud-arrow-up"></i> Verify &amp; save</button>
+                            <button type="button" class="small danger" id="asst-cloud-clear">Clear</button>
+                            <span id="asst-cloud-hint" class="hint"></span>
+                          </div>
+                          <div id="asst-cloud-usage" class="hint" style="margin-top:8px"></div>
+                          <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded Cloud models</p>
+                          <div id="asst-cloud-models" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
+                        </div>
+                        <div id="asst-omni-panel" hidden>
+                          <p class="hint">Everything that runs on this computer, downloaded once and kept in this profile. All optional.</p>
+
+                          <h4 class="asst-local-h"><i class="fa-solid fa-gears"></i> Engine (llama.cpp)</h4>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap"><span id="asst-omni-engine" class="hint">checking…</span></div>
+                          <div class="row" style="gap:6px; align-items:center; flex-wrap:wrap; margin-top:6px">
+                            <input id="asst-engine-path" type="text" placeholder="Path to llama-server (e.g. C:\llama.cpp\bin\llama-server.exe)" autocomplete="off" spellcheck="false" style="flex:1; min-width:260px">
+                            <button type="button" class="small" id="asst-engine-browse" hidden><i class="fa-solid fa-folder-open"></i> Browse…</button>
+                            <button type="button" class="small" id="asst-engine-use"><i class="fa-solid fa-check"></i> Use</button>
+                            <button type="button" class="small" id="asst-engine-reset" hidden>Use default</button>
+                          </div>
+                          <p id="asst-engine-path-status" class="hint" style="margin:4px 0 0"></p>
+
+                          <h4 class="asst-local-h"><i class="fa-solid fa-eye"></i> Vision &amp; audio · LFM3-Omni-2B</h4>
+                          <p class="hint" style="margin:0 0 4px">Understands images, video and audio, answers in text. Runs on the engine with your GPU when there is one.</p>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap"><span id="asst-omni-status" class="hint">checking…</span></div>
+                          <p class="hint" id="asst-omni-terms" style="margin-top:6px"></p>
+                          <div class="row" style="gap:6px; margin-top:4px; flex-wrap:wrap; align-items:center">
+                            <button type="button" class="small" id="asst-omni-install"><i class="fa-solid fa-download"></i> Install</button>
+                            <button type="button" class="small" id="asst-omni-start" hidden><i class="fa-solid fa-play"></i> Start</button>
+                            <button type="button" class="small" id="asst-omni-stop" hidden><i class="fa-solid fa-stop"></i> Stop</button>
+                          </div>
+                          <pre id="asst-omni-log" class="hint" style="display:none;max-height:180px;overflow:auto;white-space:pre-wrap;margin:8px 0 0"></pre>
+
+                          <h4 class="asst-local-h"><i class="fa-solid fa-vector-square"></i> Embeddings &amp; reranker</h4>
+                          <p class="hint" style="margin:0 0 4px">Memory search on this computer. <span id="asst-local-embed-pill"></span> <span id="asst-local-rerank-pill"></span></p>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:4px">
+                            <button type="button" class="small" id="asst-local-models-download"><i class="fa-solid fa-download"></i> Download local models</button>
+                            <span id="asst-local-models-status" class="hint">embedding + reranker (~114 MB)</span>
+                          </div>
+
+                          <h4 class="asst-local-h"><i class="fa-solid fa-brain"></i> Decision model · Laya</h4>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:4px">
+                            <button type="button" class="small" id="asst-local-laya-install"><i class="fa-solid fa-brain"></i> Install Local Laya</button>
+                            <span id="asst-local-laya-status" class="hint">optional decision model</span>
+                          </div>
+                          <pre id="asst-local-laya-log" class="hint" style="display:none;max-height:160px;overflow:auto;white-space:pre-wrap;margin:6px 0 0"></pre>
+                        </div>
+                        <div id="asst-provider-form">
+                          <div class="field">
+                            <label>Provider ID <input id="asst-provider-id" placeholder="openrouter" autocomplete="off"></label>
+                            <label>Name <input id="asst-provider-name" placeholder="OpenRouter" autocomplete="off"></label>
+                            <label>Base URL <input id="asst-provider-url" placeholder="https://openrouter.ai/api/v1" autocomplete="off"></label>
+                            <label>API key <input id="asst-provider-key" type="password" autocomplete="off" placeholder="sk-... (blank keeps saved key)"></label>
+                            <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                              <button type="button" class="small" id="asst-provider-discover"><i class="fa-solid fa-magnifying-glass"></i> Verify &amp; discover models</button>
+                              <span id="asst-provider-hint" class="hint"></span>
+                            </div>
+                            <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
+                            <label>Embedding models <input id="asst-provider-emb" placeholder="from Models, used for memory (e.g. text-embedding-3-small)" autocomplete="off"></label>
+                            <label>Vision models <input id="asst-provider-vision" placeholder="from Models, accept images" autocomplete="off"></label>
+                            <div id="asst-provider-usage" class="hint" style="margin-top:8px"></div>
+                            <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded models</p>
+                            <div id="asst-provider-model-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
+                            <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
+                              <button type="button" class="small" id="asst-provider-save"><i class="fa-solid fa-floppy-disk"></i> Save provider</button>
+                              <button type="button" class="small danger" id="asst-provider-delete">Clear provider</button>
+                              <button type="button" class="small" id="asst-provider-reset">Clear form</button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="asst-settings-done" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Done</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+  </main>
+
+  <div id="usage-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="usage-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="usage-modal-title" style="max-width:760px; width:min(96vw,760px)">
+      <div class="modal-header">
+        <h3 id="usage-modal-title"><i class="fa-solid fa-gauge-high"></i> Usage and remaining</h3>
+        <button type="button" class="small" id="usage-modal-close" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="usage-modal-body"><span class="hint">Loading…</span></div>
+      <div class="modal-footer">
+        <span class="hint" id="usage-modal-ts"></span>
+        <span style="flex:1"></span>
+        <button type="button" class="small" id="usage-modal-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- File explorer modal (used for model_dir + llama_bin, local or per-machine remote) -->
+  <div id="fs-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="fs-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="fs-modal-title">
+      <div class="modal-header">
+        <h3 id="fs-modal-title"><i class="fa-solid fa-folder-open"></i> Browse folders</h3>
+        <button class="small" id="fs-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-path">
+        <button class="small" id="fs-up" title="Up one level"><i class="fa-solid fa-arrow-up"></i></button>
+        <input id="fs-path" placeholder="/home/you/..." style="flex:1">
+        <button class="small" id="fs-go" title="Go"><i class="fa-solid fa-arrow-right"></i></button>
+        <label class="hint" style="display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" id="fs-show-hidden"> hidden</label>
+      </div>
+      <div id="fs-machine-hint" class="hint" style="padding:0 14px 6px"></div>
+      <div id="fs-list" class="fs-list"></div>
+      <div class="modal-footer">
+        <span class="hint" id="fs-status"></span>
+        <span style="flex:1"></span>
+        <button class="small" id="fs-cancel">Cancel</button>
+        <button id="fs-select" class="small" style="background:var(--accent-dim);border-color:var(--accent);color:var(--accent)">Select this folder</button>
+      </div>
+    </div>
+  </div>
+      <div id="asst-addons-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="asst-addons-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-addons-title" style="max-width:860px;width:min(96vw,860px)">
+          <div class="modal-header">
+            <h3 id="asst-addons-title"><i class="fa-solid fa-puzzle-piece"></i> Addons</h3>
+            <button class="small" id="asst-addons-close" aria-label="Back"><i class="fa-solid fa-arrow-left"></i> Back</button>
+          </div>
+          <div class="modal-body">
+            <p class="hint">Everything here runs on this computer.</p>
+            <div class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px">
+              <button class="server-chip" data-addon-goto="addons-rag"><b>Memory</b><span class="chip-sub">brain, Qdrant, Obsidian</span></button>
+              <button class="server-chip" data-addon-goto="addons-skills"><b>Skills</b><span class="chip-sub">reusable instructions</span></button>
+              <button class="server-chip" data-addon-goto="addons-mcp"><b>MCP servers</b><span class="chip-sub">tools and integrations</span></button>
+              <button class="server-chip" data-addon-goto="addons-prompts"><b>Prompts</b><span class="chip-sub">templates and commands</span></button>
+              <button class="server-chip" data-addon-goto="addons-agents"><b>Agents</b><span class="chip-sub">custom sub-agent roles</span></button>
+              <button class="server-chip" data-addon-goto="addons-plugins"><b>Plugins</b><span class="chip-sub">desktop plugin tools</span></button>
+              <button class="server-chip" data-addon-goto="addons-terminal"><b>Terminals</b><span class="chip-sub">sandbox and local shell</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+  <script src="/static/vendor/marked/marked.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/dompurify/purify.min.js?v={{ asset_v }}"></script>
+  <script src="/static/app.js?v={{ asset_v }}"></script>
+  <script src="/static/board.js?v={{ asset_v }}"></script>
+  <script>
+  (() => {
+    const btn = document.getElementById('sidebar-toggle');
+    if (!btn) return;
+    const mq = window.matchMedia('(max-width: 880px)');
+    const syncBtn = () => {
+      const hidden = document.body.classList.contains('sidebar-hidden');
+      btn.setAttribute('aria-expanded', mq.matches && !hidden ? 'true' : 'false');
+      btn.setAttribute('aria-label', hidden ? 'Open navigation' : 'Close navigation');
+      btn.title = hidden ? 'Open' : 'Close';
+    };
+    const applyRestore = () => {
+      // Desktop: no collapse — the sidebar is always open.
+      document.body.classList.remove('sidebar-collapsed');
+      localStorage.removeItem('sidebar-collapsed');
+      if (mq.matches) document.body.classList.add('sidebar-hidden');
+      else document.body.classList.remove('sidebar-hidden');
+      syncBtn();
+    };
+    applyRestore();
+    mq.addEventListener('change', applyRestore);
+    btn.addEventListener('click', () => {
+      if (!mq.matches) return;   // desktop has no collapse control
+      document.body.classList.toggle('sidebar-hidden');
+      syncBtn();
+    });
+    // close drawer after picking a tab on mobile
+    document.querySelectorAll('#sidebar nav button').forEach(b => {
+      b.addEventListener('click', () => {
+        if (mq.matches) {
+          document.body.classList.add('sidebar-hidden');
+          syncBtn();
+        }
+      });
+    });
+  })();
+  </script>
+  <div id="model-picker-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-model-picker-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="model-picker-title" style="max-width:560px; width:min(94vw,560px)">
+      <div class="modal-header">
+        <button type="button" class="small" id="model-picker-back" hidden aria-label="Back"><i class="fa-solid fa-arrow-left"></i></button>
+        <h3 id="model-picker-title">Choose model</h3>
+        <button type="button" class="small" data-model-picker-close aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:220px">
+        <div id="model-picker-providers" style="display:flex;flex-direction:column;gap:6px"></div>
+        <div id="model-picker-models" style="display:flex;flex-direction:column;gap:6px" hidden></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

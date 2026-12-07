@@ -9,7 +9,11 @@ const path = require("path");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
 
-const REPO = process.env.LLAMA_SERVICE_REPO || "dakotacookson/llama-farm-chat-companion";
+const updater = require("./updater");
+
+// Only this app's own releases. The override is for development runs
+// (`electron .`); a packaged app ignores it.
+const REPO = (process.defaultApp && process.env.LLAMA_SERVICE_REPO) || "dakotacookson/llama-farm-chat-companion";
 const API = `https://api.github.com/repos/${REPO}/releases`;
 const EXE = process.platform === "win32" ? "llama-harness-service.exe" : "llama-harness-service";
 
@@ -33,15 +37,21 @@ function installedSpec(userData, version) {
   return null;
 }
 
-async function findRelease(version) {
+// Production releases only: they carry the Ed25519-signed SHA256SUMS.txt.
+// Staging prereleases are unsigned, so their builds bundle the service instead.
+async function findRelease(version, api = API) {
   const headers = { "User-Agent": "llama-farm-harness", Accept: "application/vnd.github+json" };
-  for (const tag of ["release-" + version, "stage-" + version]) {
-    try {
-      const r = await fetch(`${API}/tags/${encodeURIComponent(tag)}`, { headers });
-      if (r.ok) return await r.json();
-    } catch (_) {}
-  }
+  try {
+    const r = await fetch(`${api}/tags/${encodeURIComponent("release-" + version)}`, { headers });
+    if (r.ok) return await r.json();
+  } catch (_) {}
   return null;
+}
+
+async function fetchBuf(url) {
+  const r = await fetch(url, { headers: { "User-Agent": "llama-farm-harness" } });
+  if (!r.ok) throw new Error("download HTTP " + r.status);
+  return Buffer.from(await r.arrayBuffer());
 }
 
 async function sha256File(file) {
@@ -50,33 +60,58 @@ async function sha256File(file) {
   return h.digest("hex");
 }
 
-function untar(archive, dest) {
+// bsdtar ships with Windows 10 1803+; macOS and Linux have tar
+function tarExe() {
+  return process.platform === "win32"
+    ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+}
+
+function runTar(args) {
   return new Promise((resolve, reject) => {
-    // bsdtar ships with Windows 10+; macOS and Linux have tar
-    const tar = process.platform === "win32"
-      ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
-    execFile(tar, ["-xzf", archive, "-C", dest], { windowsHide: true, maxBuffer: 1 << 20 },
-      (err, _o, stderr) => (err ? reject(new Error("unpack failed: " + (stderr || err.message))) : resolve()));
+    execFile(tarExe(), args, { windowsHide: true, maxBuffer: 64 << 20 },
+      (err, out, stderr) => (err ? reject(new Error("unpack failed: " + (stderr || err.message))) : resolve(out)));
   });
 }
 
+// Entry names that could land outside the folder (absolute, drive, ..).
+function unsafeEntries(listing) {
+  return String(listing || "").split(/\r?\n/).filter(Boolean).filter((n) => {
+    const p = n.replace(/\\/g, "/");
+    return p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.split("/").includes("..");
+  });
+}
+
+async function untar(archive, dest) {
+  // already hash-checked against the signed sums; this is defense in depth
+  const bad = unsafeEntries(await runTar(["-tzf", archive]));
+  if (bad.length) throw new Error("the download has unsafe paths (" + bad[0] + "); refusing to unpack");
+  await runTar(["-xzf", archive, "-C", dest, "--no-same-owner"]);
+}
+
 // Download, verify and unpack. onProgress({pct, done, total, message}).
-async function download({ userData, version, onProgress = () => {} }) {
-  const asset = assetName();
+async function download({ userData, version, onProgress = () => {}, api = API,
+  publicKey = updater.RELEASE_PUBLIC_KEY, platform = process.platform, arch = process.arch }) {
+  const asset = assetName(platform, arch);
   if (!asset) throw new Error("Local mode has no build for this computer (" + process.platform + "/" + process.arch + ")");
   onProgress({ pct: 0, message: "Finding the local Harness service…" });
-  const rel = await findRelease(version);
-  const entry = rel && (rel.assets || []).find((a) => a.name === asset);
-  const sums = rel && (rel.assets || []).find((a) => a.name === asset + ".sha256");
+  const rel = await findRelease(version, api);
+  const named = (n) => rel && (rel.assets || []).find((a) => a.name === n);
+  const entry = named(asset);
   if (!entry) {
     throw new Error("This version (" + version + ") has no local Harness service to download for "
       + "this computer yet. Use a build made with build-local, or switch back to farm mode.");
   }
-  if (!sums) throw new Error("The download has no checksum; refusing to install it.");
-  const sr = await fetch(sums.browser_download_url, { headers: { "User-Agent": "llama-farm-harness" } });
-  if (!sr.ok) throw new Error("checksum download HTTP " + sr.status);
-  const expected = ((await sr.text()).trim().split(/\s+/)[0] || "").toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error("The download's checksum is unreadable.");
+  // the same check the app's own updates pass: the hash must be listed in the
+  // release's signed SHA256SUMS.txt (a per-file .sha256 alone proves nothing
+  // if the release itself were tampered with)
+  const sumsA = named("SHA256SUMS.txt"), sigA = named("SHA256SUMS.sig");
+  if (!sumsA || !sigA) throw new Error("This release has no signed checksums; refusing to install the service.");
+  const [sumsBuf, sigBuf] = await Promise.all([fetchBuf(sumsA.browser_download_url), fetchBuf(sigA.browser_download_url)]);
+  if (!updater.verifySumsSignature(sumsBuf, sigBuf, publicKey)) {
+    throw new Error("The release's checksum signature is invalid; refusing to install the service.");
+  }
+  const expected = updater.parseSums(sumsBuf.toString("utf8"))[asset];
+  if (!expected) throw new Error(asset + " is not in the signed checksums; refusing to install it.");
 
   const root = path.join(userData, "service");
   await fsp.mkdir(root, { recursive: true });
@@ -131,4 +166,4 @@ async function download({ userData, version, onProgress = () => {} }) {
   return installedSpec(userData, version);
 }
 
-module.exports = { assetName, serviceDir, installedSpec, download, EXE };
+module.exports = { assetName, serviceDir, installedSpec, download, unsafeEntries, EXE };

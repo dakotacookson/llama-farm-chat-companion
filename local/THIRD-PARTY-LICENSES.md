@@ -57,6 +57,9 @@ longer shipped for that reason.
 | DOMPurify | Apache-2.0 OR MPL-2.0 | `dompurify/LICENSE` |
 | Mermaid | MIT | `mermaid/LICENSE` |
 | highlight.js | BSD-3-Clause | `highlight/LICENSE` |
+| ONNX Runtime Web 1.22.0 (voice detection runtime) | MIT — Copyright (c) Microsoft Corporation | `ort/LICENSE` |
+| vad-web (hands-free voice detection) | ISC — Copyright (c) 2022-present ricky0123 | `vad/LICENSE` |
+| Silero VAD v6 model (`vad/silero_vad_v6.onnx`) | MIT — Copyright (c) 2020-present Silero Team | `vad/LICENSE` (second section) |
 
 Fonts: **Inter** and **JetBrains Mono** are loaded from Google Fonts and are
 licensed under the **SIL Open Font License 1.1**; commercial use is allowed.

@@ -11792,6 +11792,32 @@ async function _asstSaveAutomation() {
 /* ---------------- Master todo list (update_todos tool) ---------------- */
 let _asstTodos = [];
 
+function _asstTodoKey(t) {
+  return String((t && t.content) || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+// Merge a todo update into the existing list so steps persist for the chat's
+// lifetime. Completed/cancelled items are kept and an empty update never wipes
+// the checklist; only deleting the chat clears it.
+function _asstMergeTodos(prev, next) {
+  const prevArr = Array.isArray(prev) ? prev : [];
+  const nextArr = Array.isArray(next) ? next : [];
+  if (!nextArr.length) return prevArr;
+  const byKey = new Map();
+  nextArr.forEach(t => { const k = _asstTodoKey(t); if (k) byKey.set(k, t); });
+  const out = [], seen = new Set();
+  prevArr.forEach(t => {
+    const k = _asstTodoKey(t);
+    if (!k) return;
+    if (byKey.has(k)) { out.push(byKey.get(k)); } else { out.push(t); }
+    seen.add(k);
+  });
+  nextArr.forEach(t => {
+    const k = _asstTodoKey(t);
+    if (k && !seen.has(k)) { out.push(t); seen.add(k); }
+  });
+  return out.slice(-50);
+}
+
 function _asstRenderTodos() {
   const box = $("#asst-todos");
   const list = $("#asst-todos-list");
@@ -11862,7 +11888,7 @@ async function _asstLoadTodos() {
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
   // Keep completed tasks visible until the chat is deleted.
-  _asstTodos = rows;
+  _asstTodos = _asstMergeTodos(_asstTodos, rows);
   _asstRenderTodos();
 }
 
@@ -13932,7 +13958,7 @@ async function asstSend(opts = {}) {
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
-          _asstTodos = ev.todos.todos || [];
+          _asstTodos = _asstMergeTodos(_asstTodos, ev.todos.todos || []);
           _asstRenderTodos();
         }
         return;
@@ -15582,7 +15608,7 @@ function _asstStartSettingsStream() {
         if (msg.type === "todos") {
           const cid = String(msg.chat_id || "");
           if (!cid || cid === (_asst.chatId || "")) {
-            _asstTodos = Array.isArray(msg.todos) ? msg.todos : [];
+            _asstTodos = _asstMergeTodos(_asstTodos, Array.isArray(msg.todos) ? msg.todos : []);
             _asstRenderTodos();
           }
           return;

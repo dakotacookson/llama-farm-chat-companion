@@ -174,8 +174,6 @@ type Model struct {
 	cfgLoaded        bool
 	exitHint         bool
 	switchTo         string
-	backendDefs      []backendDef
-	backendPick      string
 	queue            []string
 	listPicker       *listPicker
 	board            *boardView
@@ -325,7 +323,6 @@ var localCommands = []commandSpec{
 	{"export", "Export a session (pick, or active to path)", false},
 	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
-	{"backend", "Switch this chat's cloud harness backend", false},
 	{"agent-model", "Assign a model to an agent role", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
@@ -943,11 +940,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agents = msg.agents
 		m.refresh()
 		return m, nil
-
-	case backendDefsMsg:
-		m.listPicker = m.backendPicker(msg.defs, msg.def)
-		m.refresh()
-		return m, m.animCmd()
 
 	case listPickerMsg:
 		m.listPicker = msg.lp
@@ -2795,30 +2787,6 @@ func (m *Model) saveChatCmd() tea.Cmd {
 	}
 }
 
-func (m *Model) backendCmd(fields []string) tea.Cmd {
-	if len(fields) >= 2 && strings.TrimSpace(fields[1]) != "" {
-		m.backend = strings.TrimSpace(fields[1])
-		model := ""
-		if len(fields) >= 3 {
-			model = strings.TrimSpace(fields[2])
-		}
-		if model != "" {
-			m.harnessModel = model
-		}
-		m.settings.HarnessBackend = m.backend
-		m.settings.HarnessModel = m.harnessModel
-		label := "harness backend: " + m.backend
-		if m.harnessModel != "" {
-			label += " · " + m.harnessModel
-		}
-		return tea.Batch(
-			func() tea.Msg { return noticeMsg{label} },
-			m.saveSettingsCmd("harness backend updated"))
-	}
-	// no arguments: pick from a modal (house rule: commands open pickers)
-	return m.openBackendPickerCmd()
-}
-
 func (m *Model) newChatCmd(title string) tea.Cmd {
 	m.chat = api.Chat{}
 	m.backend = ""
@@ -4636,8 +4604,6 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
-	case "backend", "backend-model":
-		return m.applyBackendPicker(lp.Kind, ids)
 	case "mode":
 		if len(ids) == 0 {
 			return nil
@@ -6476,8 +6442,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.retryLastCmd()
 	case "board":
 		return m.openBoardPickerCmd()
-	case "backend":
-		return m.backendCmd(fields)
 	case "agent-model", "agent-models":
 		return m.agentModelCmd(fields)
 	case "reload":
@@ -6490,7 +6454,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
-  /backend [id] [model]   pick this chat's agent harness + model (empty = picker)
   /agent-model [role] [model]  show or set a role's model (model "-" = chat)
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response

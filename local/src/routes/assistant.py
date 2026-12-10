@@ -51,6 +51,7 @@ import model_retry
 import runtime_paths
 import secrets_vault
 import settings_store
+import standalone
 import swap_manager
 import usage_summary
 from settings_store import (_dump_settings_yaml_preserving,
@@ -315,52 +316,55 @@ def _save_cloud_models(models, owner: str = "") -> None:
             names.append(name)
         if c:
             caps[name] = c
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        if owner:
-            users = d.get("ollama_user_models")
-            if not isinstance(users, dict):
-                users = {}
-            users[owner] = {"models": names[:200], "caps": caps}
-            d["ollama_user_models"] = users
-        else:
-            d["ollama_models"] = names[:200]
-            d["ollama_model_caps"] = caps
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            if owner:
+                users = d.get("ollama_user_models")
+                if not isinstance(users, dict):
+                    users = {}
+                users[owner] = {"models": names[:200], "caps": caps}
+                d["ollama_user_models"] = users
+            else:
+                d["ollama_models"] = names[:200]
+                d["ollama_model_caps"] = caps
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _save_cloud_concurrency(n) -> None:
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _save_cloud_contexts(vals: dict) -> None:
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        clean = {}
-        for k, v in (vals or {}).items():
-            try:
-                n = int(v)
-            except Exception:
-                continue
-            if n > 0:
-                clean[str(k)[:160]] = n
-        d["ollama_model_contexts"] = clean
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            clean = {}
+            for k, v in (vals or {}).items():
+                try:
+                    n = int(v)
+                except Exception:
+                    continue
+                if n > 0:
+                    clean[str(k)[:160]] = n
+            d["ollama_model_contexts"] = clean
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _context_from_show(data: dict) -> int:
@@ -865,7 +869,12 @@ async def _render_mcp_prompt(cmd: dict, args: list) -> str:
 def _load_providers(owner: str, key: str = "") -> list:
     data = _read_store(owner, key)
     vals = data.get("providers")
-    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+    vals = [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+    if not standalone.enabled():
+        # the Local card is this-computer-only; an older build may have synced it up
+        vals = [v for v in vals if str(v.get("id") or "") != "local-omni"
+                and str(v.get("kind") or "") != "local-omni"]
+    return vals
 
 
 @_store_locked
@@ -884,7 +893,14 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
+        roles = {}
+        for role in ("embedding_models", "vision_models"):
+            picked = [str(m)[:120] for m in (p.get(role) or [])
+                      if str(m)[:120] in models]
+            if picked:
+                roles[role] = picked
         clean.append({
+            **roles,
             "id": pid,
             "name": str(p.get("name") or pid)[:120],
             "base_url": base[:500],
@@ -1327,6 +1343,14 @@ _PROVIDER_CATALOG = [
      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
      "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
      "docs": "https://ai.google.dev/gemini-api/docs/openai"},
+    {"id": "ollama-local", "name": "Ollama (this computer)",
+     "base_url": "http://127.0.0.1:11434/v1", "auth": "none", "models": [],
+     "docs": "https://github.com/ollama/ollama/blob/main/docs/openai.md",
+     "note": "OpenAI-compatible Ollama running locally. No key needed."},
+    {"id": "lmstudio", "name": "LM Studio",
+     "base_url": "http://127.0.0.1:1234/v1", "auth": "none", "models": [],
+     "docs": "https://lmstudio.ai/docs/app/api/endpoints/openai",
+     "note": "LM Studio's local server. No key needed."},
     {"id": "opencode", "name": "OpenCode Cloud",
      "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
      "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
@@ -1362,12 +1386,25 @@ def _provider_model_details(p: dict) -> tuple[list[str], dict]:
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
+    """Provider models join the pickers by role: embedding models go only to
+    the embedding list, vision models to vision (and chat), the rest to chat."""
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
         models, _ = _provider_model_details(p)
+        emb = set(p.get("embedding_models") or [])
+        vis = set(p.get("vision_models") or [])
         for m in models:
             mid = "prov:" + pid + ":" + str(m)
+            if m in emb:
+                lst = ctx.setdefault("embedding", [])
+                if mid not in lst:
+                    lst.append(mid)
+                continue
+            if m in vis:
+                lst = ctx.setdefault("vision", [])
+                if mid not in lst:
+                    lst.append(mid)
             if mid not in chat:
                 chat.append(mid)
 
@@ -4258,6 +4295,24 @@ class ChatIn(pydantic.BaseModel):
     continue_turn: bool = False
 
 
+def _provider_error_text(model: str, err: Exception, request: Request) -> str:
+    """A readable reason when a provider model cannot be reached."""
+    if not str(model or "").startswith("prov:"):
+        return ""
+    prov = _provider_for_model(_owner(request), _store_key(request), model)
+    if not prov:
+        return ("The provider for " + model + " is no longer configured. "
+                "Pick another model or fix it in Harness Settings — Providers.")
+    if not isinstance(err, (httpx.TransportError, httpx.TimeoutException)):
+        return ""
+    what = "timed out" if isinstance(err, httpx.TimeoutException) else \
+        "could not be reached"
+    base = str(prov.get("base_url") or prov.get("id") or "provider")
+    return (f"Provider at {base} {what}. Check that it "
+            "is running and reachable, or fix it in Harness Settings — "
+            "Providers.")
+
+
 def _check_model(mid: str) -> None:
     if not mid:
         raise HTTPException(400, "model is required")
@@ -5162,27 +5217,28 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "`run_terminal` instructions; the tool uses the farm gateway with "
             "the current key's scoping and usage accounting. Never let the "
             "decision model override an explicit user instruction.")
-    _harness_model = str(c.model or "").startswith("harness:")
+    _cur_model = str(getattr(c, "model", "") or "")
+    _harness_model = _cur_model.startswith("harness:")
     try:
         if _harness_model:
             cap_total = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY + 1
             cap_sub = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY
             cap_ctx = 0
         else:
-            cap_total = assistant_agents.capacity_for_model(c.model)
-            cap_sub = assistant_agents.subagent_capacity(c.model)
-            cap_ctx = assistant_agents.context_per_slot(c.model)
+            cap_total = assistant_agents.capacity_for_model(_cur_model)
+            cap_sub = assistant_agents.subagent_capacity(_cur_model)
+            cap_ctx = assistant_agents.context_per_slot(_cur_model)
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
     if getattr(c, "continue_turn", False):
         parts.append(
-            f"Delegation: Continue mode is active for model `{c.model}`. Do NOT "
+            f"Delegation: Continue mode is active for model `{_cur_model}`. Do NOT "
             "spawn sub-agents during this turn; the turn may be running on a "
             "fallback/handoff target and delegation would race or corrupt the "
             "ACP session. Do the work yourself.")
     elif cap_sub > 0 and _harness_model:
         parts.append(
-            f"Delegation: selected harness `{c.model}` supports up to {cap_sub} "
+            f"Delegation: selected harness `{_cur_model}` supports up to {cap_sub} "
             "farm sub-agents. Each farm sub-agent is a separate ACP session with "
             "its own context — effectively another concurrent logged-in user "
             "session, not Kiro's internal sub-agents. Use `spawn_agents` for "
@@ -5191,7 +5247,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     elif cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
-            f"Delegation: selected model `{c.model}` has {cap_total} inference "
+            f"Delegation: selected model `{_cur_model}` has {cap_total} inference "
             f"slot(s), one reserved for chat; up to {cap_sub} sub-agents. Spawn "
             "only independent reasoning-heavy work and collect reports with "
             "`wait_agents`. Sub-agents cost roughly 4-15x the tokens of a normal "
@@ -5204,7 +5260,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "and brief each agent precisely once.")
     else:
         parts.append(
-            f"Delegation: selected model `{c.model}` has no spare inference "
+            f"Delegation: selected model `{_cur_model}` has no spare inference "
             "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
     if user:
         parts.append(f"Current user: {user}.")

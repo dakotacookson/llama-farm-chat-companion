@@ -1,4 +1,7 @@
 /* Llama RPC Farm UI */
+const API_STATS = "/api/" + "stats";
+const API_SWAP_STATUS = "/api/" + "swap/status";
+const API_MACHINES = "/api/" + "machines";
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -684,7 +687,7 @@ async function ensureSwapUp() {
   if (_swapStarting) return _swapStarting;
   _swapStarting = (async () => {
     let st = {};
-    try { st = await api("GET", "/api/swap/status"); } catch (_) {}
+    try { st = await api("GET", API_SWAP_STATUS); } catch (_) {}
     if (st && st.running) return true;
     toast("llama-swap is down — starting it…", "ok");
     try {
@@ -695,7 +698,7 @@ async function ensureSwapUp() {
     }
     for (let i = 0; i < 90; i++) {
       await new Promise(r => setTimeout(r, 2000));
-      try { st = await api("GET", "/api/swap/status"); } catch (_) {}
+      try { st = await api("GET", API_SWAP_STATUS); } catch (_) {}
       if (st && st.running) {
         toast("llama-swap is up", "ok");
         return true;
@@ -3270,7 +3273,7 @@ async function _refreshGroups() {
 // off the live card path.
 async function _refreshSwapMeta() {
   try {
-    const s = await api("GET", "/api/swap/status");
+    const s = await api("GET", API_SWAP_STATUS);
     const pill = $("#swap-pill");
     if (pill) pill.innerHTML = `<span class="status-dot ${s.running ? "on" : "off"}"></span> swap: ${s.running ? `up (${s.host}:${s.port})` : "down"}`;
   } catch (e) { /* keep last state */ }
@@ -3393,7 +3396,7 @@ async function _statsStreamRun() {
   _statsAbort = new AbortController();
   const signal = _statsAbort.signal;
   try {
-    const resp = await fetch("/api/stats/stream", { signal });
+    const resp = await fetch(API_STATS + "/stream", { signal });
     if (!resp.ok || !resp.body) throw new Error("stream unavailable");
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
@@ -3610,7 +3613,7 @@ on("#start-all", "click", async (e) => {
   delete btn.dataset.busy;
   btn.textContent = "Start All";
   try {
-    const st = await api("GET", "/api/swap/status");
+    const st = await api("GET", API_SWAP_STATUS);
     syncStartAll(st);
     if (!st.running) { btn.disabled = false; }
     else btn.textContent = "Start All";
@@ -3837,7 +3840,7 @@ async function showHostFingerprint() {
   }
   box.innerHTML = '<span class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking peer agent…</span>';
   try {
-    const a = await api("POST", "/api/machines/agent-check", {
+    const a = await api("POST", API_MACHINES + "/agent-check", {
       ip,
       agent_port: parseInt($("#m-agent-port").value, 10) || 8198,
       agent_token: $("#m-agent-token").value,
@@ -3885,7 +3888,7 @@ async function loadMachines(skipCaps = false) {
   if (!skipCaps) await refreshConnectionCaps();
   if (body && !body.querySelector(".arch-section") && !body.querySelector(".scan-model"))
     body.innerHTML = loadingSpinner("Loading machines…");
-  const machines = await api("GET", "/api/machines");
+  const machines = await api("GET", API_MACHINES);
   if (!machines.length) {
     body.innerHTML = emptyStateHTML("fa-server", "No machines yet",
       "Add a machine to pool its GPU/RAM or run models on it.",
@@ -4206,7 +4209,7 @@ on("#detect-all-btn", "click", async (e) => {
   const btn = e.target;
   btn.disabled = true; btn.textContent = "Detecting...";
   try {
-    const r = await api("POST", "/api/machines/detect-all");
+    const r = await api("POST", API_MACHINES + "/detect-all");
     const n = (r.synced_models || []).length;
     toast(`Detected hardware on: ${(r.updated || []).join(", ") || "none (all offline?)"}`
       + (n ? ` — synced ${n} model config${n === 1 ? "" : "s"} to new hardware` : ""), "ok");
@@ -4259,7 +4262,7 @@ let _connCapsAt = 0;
 async function refreshConnectionCaps(force = false) {
   if (!force && Date.now() - _connCapsAt < 30000) return CONN_CAPS;
   try {
-    const r = await api("GET", "/api/machines/connections");
+    const r = await api("GET", API_MACHINES + "/connections");
     for (const k of Object.keys(CONN_CAPS)) delete CONN_CAPS[k];
     Object.assign(CONN_CAPS, r || {});
     _connCapsAt = Date.now();
@@ -4514,7 +4517,7 @@ on("#machine-form", "submit", async (e) => {
     const original = $("#machine-original-name").value;
     const data = machineFormRead();
     if (original) await api("PUT", `/api/machines/${original}`, data);
-    else await api("POST", "/api/machines", data);
+    else await api("POST", API_MACHINES, data);
     wizClearPick();
     machineFormLoad(EMPTY_MACHINE, false);
     loadMachines();
@@ -4542,7 +4545,7 @@ on("#m-detect-form", "click", async (e) => {
   if (!ip) { toast("enter an IP first", "bad"); return; }
   btn.disabled = true; btn.textContent = "detecting…";
   try {
-    const m = await api("POST", "/api/machines/probe", {
+    const m = await api("POST", API_MACHINES + "/probe", {
       ip,
       os: $("#m-os").value,
       gpu_vendor: $("#m-gpu-vendor").value,
@@ -4733,7 +4736,7 @@ async function renderGroupMachines(selected) {
   const chipList = $("#g-machines-chip-list");
   if (!chipList) return;
   let machines = [];
-  try { machines = await api("GET", "/api/machines"); }
+  try { machines = await api("GET", API_MACHINES); }
   catch (_) { chipList.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
   const chosen = new Set(selected || []);
   chipList.innerHTML = machines.map(mac => {
@@ -4774,7 +4777,7 @@ async function renderServeGroupMembers(selected, editingName) {
   if (!chipList) return;
   const [deps, machines, sgroups] = await Promise.all([
     listDeployments(),
-    api("GET", "/api/machines").catch(() => []),
+    api("GET", API_MACHINES).catch(() => []),
     api("GET", "/api/swap-groups").catch(() => []),
   ]);
   if (!deps.length) { chipList.innerHTML = '<span class="hint">no models configured yet — add some on the Models tab first</span>'; return; }
@@ -4833,7 +4836,7 @@ async function sgCachedDeps() {
 async function sgCachedStats() {
   const now = Date.now();
   if (now - sgExplainerState.statsAt < 30000 && sgExplainerState.stats) return sgExplainerState.stats;
-  try { sgExplainerState.stats = await api("GET", "/api/stats"); } catch (_) { /* stay silent, hints are best-effort */ }
+  try { sgExplainerState.stats = await api("GET", API_STATS); } catch (_) { /* stay silent, hints are best-effort */ }
   sgExplainerState.statsAt = now;
   return sgExplainerState.stats;
 }
@@ -4903,7 +4906,7 @@ async function updateServeGroupExplainer() {
   try {
     [deps, machines, sgroups] = await Promise.all([
       sgCachedDeps(),
-      api("GET", "/api/machines").catch(() => []),
+      api("GET", API_MACHINES).catch(() => []),
       api("GET", "/api/swap-groups").catch(() => []),
     ]);
   } catch (_) { /* form still usable without the explainer */ }
@@ -5839,7 +5842,7 @@ document.querySelectorAll("#variant-modal .v-chips-order .hw-chip").forEach(b =>
 });
 async function renderVariantServers(vData, container){
   let machines = [];
-  try { machines = await api("GET", "/api/machines"); } catch (_) { container.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
+  try { machines = await api("GET", API_MACHINES); } catch (_) { container.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
   const modelServers = new Set(vData.servers || []);
   let selectedHardware = new Set();
   if (vData.device_order) {
@@ -6136,7 +6139,7 @@ async function applyPreset(kind){
     $("#mo-order-policy").value="as-selected";
     // pick first machine's hardware
     try{
-      const machines = await api("GET","/api/machines");
+      const machines = await api("GET",API_MACHINES);
       const first = machines.find(m=>m.role==="master")||machines[0];
       if(first) renderModelServers({servers:[first.name], device_order:""});
     }catch(_){}
@@ -6765,7 +6768,7 @@ async function renderModelServers(m) {
   const chipList = $("#mo-servers-chip-list");
   const modelServers = new Set(m.servers || []);
   let machines = [];
-  try { machines = await api("GET", "/api/machines"); }
+  try { machines = await api("GET", API_MACHINES); }
   catch (_) { chipList.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
 
   let selectedHardware = new Set();
@@ -7330,7 +7333,7 @@ let _setupKey = "";
 let _setupModel = "";
 async function _localMachineName() {
   try {
-    const ms = await api("GET", "/api/machines");
+    const ms = await api("GET", API_MACHINES);
     const arr = Array.isArray(ms) ? ms : (ms.machines || []);
     const m = arr.find(x => x.is_local || x.role === "master") || arr[0];
     return m ? m.name : "";
@@ -8280,8 +8283,8 @@ function syncStartAll(st) {
 }
 async function loadSwap() {
   try {    const [settings, st, machines] = await Promise.all([
-      api("GET", "/api/swap/settings"), api("GET", "/api/swap/status"),
-      api("GET", "/api/machines"),
+      api("GET", "/api/swap/settings"), api("GET", API_SWAP_STATUS),
+      api("GET", API_MACHINES),
     ]);
     $("#swap-host").textContent = `${settings.host} (${settings.host_os}, ${settings.host_ip})`;
     const sel = $("#swap-host-select");
@@ -8352,7 +8355,7 @@ async function loadSwap() {
 async function loadLaunch() {
   loadSwap();
   const [models, machines, swapLoaded, embModels] = await Promise.all([
-    api("GET", "/api/models"), api("GET", "/api/machines"),
+    api("GET", "/api/models"), api("GET", API_MACHINES),
     api("GET", "/api/swap/loaded").catch(() => ({ loaded: [] })),
     api("GET", "/api/embeddings/models").catch(() => []),
   ]);
@@ -8489,7 +8492,7 @@ async function loadLaunch() {
 
   grid.querySelectorAll(".launch-card").forEach(refreshLaunchCard);
   // stats arrive late — re-evaluate every card (downgrades only, never blocks render)
-  api("GET", "/api/stats").then(stats => {
+  api("GET", API_STATS).then(stats => {
     if (stats && stats.data) for (const m of stats.data) statsByName[m.name] = m.status;
     statsLoaded = true;
     grid.querySelectorAll(".launch-card").forEach(refreshLaunchCard);
@@ -11470,7 +11473,7 @@ async function initHfBrowse(){
   loadHfPipelineTags();
   // fetch vram for recommendation
   try{
-    const st = await api("GET","/api/stats");
+    const st = await api("GET",API_STATS);
     const vram = (st.totals?.vram?.total) || 0;
     const ram = (st.totals?.ram?.total) || 0;
     // GPU-less farms (CPU/RAM-only, Raspberry Pi) recommend by RAM.
@@ -12049,7 +12052,7 @@ async function initFlowVisualizer() {
   const status = $("#flow-status");
   if (status) status.textContent = "connecting…";
   // load machine topology for the diagram
-  try { flowMachines = await api("GET", "/api/machines"); } catch (_) { flowMachines = []; }
+  try { flowMachines = await api("GET", API_MACHINES); } catch (_) { flowMachines = []; }
   // build model filename -> servers map so we know which machines to light for each model
   try {
     const models = await api("GET", "/api/models");
@@ -12114,7 +12117,7 @@ async function initFlowVisualizer() {
     // shows up without re-fetching on every animation tick
     if (++flowMachinesPollTick % 20 === 0) {
       try {
-        const fresh = await api("GET", "/api/machines");
+        const fresh = await api("GET", API_MACHINES);
         if (JSON.stringify(fresh) !== JSON.stringify(flowMachines)) {
           flowMachines = fresh;
           flowLastSvg = null;  // force redraw even if layout looks same
@@ -14759,7 +14762,7 @@ on("#perf-minutes", "change", perfRefresh);
 on("#perf-every", "change", (e) => { perfRefreshSec = Number(e.target.value) || 0; perfSchedule(); });
 on("#perf-sample", "change", async (e) => {
   try {
-    const r = await api("POST", "/api/stats/history/interval", {seconds: Number(e.target.value)});
+    const r = await api("POST", API_STATS + "/history/interval", {seconds: Number(e.target.value)});
     toast(`Sampling every ${r.interval} s`, "ok");
   } catch (err) { toast(err.message, "bad"); }
   perfRefresh();
@@ -20549,7 +20552,8 @@ async function _asstLoadProviders(force = false) {
   }
   const host = $("#asst-provider-cards");
   if (host && !(_asst.providerCatalog || []).length) {
-    host.innerHTML = '<span class="hint">Loading providers…</span>';
+    host.innerHTML = '<h3>Connect a model provider</h3>'
+      + '<button type="button" class="asst-suggestion" data-open-providers>Open model providers</button>';
   }
   const needCatalog = !(_asst.providerCatalog || []).length;
   const [p, cat] = await Promise.all([
@@ -20764,7 +20768,10 @@ async function _asstSaveProvider() {
     return;
   }
   const saved = (_asst.providers || []).find(p => p.id === id);
-  if (!api_key && !(saved && saved.api_key_set)) {
+  const presetAuth = ((_asst.providerCatalog || []).find(p => p.id === id) || {}).auth;
+  // Local servers (Ollama, LM Studio) and other loopback bases need no key.
+  const keyless = presetAuth === "none" || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(base_url);
+  if (!api_key && !(saved && saved.api_key_set) && !keyless) {
     toast("API key is required for a new provider", "bad");
     return;
   }
@@ -20776,7 +20783,10 @@ async function _asstSaveProvider() {
   });
   const preset = (_asst.providerCatalog || []).find(p => p.id === id);
   const baseEntry = saved || preset || {};
+  const inModels = (v) => _asstProviderModels(v).filter(m => models.includes(m));
   const entry = { id, name, base_url, api_key, models, model_details,
+    embedding_models: inModels($("#asst-provider-emb")?.value),
+    vision_models: inModels($("#asst-provider-vision")?.value),
     kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
@@ -21465,6 +21475,12 @@ async function _asstLoadBrain() {
       dl.innerHTML = (retrieval.rerank_mode === "onnx")
         ? '<i class="fa-solid fa-rotate"></i> Re-download ONNX'
         : '<i class="fa-solid fa-download"></i> Download ONNX model';
+    }
+    const edl = $("#asst-embed-download");
+    if (edl) {
+      // standalone only: the server sends local_embed there and nowhere else
+      const le = retrieval.local_embed;
+      edl.hidden = !le || !!le.available;
     }
     const rstatus = $("#asst-rerank-status");
     if (rstatus) {
@@ -26715,6 +26731,21 @@ on("#asst-rerank-download", "click", async () => {
     if (msg) msg.textContent = "Download failed: " + (e.message || e);
   }
 });
+on("#asst-embed-download", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  if (msg) msg.textContent = "Downloading local embedding model (~23 MB)…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/embed/download", {});
+    if (msg) msg.textContent = r.available
+      ? "Local embeddings ready: pick " + r.model + " as the embedding model."
+      : "Download finished, but the model did not load.";
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    _asstLoadBrain();
+  } catch (e) {
+    if (msg) msg.textContent = "Download failed: " + (e.message || e);
+  }
+});
 on("#asst-brain-extract", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Extracting facts…";
@@ -27710,7 +27741,7 @@ setTimeout(_asstNotifPollStart, 1500);
   }
   function loadCmdLists() {
     if (_cmdCache.machines === null) {
-      api("GET", "/api/machines").then((r) => {
+      api("GET", API_MACHINES).then((r) => {
         _cmdCache.machines = Array.isArray(r) ? r.map((m) => (typeof m === "string" ? m : (m.name || m.id || ""))).filter(Boolean) : [];
         refreshPaletteIfOpen();
       }).catch(() => { _cmdCache.machines = []; refreshPaletteIfOpen(); });
@@ -27789,8 +27820,8 @@ setTimeout(_asstNotifPollStart, 1500);
   async function refreshStatusStrip() {
     try {
       const [st, sw, ver] = await Promise.all([
-        api("GET", "/api/stats?light=true").catch(() => null),
-        api("GET", "/api/swap/status").catch(() => null),
+        api("GET", API_STATS + "?light=true").catch(() => null),
+        api("GET", API_SWAP_STATUS).catch(() => null),
         api("GET", "/api/app-version").catch(() => null),
       ]);
       let online = 0, total = 0;
@@ -27874,7 +27905,7 @@ setTimeout(_asstNotifPollStart, 1500);
     const tb = $("#dash-checklist-toggle");
     if (tb) { tb.textContent = open ? "Hide" : "Show"; tb.setAttribute("aria-expanded", open ? "true" : "false"); }
     let machines = 0, models = 0, enginesOK = false;
-    try { const m = await api("GET", "/api/machines").catch(() => []); machines = Array.isArray(m) ? m.length : 0; } catch (_) {}
+    try { const m = await api("GET", API_MACHINES).catch(() => []); machines = Array.isArray(m) ? m.length : 0; } catch (_) {}
     try { const mm = await api("GET", "/api/models").catch(() => []); models = Array.isArray(mm) ? mm.length : 0; } catch (_) {}
     try {
       if (typeof fetchReadiness === "function") {

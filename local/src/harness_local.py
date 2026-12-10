@@ -72,7 +72,10 @@ DEFINITIONS = {
 }
 
 _ENV_ALLOW = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
-              "TMPDIR", "TERM", "TZ"}
+              "TMPDIR", "TERM", "TZ",
+              "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+              "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+              "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP"}
 _ENV_PREFIX = ("LC_", "XDG_")
 
 
@@ -207,11 +210,12 @@ def child_env(exe: str) -> dict:
     return env
 
 
-def farm_mcp_server(key: str, port: str = "8198", chat_id: str = "") -> list:
+def farm_mcp_server(key: str, port: str = "", chat_id: str = "") -> list:
     """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only).
 
     `chat_id` is stamped as X-Farm-Chat so boards/sub-agents the ACP agent
     creates can be tied to, and cascade-deleted with, that chat."""
+    port = str(port or os.environ.get("FARM_ADDONS_HTTP_PORT") or "8198")
     key = str(key or "").strip()
     if not key:
         return []

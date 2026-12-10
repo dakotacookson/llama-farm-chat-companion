@@ -296,6 +296,7 @@ type providerForm struct {
 	Preset       bool
 	Internal     bool
 	InternalBase string
+	Kind         string
 }
 
 type commandSpec struct {
@@ -7199,15 +7200,16 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	name, base, key, models := "", "", "", ""
 	editID := ""
 	internal := false
+	kind := ""
 	if existing != nil {
 		editID = fmt.Sprint(existing["id"])
 		name = fmt.Sprint(existing["name"])
 		base = fmt.Sprint(existing["base_url"])
-		internal, _ = existing["internal"].(bool)
-		label := strings.ToLower(editID + " " + name)
-		if strings.Contains(label, "anthropic") || strings.Contains(label, "claude") {
+		kind = fmt.Sprint(existing["kind"])
+		if kind == "anthropic" {
 			internal = true
 		}
+		internal, _ = existing["internal"].(bool)
 		models = ""
 		if raw, ok := existing["models"].([]any); ok {
 			parts := make([]string, 0, len(raw))
@@ -7241,7 +7243,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		title = name
 	}
 	f := &providerForm{Fields: fields, Title: title, EditID: editID,
-		Internal: internal, InternalBase: base}
+		Internal: internal, InternalBase: base, Kind: kind}
 	if base != "" {
 		f.Focus = 3
 	}
@@ -7330,23 +7332,28 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			return errMsg{err}
 		}
 		next := make([]map[string]any, 0, len(out.Providers)+1)
-		entry := map[string]any{
-			"id": id, "name": name, "base_url": base, "api_key": key,
-			"models": models,
-		}
+		var rec map[string]any
 		for _, p := range out.Providers {
-			if fmt.Sprint(p["id"]) != id {
-				next = append(next, p)
+			if fmt.Sprint(p["id"]) == id {
+				rec = p
 				continue
 			}
-			// keep the GUI-set roles (embedding/vision) when editing here
-			for _, k := range []string{"embedding_models", "vision_models"} {
-				if v, ok := p[k]; ok {
-					entry[k] = v
-				}
-			}
+			next = append(next, p)
 		}
-		next = append(next, entry)
+		if rec == nil {
+			rec = map[string]any{"id": id}
+		}
+		rec["name"] = name
+		rec["base_url"] = base
+		rec["api_key"] = key
+		rec["models"] = models
+		if f.Kind != "" {
+			rec["kind"] = f.Kind
+		}
+		if f.Internal {
+			rec["internal"] = true
+		}
+		next = append(next, rec)
 		if err := m.client.Put(ctx, "/api/assistant/providers",
 			map[string]any{"providers": next}, nil); err != nil {
 			return errMsg{err}

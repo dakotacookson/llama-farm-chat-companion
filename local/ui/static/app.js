@@ -13660,7 +13660,6 @@ async function asstSend(opts = {}) {
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
     system_prompt: $("#asst-system")?.value || "",
-    code_mode: !!$("#asst-code-mode")?.checked,
     images,
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
@@ -15446,7 +15445,6 @@ function _asstCollectSettings() {
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
     system_prompt: v("#asst-system") || "",
-    code_mode: !!$("#asst-code-mode")?.checked,
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
     prompts: _asstSelectedPrompts(),
@@ -15517,7 +15515,6 @@ function _asstApplySettings(s) {
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
-  if (s.code_mode != null && $("#asst-code-mode")) $("#asst-code-mode").checked = !!s.code_mode;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);

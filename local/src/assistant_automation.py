@@ -400,6 +400,7 @@ async def _run_agent(job: dict, key: str, agent_id: str = "") -> str:
         "chat_id": "",
         "max_rounds": _rounds,
         "max_tokens": int(job.get("max_tokens") or 0),
+        "no_continue": True,
     }
     base = _resolve_base(job)
     jid = str(job.get("id") or "")

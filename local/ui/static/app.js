@@ -16563,3 +16563,120 @@ document.addEventListener("click", async (e) => {
   row.hidden = false;
   document.getElementById("asst-mode-farm")?.addEventListener("click", () => sw("farm"));
 })();
+
+/* ---------- Continue mode (local Harness settings) ---------- */
+(function () {
+  const st = { order: [], chat: [], enabled: false, loaded: false };
+  const q = (x) => document.querySelector(x);
+  const esc = (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const label = (v) => {
+    try { if (typeof _asstModelDisplayLabel === "function") return _asstModelDisplayLabel(v); } catch (_) {}
+    return v;
+  };
+  const group = (v) => {
+    v = String(v || "");
+    if (v.startsWith("ollama:")) return "Ollama Cloud";
+    if (v.startsWith("prov:")) {
+      const pid = v.slice(5).split(":")[0];
+      try { if (typeof _asstProviderLabel === "function") return _asstProviderLabel(pid); } catch (_) {}
+      return "Providers";
+    }
+    return "Local";
+  };
+  function opts(cur) {
+    const seen = new Set(), groups = new Map();
+    for (const v of (st.chat || [])) {
+      if (String(v).startsWith("harness:")) continue;
+      seen.add(v);
+      const k = group(v);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(v);
+    }
+    let html = '<option value="">(select model)</option>';
+    for (const [k, arr] of groups) {
+      html += '<optgroup label="' + esc(k) + '">';
+      for (const v of arr) {
+        html += '<option value="' + esc(v) + '"' + (v === cur ? " selected" : "") +
+          ">" + esc(label(v)) + "</option>";
+      }
+      html += "</optgroup>";
+    }
+    if (cur && !seen.has(cur)) {
+      html += '<option value="' + esc(cur) + '" selected>' + esc(cur) + " · unavailable</option>";
+    }
+    return html;
+  }
+  function render() {
+    const box = q("#lcm-list"); if (!box) return;
+    if (!st.order.length) {
+      box.innerHTML = '<p class="hint" style="margin:0">No fallbacks yet.</p>';
+      return;
+    }
+    box.innerHTML = st.order.map((v, i) =>
+      '<div class="row" style="align-items:center; gap:6px">' +
+        '<span class="hint" style="width:20px; text-align:right">' + (i + 1) + '</span>' +
+        '<select class="lcm-sel" style="flex:1" data-i="' + i + '">' + opts(v) + '</select>' +
+        '<button type="button" class="small lcm-up" data-i="' + i + '" title="Up" ' + (i === 0 ? "disabled" : "") + '>↑</button>' +
+        '<button type="button" class="small lcm-down" data-i="' + i + '" title="Down" ' + (i === st.order.length - 1 ? "disabled" : "") + '>↓</button>' +
+        '<button type="button" class="small danger lcm-del" data-i="' + i + '" title="Remove">✕</button>' +
+      "</div>").join("");
+  }
+  async function load() {
+    try {
+      const [sr, cfg] = await Promise.all([
+        api("GET", "/api/assistant/settings"),
+        api("GET", "/api/assistant/config"),
+      ]);
+      const s = (sr && sr.settings) || {};
+      st.chat = (cfg && cfg.chat) || [];
+      st.order = Array.isArray(s.continue_order) ? s.continue_order.slice() : [];
+      st.enabled = !!s.continue_mode;
+      st.loaded = true;
+      const en = q("#lcm-enabled"); if (en) en.checked = st.enabled;
+      render();
+    } catch (e) { /* ignore until logged in */ }
+  }
+  async function save() {
+    const en = q("#lcm-enabled");
+    st.enabled = !!(en && en.checked);
+    try {
+      await api("POST", "/api/assistant/settings",
+        { settings: { continue_mode: st.enabled, continue_order: st.order } });
+      const s = q("#lcm-status");
+      if (s) { s.textContent = "Saved"; setTimeout(() => { s.textContent = ""; }, 1500); }
+    } catch (e) {
+      const s = q("#lcm-status");
+      if (s) s.textContent = "Save failed: " + (e && e.message ? e.message : e);
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest && ev.target.closest("#lcm-add")) {
+      st.order.push(""); render(); return;
+    }
+    if (ev.target.closest && ev.target.closest("#lcm-save")) { save(); return; }
+    const up = ev.target.closest && ev.target.closest("#lcm-list .lcm-up");
+    const dn = ev.target.closest && ev.target.closest("#lcm-list .lcm-down");
+    const del = ev.target.closest && ev.target.closest("#lcm-list .lcm-del");
+    if (up || dn) {
+      const i = parseInt((up || dn).dataset.i, 10);
+      const j = up ? i - 1 : i + 1;
+      if (j >= 0 && j < st.order.length) {
+        const t = st.order[i]; st.order[i] = st.order[j]; st.order[j] = t; render();
+      }
+    } else if (del) {
+      st.order.splice(parseInt(del.dataset.i, 10), 1); render();
+    }
+  });
+  document.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("lcm-sel")) {
+      st.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+    } else if (ev.target && ev.target.id === "lcm-enabled") {
+      save();
+    }
+  });
+  try { load(); } catch (_) {}
+  setTimeout(load, 1200);
+})();
+

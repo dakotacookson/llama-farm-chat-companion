@@ -64,9 +64,10 @@ def test_unusable_keychain_falls_back_to_the_file(tmp_path, monkeypatch):
     p, r, w, rm = _io(tmp_path)
     key, where = V.resolve("acct", r, w, rm, lambda: "K", FakeKC(broken=True))
     assert (key, where) in (("K", "file"), ("K", "dpapi-file"))
-    assert p.read_text().strip() == "K"
+    if os.name != "nt":
+        assert p.read_text().strip() == "K"
     key, where = V.resolve("acct", r, w, rm, lambda: "Z", None)
-    assert (key, where) == ("K", "file")
+    assert key == "K" and where in ("file", "dpapi-file")
 
 
 def test_keychain_can_be_turned_off(monkeypatch):

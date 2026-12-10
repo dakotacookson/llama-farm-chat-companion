@@ -146,67 +146,62 @@ for _mpath in ("/mcp", "/mcp/"):
 
 @app.on_event("startup")
 async def _start_farm_addons():
-    def _step(name):
-        print(f"[startup] {name}", flush=True)
-    _step("farm-addons")
-    try:
-        import farm_addons
-        await farm_addons.startup()
-    except Exception as e:
-        print(f"[farm-addons] startup failed: {e}", flush=True)
-    _step("memory-reindex")
-    try:  # documents/brain waiting for (re)embedding (e.g. new embedder)
-        import memory_reindex
-        memory_reindex.start_if_needed()
-    except Exception as e:
-        print(f"[memory-reindex] startup failed: {e}", flush=True)
-    _step("plain-http")
-    try:
-        await _plain_cfg.start()
-    except Exception as e:
-        print(f"[farm-addons-http] startup failed: {e}", flush=True)
-    _step("automation")
-    try:
-        import assistant_automation
-        await assistant_automation.start()
-    except Exception as e:
-        print(f"[automation] startup failed: {e}", flush=True)
-    _step("board-scheduler")
-    try:
-        import assistant_board_scheduler
-        assistant_board_scheduler.start()
-    except Exception as e:
-        print(f"[board-scheduler] startup failed: {e}", flush=True)
-    _step("local-omni")
-    try:  # standalone: bring Local Omni back if the user had it on
-        if standalone.enabled():
-            from farm_addons import local_omni
-            local_omni.autostart()
-    except Exception as e:
-        print(f"[local-omni] startup failed: {e}", flush=True)
-    _step("qdrant")
-    try:  # the native Qdrant (runtime folder), off the event loop
-        from farm_addons import qdrant_native
-        if qdrant_native.installed():
-            asyncio.get_running_loop().run_in_executor(None, qdrant_native.start)
-    except Exception as e:  # noqa: BLE001
-        print(f"[qdrant] startup failed: {e}", flush=True)
-    _step("chief")
-    try:
-        import assistant_chief
-        assistant_chief.start()
-    except Exception as e:
-        print(f"[chief] startup failed: {e}", flush=True)
-    try:
-        from farm_addons import memory_code
-        memory_code.start_autoindex_watch(60)
-    except Exception as e:
-        print(f"[autoindex] startup failed: {e}", flush=True)
-    _step("done")
+    global _APP_READY
+    import asyncio as _aio
+
+    async def _bg(name, fn):
+        import time as _t
+        t0 = _t.monotonic()
+        try:
+            r = fn()
+            if _aio.iscoroutine(r):
+                await r
+            print(f"[startup] {name} {_t.monotonic() - t0:.1f}s", flush=True)
+        except Exception as e:
+            print(f"[startup] {name} failed: {e}", flush=True)
+
+    if not _STARTUP_TASKS:
+        def _farm():
+            import farm_addons
+            return farm_addons.startup()
+        def _plain():
+            return _plain_cfg.start()
+        def _automation():
+            import assistant_automation
+            return assistant_automation.start()
+        def _board():
+            import assistant_board_scheduler
+            assistant_board_scheduler.start()
+        def _chief():
+            import assistant_chief
+            assistant_chief.start()
+        def _autoindex():
+            from farm_addons import memory_code
+            memory_code.start_autoindex_watch(60)
+        for name, fn in (("farm-addons", _farm), ("farm-addons-http", _plain),
+                         ("automation", _automation),
+                         ("board-scheduler", _board), ("chief", _chief),
+                         ("autoindex", _autoindex)):
+            _STARTUP_TASKS.append(_aio.create_task(_bg(name, fn)))
+    _APP_READY = True
 
 
 @app.on_event("shutdown")
 async def _stop_farm_addons():
+    import asyncio as _aio
+    global _APP_READY
+    _APP_READY = False
+    for t in list(_STARTUP_TASKS):
+        try:
+            t.cancel()
+        except Exception:
+            pass
+    if _STARTUP_TASKS:
+        try:
+            await _aio.gather(*_STARTUP_TASKS, return_exceptions=True)
+        except Exception:
+            pass
+    _STARTUP_TASKS.clear()
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.stop()
@@ -223,22 +218,22 @@ async def _stop_farm_addons():
     except Exception:
         pass
     try:
-        await _plain_cfg.stop()
+        await _aio.wait_for(_plain_cfg.stop(), timeout=8)
     except Exception as e:
         print(f"[farm-addons-http] shutdown failed: {e}")
     try:
         from routes import assistant as _A
-        await _A.close_local_acp()
+        await _aio.wait_for(_A.close_local_acp(), timeout=8)
     except Exception as e:
         print(f"[assistant] ACP shutdown failed: {e}")
     try:
         import farm_addons
-        await farm_addons.shutdown()
+        await _aio.wait_for(farm_addons.shutdown(), timeout=8)
     except Exception as e:
         print(f"[farm-addons] shutdown failed: {e}")
     try:
         import assistant_automation
-        await assistant_automation.stop()
+        await _aio.wait_for(assistant_automation.stop(), timeout=8)
     except Exception as e:
         print(f"[automation] shutdown failed: {e}")
     try:
@@ -458,10 +453,19 @@ def _asset_version():
     return f"{mt}-{_DAEMON_BOOT}"
 
 
+_APP_READY = False
+_STARTUP_TASKS: list = []
+
+
 @app.get("/health")
 async def _app_health():
-    """Unauthenticated readiness probe (used by the reconnect overlay/SW)."""
-    return JSONResponse({"ok": True})
+    """Unauthenticated readiness probe (used by the reconnect overlay/SW).
+
+    ``ready`` flips true once the app can serve; heavy services start in the
+    background so a restart does not hide the UI behind a long boot.
+    """
+    return JSONResponse({"ok": True, "ready": bool(_APP_READY)},
+                        status_code=200 if _APP_READY else 503)
 
 
 @app.get("/sw.js")

@@ -8,8 +8,68 @@ import os
 import sys
 import tempfile
 import time
+import atexit
+import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+_BOOT_START = time.time()
+_BOOT_ID = str(int(_BOOT_START))
+_RLOG_PATH = os.path.join(data_dir(), "config", "restart.log")
+
+
+def _rlog(msg: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(_RLOG_PATH), exist_ok=True)
+        with open(_RLOG_PATH, "a", encoding="utf-8") as f:
+            f.write("%s [pid %s] %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), os.getpid(), msg))
+    except Exception:
+        pass
+
+
+def _parent_cmdline() -> str:
+    try:
+        with open("/proc/%d/cmdline" % os.getppid(), "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(
+                "utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def _boot_note() -> None:
+    path = os.path.join(data_dir(), "config", "last_boot")
+    prev = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    prev[k.strip()] = v.strip()
+    except Exception:
+        prev = {}
+    gap = ""
+    try:
+        if prev.get("start"):
+            gap = " gap=%.1fs" % (_BOOT_START - float(prev["start"]))
+            if _BOOT_START - float(prev["start"]) < 20:
+                gap += " WARNING quick restart"
+    except Exception:
+        pass
+    _rlog("[boot] start pid=%d ppid=%d parent=%r argv=%r cwd=%r boot=%s%s" % (
+        os.getpid(), os.getppid(), _parent_cmdline(), sys.argv,
+        os.getcwd(), _BOOT_ID, gap))
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("start=%.3f\nready=0\npid=%d\nboot=%s\n" % (
+                _BOOT_START, os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
+
+
+_boot_note()
+atexit.register(lambda: _rlog("[exit] pid=%d uptime=%.1fs" % (
+    os.getpid(), time.time() - _BOOT_START)))
 
 # Load per-install runtime.env BEFORE access/gateway modules read their
 # module-level security constants. Frozen builds use the platform data dir,
@@ -19,7 +79,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # again after runtime.env so a file in the data dir can never re-expose it.
 import standalone
 standalone.prepare_env()
-from runtime_paths import load_runtime_env
+from runtime_paths import load_runtime_env, data_dir
 load_runtime_env()
 standalone.prepare_env()
 
@@ -156,9 +216,12 @@ async def _start_farm_addons():
             r = fn()
             if _aio.iscoroutine(r):
                 await r
-            print(f"[startup] {name} {_t.monotonic() - t0:.1f}s", flush=True)
+            dt = _t.monotonic() - t0
+            print(f"[startup] {name} {dt:.1f}s", flush=True)
+            _rlog("[startup] %s done %.1fs" % (name, dt))
         except Exception as e:
             print(f"[startup] {name} failed: {e}", flush=True)
+            _rlog("[startup] %s failed: %s" % (name, e))
 
     if not _STARTUP_TASKS:
         def _farm():
@@ -184,12 +247,22 @@ async def _start_farm_addons():
                          ("autoindex", _autoindex)):
             _STARTUP_TASKS.append(_aio.create_task(_bg(name, fn)))
     _APP_READY = True
+    _rlog("[boot] ready after %.2fs" % (time.time() - _BOOT_START))
+    try:
+        with open(os.path.join(data_dir(), "config", "last_boot"), "w",
+                  encoding="utf-8") as f:
+            f.write("start=%.3f\nready=%.3f\npid=%d\nboot=%s\n" % (
+                _BOOT_START, time.time(), os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
 
 
 @app.on_event("shutdown")
 async def _stop_farm_addons():
     import asyncio as _aio
     global _APP_READY
+    _SHUTDOWN_T0 = time.time()
+    _rlog("[shutdown] begin pid=%d" % os.getpid())
     _APP_READY = False
     for t in list(_STARTUP_TASKS):
         try:
@@ -454,7 +527,36 @@ def _asset_version():
 
 
 _APP_READY = False
+_HEALTH_LAST = None
 _STARTUP_TASKS: list = []
+
+
+@app.post("/client-log")
+async def _client_log(request: Request):
+    """Collect browser-side reconnect diagnostics (same-origin, size-capped)."""
+    try:
+        body = await request.body()
+        if not body or len(body) > 65536:
+            return {"ok": False}
+        path = os.path.join(data_dir(), "config", "client.log")
+        try:
+            if os.path.getsize(path) > 2_000_000:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        ip = ""
+        try:
+            ip = (request.client.host if request.client else "") or ""
+        except Exception:
+            pass
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s ip=%s ua=%r %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), ip,
+                (request.headers.get("user-agent") or "")[:120],
+                body.decode("utf-8", "replace")[:60000]))
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
 
 
 @app.get("/health")
@@ -464,7 +566,12 @@ async def _app_health():
     ``ready`` flips true once the app can serve; heavy services start in the
     background so a restart does not hide the UI behind a long boot.
     """
-    return JSONResponse({"ok": True, "ready": bool(_APP_READY)},
+    global _HEALTH_LAST
+    if _HEALTH_LAST != _APP_READY:
+        _rlog("[health] ready=%s" % _APP_READY)
+        _HEALTH_LAST = _APP_READY
+    return JSONResponse({"ok": True, "ready": bool(_APP_READY),
+                         "pid": os.getpid(), "boot": _BOOT_ID},
                         status_code=200 if _APP_READY else 503)
 
 

@@ -1211,6 +1211,34 @@ if (Date.now() - _farmReloadedAt < 20000) {
   // instead of flashing the overlay on the first failed fetch.
   _farmBootQuietUntil = Math.max(_farmBootQuietUntil, Date.now() + 12000);
 }
+let _farmLastFail = null;
+function _farmDiag(event, data) {
+  try {
+    const item = {
+      event: String(event || "event"), at: Date.now(),
+      perf: Math.round(performance.now()),
+      href: location.pathname,
+      sinceReload: _farmReloadedAt ? (Date.now() - _farmReloadedAt) : null,
+      sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+      vis: document.visibilityState, readyState: document.readyState,
+      lastFail: _farmLastFail, data: data || null,
+    };
+    const body = JSON.stringify(item);
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/client-log",
+        new Blob([body], { type: "application/json" }));
+      return;
+    }
+    fetch("/client-log", { method: "POST", body,
+      headers: { "content-type": "application/json" }, keepalive: true })
+      .catch(() => {});
+  } catch (_) {}
+}
+try {
+  const nav = (performance.getEntriesByType &&
+    performance.getEntriesByType("navigation")[0]) || {};
+  _farmDiag("boot", { navType: nav.type || "", reloadedAt: _farmReloadedAt || 0 });
+} catch (_) {}
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
@@ -1270,6 +1298,7 @@ function _farmShowReconnect(opts) {
   document.body.appendChild(el);
   _farmReconnectEl = el;
   _farmReconnectAt = Date.now();
+  _farmDiag("overlay_show", { opts: opts, at: _farmReconnectAt });
   const restarting = !!opts.restarting;
   let sawDown = false, upStreak = 0;
   const tick = async () => {
@@ -1281,13 +1310,14 @@ function _farmShowReconnect(opts) {
       const ready = !(data && data.ready === false);
       up = !!(r && (r.ok || r.status < 500) && ready);
     } catch (_) { up = false; }
+    _farmDiag("health_poll", { up: up, streak: upStreak,
+      elapsed: Date.now() - _farmReconnectAt });
     if (up) {
       upStreak++;
       // Require two consecutive healthy polls: one can catch uvicorn mid-boot
       // and reload straight back into a starting process (a second overlay).
       // For a restart, also wait until the old process actually died.
-      if (upStreak >= 3 &&
-          (!restarting || sawDown || Date.now() - _farmReconnectAt > 7000)) {
+      if (upStreak >= 3 && (!restarting || sawDown)) {
         // Drop the service worker for this one navigation: its offline
         // "starting" page would otherwise race the reload and show a second
         // reconnect screen. The reloaded page re-registers it immediately.
@@ -1295,6 +1325,8 @@ function _farmShowReconnect(opts) {
           const regs = await navigator.serviceWorker?.getRegistrations?.();
           await Promise.all((regs || []).map(r => r.unregister()));
         } catch (_) {}
+        _farmDiag("overlay_reload", { upStreak: upStreak,
+          elapsed: Date.now() - _farmReconnectAt });
         try { sessionStorage.setItem("farm_reloaded_at", String(Date.now())); } catch (_) {}
         location.reload(); return;
       }
@@ -1337,6 +1369,7 @@ function _farmScheduleReconnect() {
       ok = r.status < 500 && !(data && data.ready === false);
     } catch (_) { ok = false; }
     finally { clearTimeout(t); }
+    _farmDiag("probe", { ok: ok, ms: Math.round(performance.now()) });
     if (!ok) _farmShowReconnect();
   }, 1200);
 }
@@ -1360,6 +1393,11 @@ try {
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
+  try {
+    _farmDiag("ui_error", { name: String((e && e.name) || ""),
+      message: String((e && e.message) || e || "").slice(0, 500),
+      stack: String((e && e.stack) || "").slice(0, 1500) });
+  } catch (_) {}
   if (_isNetworkError(e)) {
     if (!_farmSwitching()) _farmScheduleReconnect();
     return;
@@ -7703,6 +7741,10 @@ window.renderMarkdown = renderMarkdown;
 window.renderMarkdownBlock = renderMarkdownBlock;
 
 function _asstSetStatus(msg, cls) {
+  if (msg === "ready" && !window.__farmReadyLogged) {
+    window.__farmReadyLogged = true;
+    try { _farmDiag("app_ready", { perf: Math.round(performance.now()) }); } catch (_) {}
+  }
   const el = $("#asst-status");
   if (!el) return;
   el.textContent = msg;
@@ -8225,6 +8267,7 @@ function _asstRenderDesktopState(c) {
 
 async function _asstSelectHarness(id) {
   window._farmSwitchGuardUntil = Date.now() + 8000;
+  _farmDiag("switch_backend", { to: id, from: (_asst.cfg || {}).terminal_target });
   const cfg = _asst.cfg || (_asst.cfg = {});
   if (_isStandalone()) {
     const target = id === "sandbox" ? "sandbox" : "farm";
@@ -8293,6 +8336,8 @@ async function _asstSelectHarness(id) {
     } catch (_) {}
   } finally {
     window._farmSwitchGuardUntil = Date.now() + 4000;
+    _farmDiag("switch_backend_done", { target: id,
+      now: (_asst.cfg || {}).terminal_target });
   }
 }
 

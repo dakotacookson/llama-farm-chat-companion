@@ -8331,9 +8331,17 @@ async function _asstDesktopGitStatus() {
         `<code>${escHtml(f.status)}</code> ${escHtml(f.path)}`).join("<br>")
         : "<br>No changes."));
   } catch (e) {
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+      if (r && r.output != null) {
+        _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output)}</pre>`);
+        return;
+      }
+    } catch (_) {}
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git status failed: " + escHtml(m));
   }
 }
@@ -8344,13 +8352,47 @@ async function _asstDesktopGitDiff() {
     const d = await api("GET", "/api/assistant/desktop/git/diff");
     _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(d.diff || "(no diff)")}</pre>`);
   } catch (e) {
+    try {
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+      if (r && r.output != null) {
+        _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
+        return;
+      }
+    } catch (_) {}
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git diff failed: " + escHtml(m));
   }
 }
 
+async function _asstIndexStatus() {
+  const el = $("#asst-index-status");
+  if (!el) return;
+  try {
+    const r = await api("GET", "/api/assistant/repo/index/status");
+    const a = (r && r.active) || {};
+    el.textContent = a.collection
+      ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
+      : "code index: not built for this machine";
+  } catch (_) { el.textContent = ""; }
+}
+async function _asstCodeIndex() {
+  _asstIndexStatus();
+  _asstDesktopPanel("Indexing this workspace…");
+  try {
+    const r = await api("POST", "/api/assistant/repo/index", {
+      chat_id: _asst.activeChatMeta?.id || "",
+    });
+    const entry = (r && r.code_index) || {};
+    _asstDesktopPanel("Indexed " + (entry.files || 0) + " files into " +
+      escHtml(entry.collection || "the code lane") + ".");
+    _asstIndexStatus();
+  } catch (e) {
+    _asstDesktopPanel("Index failed: " + escHtml(String(e.message || e)));
+  }
+}
 async function _asstDesktopBrowse(path = "") {
   const old = $("#asst-fs-modal");
   if (old) old.remove();
@@ -8975,8 +9017,12 @@ on("#asst-harness-cards", "keydown", (e) => {
   const card = e.target.closest("[data-harness-id]");
   if (card) { e.preventDefault(); _asstSelectHarness(card.dataset.harnessId); }
 });
+on("#asst-code-index", "click", _asstCodeIndex);
+document.querySelectorAll('[data-asst-side="desktop"]').forEach(b =>
+  b.addEventListener("click", () => setTimeout(_asstIndexStatus, 200)));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
 on("#asst-git-diff", "click", _asstDesktopGitDiff);
+on("#asst-repo-auto", "change", () => _asstScheduleSave(true));
 on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
 on("#asst-desktop-panel", "click", (e) => {
   const dir = e.target.closest("[data-asst-browse]");
@@ -14874,7 +14920,7 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
-  if (sec === "desktop") { try { _asstRepoPaint(); } catch (_) {} }
+
   if (sec === "local") { try { _asstLoadLocal(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
@@ -15531,6 +15577,7 @@ function _asstCollectSettings() {
     parallel_tools: (v("#asst-parallel-tools") || "auto"),
     prompt_cache: (v("#asst-prompt-cache") || "auto"),
     strict_tools: !!$("#asst-strict-tools")?.checked,
+    auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
@@ -15614,6 +15661,7 @@ function _asstApplySettings(s) {
   if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
   if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
+  if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);

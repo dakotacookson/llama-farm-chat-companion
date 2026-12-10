@@ -16693,9 +16693,14 @@ document.addEventListener("click", async (e) => {
       if (s) s.textContent = "Save failed: " + (e && e.message ? e.message : e);
     }
   }
+  let lcmSaveTimer = 0;
+  function lcmAutoSave() {
+    clearTimeout(lcmSaveTimer);
+    lcmSaveTimer = setTimeout(() => { save(); }, 400);
+  }
   document.addEventListener("click", (ev) => {
     if (ev.target.closest && ev.target.closest("#lcm-add")) {
-      st.order.push(""); render(); return;
+      st.order.push(""); render(); lcmAutoSave(); return;
     }
     if (ev.target.closest && ev.target.closest("#lcm-save")) { save(); return; }
     const up = ev.target.closest && ev.target.closest("#lcm-list .lcm-up");
@@ -16705,15 +16710,16 @@ document.addEventListener("click", async (e) => {
       const i = parseInt((up || dn).dataset.i, 10);
       const j = up ? i - 1 : i + 1;
       if (j >= 0 && j < st.order.length) {
-        const t = st.order[i]; st.order[i] = st.order[j]; st.order[j] = t; render();
+        const t = st.order[i]; st.order[i] = st.order[j]; st.order[j] = t; render(); lcmAutoSave();
       }
     } else if (del) {
-      st.order.splice(parseInt(del.dataset.i, 10), 1); render();
+      st.order.splice(parseInt(del.dataset.i, 10), 1); render(); lcmAutoSave();
     }
   });
   document.addEventListener("change", (ev) => {
     if (ev.target && ev.target.classList && ev.target.classList.contains("lcm-sel")) {
       st.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+      lcmAutoSave();
     } else if (ev.target && ev.target.id === "lcm-enabled") {
       save();
     }

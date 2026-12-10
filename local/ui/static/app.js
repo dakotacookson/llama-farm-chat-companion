@@ -1384,7 +1384,11 @@ try {
       // cross-origin fetch (a catalog, a model host) must not
       let same = true;
       try { same = new URL(String((args[0] && args[0].url) || args[0]), location.href).origin === location.origin; } catch (_) {}
-      if (same && _isNetworkError(e)) _farmScheduleReconnect();
+      const u = String((args[0] && (args[0].url || args[0])) || "");
+      const isStream = /\/stream(\?|$)/.test(u) || u.indexOf("/ws/") >= 0;
+      if (same && !isStream && _isNetworkError(e) && !_farmSwitching()) {
+        _farmScheduleReconnect();
+      }
       throw e;
     }
   };

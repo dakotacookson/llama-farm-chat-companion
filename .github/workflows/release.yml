@@ -138,7 +138,7 @@ jobs:
       - name: Remove decoded keystore
         if: always()
         run: rm -f keystore/companion-release.keystore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: llama-farm-chat-companion-*-android.apk
@@ -193,7 +193,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}
           path: |
@@ -234,7 +234,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./build-local.ps1 -ServiceOnly
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: local-service-${{ matrix.target }}
           path: local/build/release/*
@@ -308,7 +308,7 @@ jobs:
           }
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose=4 "$app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos-latest
           path: |
@@ -347,7 +347,7 @@ jobs:
         run: npx electron-builder --linux AppImage deb --arm64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux-arm64
           path: |

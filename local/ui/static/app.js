@@ -8411,7 +8411,7 @@ async function _asstDesktopGitStatus() {
     _asstDesktopPanel("Loading git status…");
     try {
       const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
-        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+        encodeURIComponent(_asstChatId()));
       _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(clean)")}</pre>`);
     } catch (e) { _asstDesktopPanel("Status: " + escHtml(String(e.message || e))); }
     return;
@@ -8439,7 +8439,7 @@ async function _asstDesktopGitDiff() {
     _asstDesktopPanel("Loading diff…");
     try {
       const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
-        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+        encodeURIComponent(_asstChatId()));
       _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
     } catch (e) { _asstDesktopPanel("Diff: " + escHtml(String(e.message || e))); }
     return;
@@ -8461,7 +8461,7 @@ async function _asstIndexStatus() {
   if (!el) return;
   try {
     const r = await api("GET", "/api/assistant/repo/index/status?chat_id=" +
-      encodeURIComponent(_asst.activeChatMeta?.id || ""));
+      encodeURIComponent(_asstChatId()));
     const a = (r && r.active) || {};
     const tgt = String((_asst.cfg || {}).terminal_target || (r && r.target) || "sandbox");
     const ws = String((r && r.workspace) || _asst.activeChatMeta?.workspace || "").trim();
@@ -8480,7 +8480,7 @@ async function _asstCodeIndex() {
   _asstDesktopPanel("Indexing this workspace…");
   try {
     const r = await api("POST", "/api/assistant/repo/index", {
-      chat_id: _asst.activeChatMeta?.id || "",
+      chat_id: _asstChatId(),
     });
     const entry = (r && r.code_index) || {};
     _asstDesktopPanel("Indexed " + (entry.files || 0) + " files into " +
@@ -8491,7 +8491,7 @@ async function _asstCodeIndex() {
   }
 }
 async function _asstFarmBrowse(path = "") {
-  const cid = _asst.activeChatMeta?.id || "";
+  const cid = _asstChatId();
   const old = $("#asst-fs-modal"); if (old) old.remove();
   const back = document.createElement("div");
   back.id = "asst-fs-modal"; back.className = "modal";
@@ -8564,6 +8564,11 @@ async function _asstFarmBrowse(path = "") {
   });
   $("#asst-farm-use")?.addEventListener("click", async () => {
     if (!cur.abs) return;
+    if (!cid) {
+      const pv = $("#asst-farm-preview");
+      if (pv) pv.textContent = "Start a chat first, then set its workspace.";
+      return;
+    }
     try {
       await api("POST", "/api/assistant/chats/" + encodeURIComponent(cid) + "/workspace",
         { workspace: cur.abs });
@@ -9213,7 +9218,7 @@ on("#asst-repo-auto", "change", async (e) => {
   try {
     await api("POST", "/api/assistant/repo/auto", {
       enabled: !!e.target.checked,
-      chat_id: _asst.activeChatMeta?.id || "",
+      chat_id: _asstChatId(),
     });
     _asstIndexStatus();
   } catch (err) {
@@ -13166,6 +13171,9 @@ async function _asstSelectChat(id) {
   }
 }
 
+function _asstChatId() {
+  return String(_asst.chatId || _asst.activeChatMeta?.id || "");
+}
 async function _asstTurnCheck(id) {
   const btn = $("#asst-resume");
   if (!btn) return;

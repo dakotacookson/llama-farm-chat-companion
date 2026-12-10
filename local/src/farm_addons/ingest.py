@@ -296,7 +296,8 @@ async def ingest(collection: str, model: str, sources: list,
                        [{"doc_id": hashlib.sha256(f"{name}:{label}".encode())
                          .hexdigest()[:16], "source": label, "text": text}
                         for label, text in docs],
-                       chunk_size, overlap, distance, upsert_batch)
+                       chunk_size, overlap, distance, upsert_batch,
+                       owner=owner)
     try:  # registry of source text: lets sync carry documents (not vectors)
         from . import rag_docs
         rag_docs.record_ingest(name, res.pop("_texts"), chunk_size, overlap,
@@ -360,7 +361,7 @@ async def index_docs(collection: str, model: str, docs: list,
 
 
 async def _index(name, model, docs, chunk_size, overlap, distance,
-                 upsert_batch) -> dict:
+                 upsert_batch, owner: str = "") -> dict:
     model = str(model or "").strip()
     if not model:
         raise ValueError("embedding model is required")

@@ -753,7 +753,8 @@ function harnessMcpServers() {
   if (!localConn) return [];
   return [{
     type: 'http', name: 'farm', url: normalizeUrl(localConn.url).replace(/\/+$/, '') + '/mcp',
-    headers: [{ name: 'Authorization', value: 'Bearer ' + localConn.token }],
+    headers: [{ name: 'Authorization', value: 'Bearer ' + localConn.token },
+              { name: 'X-Farm-Harness', value: '1' }],
   }];
 }
 

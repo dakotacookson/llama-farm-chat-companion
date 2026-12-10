@@ -7971,9 +7971,10 @@ function _asstRefreshModelSelects() {
     }
     if (dsel && !dsel.value) dsel.value = "__chat__";
   }
-  _asstFillModelSelect("#asst-extract-model", c.chat, true);
+  _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
-  [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],
+  [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
    ["#asst-vision", "Vision model"],
    ["#asst-audio", "Audio model"], ["#asst-tts", "TTS model"],
    ["#asst-embed", "Embedding model"],
@@ -8019,7 +8020,8 @@ function _asstRenderConfig() {
   }
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
-  _asstFillModelSelect("#asst-extract-model", c.chat, true);
+  _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-dream-model", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
   _asstLoadCommands();
@@ -11529,6 +11531,8 @@ function _asstAutoOpen(job) {
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
   $("#asst-auto-prompt").value = job?.prompt || "";
+  if ($("#asst-auto-deliver")) $("#asst-auto-deliver").value = job?.deliver || "inbox";
+  if ($("#asst-auto-chatid")) $("#asst-auto-chatid").value = job?.chat_id || "";
   {
     const list = (Array.isArray((_asst.cfg || {}).chat) && _asst.cfg.chat.length)
       ? _asst.cfg.chat.slice() : [];
@@ -11785,6 +11789,8 @@ async function _asstSaveAutomation() {
     target,
     command: $("#asst-auto-command")?.value || "",
     prompt: $("#asst-auto-prompt")?.value || "",
+    deliver: $("#asst-auto-deliver")?.value || "inbox",
+    chat_id: $("#asst-auto-chatid")?.value || "",
     model: $("#asst-auto-model")?.value || "",
     harness_id: $("#asst-auto-harness")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",
@@ -12968,6 +12974,10 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response before starting a new chat", "warn");
+    return;
+  }
   try { _asstTtsStop(); } catch (_) {}
   _asst.chatId = null;
   _asst.activeChatMeta = null;
@@ -12988,6 +12998,10 @@ async function _asstNewChat(silent = false) {
 
 async function _asstUndoChat() {
   if (!_asst.chatId) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response first", "warn");
+    return;
+  }
   const msgs = _asst.history || [];
   let lastUser = -1;
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -13043,6 +13057,10 @@ async function _asstImportChat(file) {
 
 async function _asstClearChat() {
   if (!_asst.chatId) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response first", "warn");
+    return;
+  }
   try {
     const c = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/clear`, {});
     _asst.history = [];
@@ -13070,6 +13088,10 @@ async function _asstDeleteChat(id = "") {
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
     // Local-first: remove the chat and open a fresh local chat immediately.
+    // Stop any live stream first so it cannot write into the new chat.
+    try { _asst.abort?.abort(); } catch (_) {}
+    _asst.abort = null;
+    _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
     await _asstNewChat(true);
   } else {
     _asstRenderChatList();
@@ -13644,7 +13666,6 @@ async function asstSend(opts = {}) {
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
     system_prompt: $("#asst-system")?.value || "",
-    code_mode: !!$("#asst-code-mode")?.checked,
     images,
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
@@ -14418,6 +14439,15 @@ async function _asstIngestDocs(quiet = false) {
 on("#asst-loading-retry", "click", () => { _asst.loaded = false; loadAssistant(); });
 on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
+  if (e.key === "Escape") {
+    // Esc stops the active turn without touching the input or history.
+    const b = $("#asst-stop-btn");
+    if (_asst.busy && _asst.requestActive && b) {
+      e.preventDefault();
+      b.click();
+    }
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     asstSend();
@@ -15406,7 +15436,11 @@ function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
+  const _lcmS = (typeof window._lcmGetState === "function")
+    ? window._lcmGetState() : null;
   return {
+    ...(_lcmS ? { continue_mode: _lcmS.enabled,
+                  continue_order: _lcmS.order } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
@@ -15420,8 +15454,10 @@ function _asstCollectSettings() {
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
+    auto_dream_enabled: !!$("#asst-auto-dream")?.checked,
+    dream_model: v("#asst-dream-model") || "",
+    dream_interval_hours: Number($("#asst-dream-interval")?.value) || 0,
     system_prompt: v("#asst-system") || "",
-    code_mode: !!$("#asst-code-mode")?.checked,
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
     prompts: _asstSelectedPrompts(),
@@ -15489,10 +15525,12 @@ function _asstApplySettings(s) {
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
   if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
+  if (s.auto_dream_enabled != null && $("#asst-auto-dream")) $("#asst-auto-dream").checked = !!s.auto_dream_enabled;
+  if ($("#asst-dream-model")) $("#asst-dream-model").value = s.dream_model || "";
+  if ($("#asst-dream-interval")) $("#asst-dream-interval").value = s.dream_interval_hours || "";
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
-  if (s.code_mode != null && $("#asst-code-mode")) $("#asst-code-mode").checked = !!s.code_mode;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
@@ -15523,6 +15561,13 @@ function _asstApplySettings(s) {
   _asstUpdateFeatureGates();
   _asstUpdateMemoryUi();
   _asstUpdateContextBudget();
+  try {
+    if ((s.continue_mode !== undefined || Array.isArray(s.continue_order))
+        && typeof window._lcmApply === "function") {
+      window._lcmApply(!!s.continue_mode,
+                Array.isArray(s.continue_order) ? s.continue_order : []);
+    }
+  } catch (_) {}
 }
 
 let _asstSpEl = null;
@@ -15675,6 +15720,14 @@ function _asstStartSettingsStream() {
           } else {
             _asstRefreshChatList();
           }
+          if (msg.auto_continue && msg.chat_id === _asst.chatId &&
+              !_asst.busy && !_asst.requestActive && !_asst.streaming) {
+            const inp = $("#asst-input");
+            if (inp) { inp.value = String(msg.auto_continue); _asstAutoGrow(); }
+            toast("Sub-agent finished — continuing", "ok");
+            asstSend().catch(() => {});
+            return;
+          }
           if (msg.chat_id && msg.chat_id === _asst.chatId) {
             if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
             else if (msg.action === "saved" &&
@@ -15753,6 +15806,43 @@ on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
 on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
+on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
+on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });
+on("#asst-dream-interval", "change", () => { _asstScheduleSave(true); });
+
+on("#asst-dream-reset", "click", async () => {
+  if (!confirm("Reset dream memory? This supersedes dream-derived memories, clears the short-term block, and deletes dream snapshots.")) return;
+  try {
+    const r = await api("POST", "/api/assistant/memory/dream/reset", { snapshots: true });
+    if (r && r.ok) toast(`Reset: ${r.reset_memories || 0} memorie(s), ${r.snapshots_removed || 0} snapshot(s)`, "ok");
+    else toast("Reset failed: " + ((r && r.error) || "unknown"), "bad");
+  } catch (e) { toast("Reset failed: " + (e.message || e), "bad"); }
+});
+on("#asst-dream-now", "click", async () => {
+  const b = $("#asst-dream-now");
+  const hint = $("#asst-dream-status");
+  if (b) b.disabled = true;
+  if (hint) hint.textContent = "dreaming\u2026";
+  try {
+    const r = await api("POST", "/api/assistant/memory/dream", { force: true });
+    if (r && r.ok) {
+      const msg = `Dream: ${r.insights || 0} insight(s), ${r.questions || 0} question(s), ${r.written || 0} written` +
+        (r.index_path ? ` \u00b7 ${r.index_path}` : "");
+      toast(msg, "ok");
+      if (hint) hint.textContent = "last dream: just now";
+    } else if (r && r.error) {
+      toast("Dream failed: " + r.error, "bad");
+      if (hint) hint.textContent = "dream failed";
+    } else {
+      const sk = (r && r.skipped) || "unknown";
+      toast("Dream skipped: " + sk, "warn");
+      if (hint) hint.textContent = "skipped: " + sk;
+    }
+  } catch (e) {
+    toast("Dream failed: " + (e.message || e), "bad");
+    if (hint) hint.textContent = "dream failed";
+  } finally { if (b) b.disabled = false; }
+});
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);
@@ -16484,3 +16574,168 @@ document.addEventListener("click", async (e) => {
   row.hidden = false;
   document.getElementById("asst-mode-farm")?.addEventListener("click", () => sw("farm"));
 })();
+
+/* ---------- Continue mode (local Harness settings) ---------- */
+(function () {
+  const st = { order: [], chat: [], enabled: false, loaded: false };
+  const q = (x) => document.querySelector(x);
+  const esc = (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const label = (v) => {
+    try { if (typeof _asstModelDisplayLabel === "function") return _asstModelDisplayLabel(v); } catch (_) {}
+    return v;
+  };
+  const group = (v) => {
+    v = String(v || "");
+    if (v.startsWith("ollama:")) return "Ollama Cloud";
+    if (v.startsWith("prov:")) {
+      const pid = v.slice(5).split(":")[0];
+      try { if (typeof _asstProviderLabel === "function") return _asstProviderLabel(pid); } catch (_) {}
+      return "Providers";
+    }
+    return "Local";
+  };
+  function opts(cur) {
+    const seen = new Set(), groups = new Map();
+    for (const v of (st.chat || [])) {
+      if (String(v).startsWith("harness:")) continue;
+      seen.add(v);
+      const k = group(v);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(v);
+    }
+    let html = '<option value="">(select model)</option>';
+    for (const [k, arr] of groups) {
+      html += '<optgroup label="' + esc(k) + '">';
+      for (const v of arr) {
+        html += '<option value="' + esc(v) + '"' + (v === cur ? " selected" : "") +
+          ">" + esc(label(v)) + "</option>";
+      }
+      html += "</optgroup>";
+    }
+    let hs = [];
+    try { hs = (typeof _asstHarnessBackends !== "undefined" ? _asstHarnessBackends : []) || []; } catch (_) {}
+    for (const d of hs) {
+      if (!d || !d.available || !d.id) continue;
+      const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+      const av = "harness:" + d.id;
+      seen.add(av);
+      let rows = '<option value="' + esc(av) + '"' + (cur === av ? " selected" : "") +
+        ">" + esc(base + " · Auto") + "</option>";
+      for (const m of (d.models || [])) {
+        const mv = String(m.value || ""); if (!mv) continue;
+        const val = av + ":" + mv; seen.add(val);
+        const nm = mv === "default"
+          ? "Auto" + (m.description ? " (" + m.description + ")" : "")
+          : String(m.name || mv);
+        rows += '<option value="' + esc(val) + '"' + (cur === val ? " selected" : "") +
+          ">" + esc(nm) + "</option>";
+      }
+      html += '<optgroup label="' + esc(base) + '">' + rows + "</optgroup>";
+    }
+    if (cur && !seen.has(cur)) {
+      html += '<option value="' + esc(cur) + '" selected>' + esc(cur) + " · unavailable</option>";
+    }
+    return html;
+  }
+  function render() {
+    const box = q("#lcm-list"); if (!box) return;
+    if (!st.order.length) {
+      box.innerHTML = '<p class="hint" style="margin:0">No fallbacks yet.</p>';
+      return;
+    }
+    box.innerHTML = st.order.map((v, i) =>
+      '<div class="row" style="align-items:center; gap:6px">' +
+        '<span class="hint" style="width:20px; text-align:right">' + (i + 1) + '</span>' +
+        '<select class="lcm-sel" style="flex:1" data-i="' + i + '">' + opts(v) + '</select>' +
+        '<button type="button" class="small lcm-up" data-i="' + i + '" title="Up" ' + (i === 0 ? "disabled" : "") + '>↑</button>' +
+        '<button type="button" class="small lcm-down" data-i="' + i + '" title="Down" ' + (i === st.order.length - 1 ? "disabled" : "") + '>↓</button>' +
+        '<button type="button" class="small danger lcm-del" data-i="' + i + '" title="Remove">✕</button>' +
+      "</div>").join("");
+    try {
+      (box.querySelectorAll("select.lcm-sel") || []).forEach((sel) => {
+        if (typeof _modelPickerAttach === "function") {
+          _modelPickerAttach(sel, "Continue mode · model");
+        }
+      });
+    } catch (_) {}
+  }
+  async function load() {
+    try {
+      const [sr, cfg] = await Promise.all([
+        api("GET", "/api/assistant/settings"),
+        api("GET", "/api/assistant/config"),
+      ]);
+      const s = (sr && sr.settings) || {};
+      st.chat = (cfg && cfg.chat) || [];
+      try {
+        if (typeof _asstLoadBackendPicker === "function") await _asstLoadBackendPicker();
+      } catch (_) {}
+      st.order = Array.isArray(s.continue_order) ? s.continue_order.slice() : [];
+      st.enabled = !!s.continue_mode;
+      st.loaded = true;
+      const en = q("#lcm-enabled"); if (en) en.checked = st.enabled;
+      render();
+    } catch (e) { /* ignore until logged in */ }
+  }
+  async function save() {
+    const en = q("#lcm-enabled");
+    st.enabled = !!(en && en.checked);
+    try {
+      await api("POST", "/api/assistant/settings",
+        { settings: { continue_mode: st.enabled, continue_order: st.order },
+          client_id: (typeof _asst !== "undefined" && _asst.clientId) || "" });
+      const s = q("#lcm-status");
+      if (s) { s.textContent = "Saved"; setTimeout(() => { s.textContent = ""; }, 1500); }
+    } catch (e) {
+      const s = q("#lcm-status");
+      if (s) s.textContent = "Save failed: " + (e && e.message ? e.message : e);
+    }
+  }
+  let lcmSaveTimer = 0;
+  function lcmAutoSave() {
+    clearTimeout(lcmSaveTimer);
+    lcmSaveTimer = setTimeout(() => { save(); }, 400);
+  }
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest && ev.target.closest("#lcm-add")) {
+      st.order.push(""); render(); lcmAutoSave(); return;
+    }
+    if (ev.target.closest && ev.target.closest("#lcm-save")) { save(); return; }
+    const up = ev.target.closest && ev.target.closest("#lcm-list .lcm-up");
+    const dn = ev.target.closest && ev.target.closest("#lcm-list .lcm-down");
+    const del = ev.target.closest && ev.target.closest("#lcm-list .lcm-del");
+    if (up || dn) {
+      const i = parseInt((up || dn).dataset.i, 10);
+      const j = up ? i - 1 : i + 1;
+      if (j >= 0 && j < st.order.length) {
+        const t = st.order[i]; st.order[i] = st.order[j]; st.order[j] = t; render(); lcmAutoSave();
+      }
+    } else if (del) {
+      st.order.splice(parseInt(del.dataset.i, 10), 1); render(); lcmAutoSave();
+    }
+  });
+  document.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("lcm-sel")) {
+      st.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+      lcmAutoSave();
+    } else if (ev.target && ev.target.id === "lcm-enabled") {
+      save();
+    }
+  });
+  try { load(); } catch (_) {}
+  window._lcmGetState = () => (st.loaded
+    ? { enabled: !!((q("#lcm-enabled") || {}).checked),
+        order: st.order.slice() } : null);
+  window._lcmApply = (enabled, order) => {
+    if (Array.isArray(order)) st.order = order.slice();
+    if (typeof enabled === "boolean") st.enabled = enabled;
+    if (!st.loaded) st.loaded = true;
+    const en = q("#lcm-enabled");
+    if (en) en.checked = st.enabled;
+    render();
+  };
+  setTimeout(load, 1200);
+})();
+

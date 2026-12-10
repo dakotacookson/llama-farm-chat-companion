@@ -16642,6 +16642,13 @@ document.addEventListener("click", async (e) => {
         '<button type="button" class="small lcm-down" data-i="' + i + '" title="Down" ' + (i === st.order.length - 1 ? "disabled" : "") + '>↓</button>' +
         '<button type="button" class="small danger lcm-del" data-i="' + i + '" title="Remove">✕</button>' +
       "</div>").join("");
+    try {
+      (box.querySelectorAll("select.lcm-sel") || []).forEach((sel) => {
+        if (typeof _modelPickerAttach === "function") {
+          _modelPickerAttach(sel, "Continue mode · model");
+        }
+      });
+    } catch (_) {}
   }
   async function load() {
     try {

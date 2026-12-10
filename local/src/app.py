@@ -164,6 +164,13 @@ def _stop_standalone():
 @app.on_event("startup")
 def seed_local_master():
     """The machine running this app is the default master node."""
+    _seed_t0 = time.time()
+    _seed_last = [_seed_t0]
+
+    def _seed_step(name):
+        now = time.time()
+        _rlog("[seed] %s %.2fs" % (name, now - _seed_last[0]))
+        _seed_last[0] = now
     # Frozen/portable builds start with an empty data dir: create config/,
     # generated/, model/usage dirs and minimal defaults before anything
     # reads them. Best-effort, never blocks boot.

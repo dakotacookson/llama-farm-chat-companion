@@ -13,6 +13,19 @@ import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+
+
+# Load per-install runtime.env BEFORE access/gateway modules read their
+# module-level security constants. Frozen builds use the platform data dir,
+# so this also covers packaged/systemd/launchd/scheduled-task installs.
+# Standalone sidecar (FARM_MODE=standalone): loopback, random ports, its own
+# data dir. Must run before runtime.env and before any module reads env; run
+# again after runtime.env so a file in the data dir can never re-expose it.
+import standalone
+standalone.prepare_env()
+from runtime_paths import load_runtime_env, data_dir
+load_runtime_env()
+
 _BOOT_START = time.time()
 _BOOT_ID = str(int(_BOOT_START))
 _RLOG_PATH = os.path.join(data_dir(), "config", "restart.log")
@@ -70,17 +83,6 @@ def _boot_note() -> None:
 _boot_note()
 atexit.register(lambda: _rlog("[exit] pid=%d uptime=%.1fs" % (
     os.getpid(), time.time() - _BOOT_START)))
-
-# Load per-install runtime.env BEFORE access/gateway modules read their
-# module-level security constants. Frozen builds use the platform data dir,
-# so this also covers packaged/systemd/launchd/scheduled-task installs.
-# Standalone sidecar (FARM_MODE=standalone): loopback, random ports, its own
-# data dir. Must run before runtime.env and before any module reads env; run
-# again after runtime.env so a file in the data dir can never re-expose it.
-import standalone
-standalone.prepare_env()
-from runtime_paths import load_runtime_env, data_dir
-load_runtime_env()
 standalone.prepare_env()
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the

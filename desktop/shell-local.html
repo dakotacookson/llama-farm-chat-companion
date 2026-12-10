@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Llama Farm Harness (local)</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0e1218; --surface: #151b24; --raised: #1b2330; --inset: #11161e;
+    --border: #2a3446; --border-soft: #222b3a; --text: #e6ecf7; --text-2: #a7b3c8;
+    --muted: #7a879d; --accent: #82aaff; --accent-2: #ad82ff;
+    --ok: #9ece6a; --bad: #f7768e; --warn: #e0af68;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text); background:
+      radial-gradient(1100px 700px at 8% -10%, rgba(130,170,255,.16), transparent 60%),
+      radial-gradient(900px 700px at 105% 10%, rgba(173,130,255,.13), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .35;
+    background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse at 50% 20%, #000 30%, transparent 78%);
+  }
+  .app {
+    position: relative; z-index: 1; min-height: 100%; display: flex;
+    align-items: stretch; justify-content: center; padding: 28px;
+  }
+  .shell {
+    width: min(1060px, 100%); display: grid; grid-template-columns: 1.05fr .95fr;
+    gap: 26px; align-items: stretch;
+  }
+  .hero {
+    display: flex; flex-direction: column; justify-content: center; gap: 22px;
+    padding: 18px 12px 18px 6px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand img { width: 58px; height: 58px; filter: drop-shadow(0 10px 24px rgba(130,170,255,.25)); }
+  .brand h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; line-height: 1.15; }
+  .brand h1 span { background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+  .lede { margin: 0; color: var(--text-2); font-size: 15px; line-height: 1.65; max-width: 44ch; }
+  .features { display: grid; gap: 10px; margin: 2px 0 0; padding: 0; list-style: none; }
+  .features li { display: flex; gap: 10px; align-items: flex-start; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+  .features .dot { width: 22px; height: 22px; border-radius: 7px; flex: 0 0 auto;
+    display: grid; place-items: center; background: rgba(130,170,255,.12);
+    border: 1px solid rgba(130,170,255,.35); color: var(--accent); font-size: 11px; font-weight: 700; }
+  .note { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .card {
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    border: 1px solid var(--border); border-radius: 18px; padding: 22px;
+    box-shadow: 0 24px 70px rgba(0,0,0,.45); backdrop-filter: blur(12px);
+    display: flex; flex-direction: column; min-height: 560px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 18px; }
+  .card .sub { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .tabs button { border: 0; background: transparent; color: var(--muted); padding: 9px 10px;
+    border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; transition: .15s; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.active { background: var(--raised); color: var(--text); box-shadow: 0 1px 0 rgba(255,255,255,.04) inset; }
+  .pane[hidden] { display: none; }
+  /* author display rules (e.g. .error-wrap{display:flex}) must not beat the
+     hidden attribute, or the error card renders under the setup page */
+  [hidden] { display: none !important; }
+  label { display: block; font-size: 12px; color: var(--text-2); margin: 0 0 6px; }
+  .field { position: relative; margin-bottom: 14px; }
+  input {
+    width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--inset); color: var(--text); font-size: 14px; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input::placeholder { color: var(--muted); }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(130,170,255,.16); }
+  input:invalid:not(:placeholder-shown) { border-color: color-mix(in srgb, var(--bad) 60%, var(--border)); }
+  .hint { color: var(--muted); font-size: 11.5px; margin: -8px 0 14px; line-height: 1.45; }
+  .reveal { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 6px; font-size: 11px; }
+  .reveal:hover { color: var(--text); background: var(--raised); }
+  .small {
+    background: var(--raised); border: 1px solid var(--border);
+    color: var(--text-2); border-radius: 6px; padding: 2px 7px;
+    font: inherit; font-size: 10.5px; font-weight: 600;
+    cursor: pointer; line-height: 1.5; transition: border-color .15s, color .15s, background .15s;
+  }
+  .small:hover { color: var(--text); border-color: var(--accent); }
+  .small:disabled { opacity: .5; cursor: default; }
+  .tb-update { min-height: 24px; padding: 2px 9px; }
+  .notif-head .small, .notif-actions .small { background: var(--raised); }
+  .btn { width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--raised); color: var(--text); font-size: 13.5px; font-weight: 650; cursor: pointer;
+    transition: .15s; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .btn:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: linear-gradient(180deg, rgba(130,170,255,.22), rgba(130,170,255,.12));
+    border-color: rgba(130,170,255,.65); color: #cddcff; }
+  .btn.ghost { background: transparent; color: var(--text-2); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .status { margin-top: 14px; min-height: 20px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); } .status.warn, .status-warn { color: var(--warn); }
+  .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.2);
+    border-top-color: var(--accent); animation: spin .7s linear infinite; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .check { display:flex; align-items:flex-start; gap:9px; font-size:12.5px; color:var(--text-2); cursor:pointer; line-height:1.4; }
+  .check input { width:16px; height:16px; margin:1px 0 0; accent-color:var(--accent); flex:0 0 auto; }
+  .foot { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border-soft);
+    color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  .foot strong { color: var(--text-2); font-weight: 600; }
+  @media (max-width: 860px) {
+    .app { padding: 18px; } .shell { grid-template-columns: 1fr; gap: 18px; }
+    .hero { padding: 6px 2px; } .features { display: none; } .card { min-height: 0; }
+    .lede { display: none; }
+  }
+
+  /* App toolbar + connected/error modes */
+  #toolbar { display:none; height:52px; align-items:center; gap:10px; padding:0 14px;
+    background:color-mix(in srgb, var(--surface) 94%, transparent);
+    border-bottom:1px solid var(--border); position:relative; z-index:5; }
+  body.connected #toolbar { display:flex; }
+  body.connected .app, body.error .app { display:none !important; }
+  #toolbar img { width:28px; height:28px; }
+  .tb-title { font-size:13px; font-weight:700; letter-spacing:-.01em; white-space:nowrap; }
+  .tb-title span { color:var(--accent); }
+  .tb-host { color:var(--muted); font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:32vw; }
+  .tb-dot { width:8px; height:8px; border-radius:50%; background:var(--warn); box-shadow:0 0 0 3px rgba(224,175,104,.14); }
+  .tb-dot.on { background:var(--ok); box-shadow:0 0 0 3px rgba(158,206,106,.14); }
+  .tb-status { font-size:11px; color:var(--muted); white-space:nowrap; }
+  .tb-spacer { flex:1; }
+  #toolbar { position:relative; }
+  .tb-switch {
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    display:flex; gap:3px; width:min(460px, 60vw); padding:3px;
+    background:var(--inset); border:1px solid var(--border-soft);
+    border-radius:999px; z-index:2;
+  }
+  .tb-switch-btn {
+    flex:1 1 0; border:0; background:transparent; color:var(--muted);
+    padding:7px 14px; border-radius:999px; font-size:12px; font-weight:650;
+    cursor:pointer; transition:background .15s, color .15s;
+  }
+  .tb-switch-btn:hover { color:var(--text); }
+  .tb-switch-btn.active {
+    background:var(--raised); color:var(--text);
+    box-shadow:0 1px 0 rgba(255,255,255,.05) inset;
+  }
+  .tb-switch-btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  /* Error mode */
+  .error-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:28px; }
+  .error-card { width:min(460px,100%); background:var(--surface); border:1px solid var(--border);
+    border-radius:16px; padding:26px; text-align:center; box-shadow:0 24px 70px rgba(0,0,0,.45); }
+  .error-icon { width:44px; height:44px; margin:0 auto 12px; border-radius:12px; display:grid; place-items:center;
+    background:rgba(247,118,142,.14); border:1px solid rgba(247,118,142,.45); color:var(--bad); font-size:20px; font-weight:800; }
+  .error-card h2 { margin:0 0 6px; font-size:18px; }
+  .error-card .sub { margin:0 0 16px; color:var(--muted); font-size:12.5px; line-height:1.5; word-break:break-word; }
+  .error-card .row { grid-template-columns:1fr 1fr; }
+
+  .notif-view { display:none; position:fixed; top:52px; left:0; right:0; bottom:0; overflow:auto; padding:20px; background:var(--bg); }
+  body.alerts-open .notif-view { display:block; }
+  body.alerts-open .app, body.alerts-open .error-wrap { display:none !important; }
+  .notif-wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
+  .notif-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .notif-title { font-size:20px; font-weight:700; }
+  .notif-list { display:flex; flex-direction:column; gap:8px; }
+  .notif-card { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:12px 14px; display:flex; gap:10px; align-items:flex-start; }
+  .notif-card .notif-main { flex:1; min-width:0; }
+  .notif-card .notif-name { font-weight:650; font-size:13.5px; }
+  .notif-card .notif-sum { color:var(--text-2); font-size:12.5px; line-height:1.4; margin-top:3px; white-space:pre-wrap; max-height:50vh; overflow:auto; overscroll-behavior:contain; }
+  .notif-card .notif-meta { color:var(--muted); font-size:11px; margin-top:4px; }
+  .notif-card .notif-actions { display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; }
+
+  [hidden] { display: none !important; }
+  /* setup: components */
+  .comp-list { display:flex; flex-direction:column; gap:6px; margin:0 0 12px; max-height:46vh; overflow:auto; padding-right:2px; }
+  .comp { display:grid; grid-template-columns:auto 1fr auto; gap:4px 10px; align-items:center;
+    padding:9px 11px; border:1px solid var(--border-soft); border-radius:11px; background:var(--inset); }
+  .comp input { width:16px; height:16px; accent-color:var(--accent); margin:0; }
+  .comp .cn { font-size:13px; font-weight:650; }
+  .comp .cd { grid-column:2 / 4; color:var(--muted); font-size:11.5px; line-height:1.35; }
+  .comp .cs { font-size:11px; color:var(--muted); white-space:nowrap; }
+  .comp .cs.ok { color:var(--ok); } .comp .cs.bad { color:var(--bad); } .comp .cs.run { color:var(--warn); }
+  .comp .bar { grid-column:1 / 4; height:3px; border-radius:2px; background:var(--border-soft); overflow:hidden; display:none; }
+  .comp.running .bar { display:block; }
+  .comp .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .3s; }
+  .comp .act { grid-column:2 / 4; display:none; gap:8px; align-items:center; flex-wrap:wrap; }
+  .comp .act.on { display:flex; }
+  .comp .act span { color:var(--bad); font-size:11.5px; line-height:1.4; flex:1 1 220px; }
+  .space { font-size:12px; color:var(--text-2); margin:0 0 12px; }
+  .space.bad { color:var(--bad); }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .log { margin:10px 0 0; max-height:110px; overflow:auto; font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;
+    color:var(--muted); background:var(--inset); border:1px solid var(--border-soft); border-radius:9px; padding:8px; white-space:pre-wrap; display:none; }
+  .log.on { display:block; }
+  .starting { display:flex; align-items:center; gap:10px; color:var(--text-2); font-size:13.5px; }
+</style>
+</head>
+<body>
+
+<header id="toolbar">
+  <img src="assets/logo.png" alt="">
+  <div class="tb-title">Llama <span>Harness</span></div>
+  <div class="tb-host" id="tbHost"></div>
+  <span class="tb-dot" id="tbDot"></span>
+  <span class="tb-status" id="tbStatus"></span>
+  <span class="tb-spacer"></span>
+  <button type="button" class="small tb-update" id="tbSetup" title="Install or repair components">Components</button>
+  <button type="button" class="small tb-update" id="tbUpdate" title="Check for updates">Update</button>
+  <div class="tb-switch" role="tablist" aria-label="Harness, theme or alerts">
+    <button type="button" class="tb-switch-btn active" id="tbViewChat" role="tab" aria-selected="true">Harness</button>
+    <button type="button" class="tb-switch-btn" id="tbViewTheme" role="tab" aria-selected="false">Theme</button>
+    <button type="button" class="tb-switch-btn" id="tbViewNotifications" role="tab" aria-selected="false">Alerts</button>
+  </div>
+</header>
+
+<main id="notifView" class="notif-view">
+  <div class="notif-wrap">
+    <div class="notif-head">
+      <div><div class="notif-title">Notifications</div><div class="hint">Automation results and alerts</div></div>
+      <button type="button" class="small" id="notifClear">Clear all</button>
+    </div>
+    <div id="notifList" class="notif-list"><div class="hint">Loading…</div></div>
+  </div>
+</main>
+
+<main id="setup" class="app">
+  <div class="shell">
+    <section class="hero">
+      <div class="brand">
+        <img src="assets/logo.png" alt="">
+        <div>
+          <h1>Llama Farm <span>Harness</span></h1>
+          <p>Local mode: your AI workspace, on this computer</p>
+        </div>
+      </div>
+      <p class="lede">Chat with tools, memory, sub-agents, a Kanban board, automations and a terminal.
+        Local models run here; add any API provider or cloud harness when you want.</p>
+      <ul class="features">
+        <li><span class="dot">01</span><span>Everything lives in one folder you choose, models and tools included.</span></li>
+        <li><span class="dot">02</span><span>No account and no sign-in. Nothing leaves this computer unless you add a provider.</span></li>
+        <li><span class="dot">03</span><span>Install only what you need now; add the rest later from Components.</span></li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <div class="pane" id="paneStarting">
+        <h2>Starting the Harness</h2>
+        <p class="sub">The first start can take a minute.</p>
+        <div class="starting"><span class="spinner"></span><span id="startingMsg">Starting…</span></div>
+      </div>
+
+      <div class="pane" id="paneService" hidden>
+        <h2>Set up local mode</h2>
+        <p class="sub">Local mode runs the Harness on this computer, offline. It needs the local
+          Harness service first (<span id="serviceSize">about 280 MB</span>, downloaded once).
+          After that you choose a folder and which local models and tools to install; you can skip those.</p>
+        <div class="hint" id="serviceMsg"></div>
+        <div class="space" id="serviceErr" style="color:var(--bad, #e66)"></div>
+        <button type="button" class="btn primary" id="serviceDownload">Download</button>
+        <button type="button" class="btn ghost" id="serviceFarm" style="margin-top:10px">Connect to a farm instead</button>
+      </div>
+
+      <div class="pane" id="paneFolder" hidden>
+        <h2>Choose where local mode keeps its files</h2>
+        <p class="sub">Models, tools and your data all go in this one folder. Pick a drive with room:
+          at least 8 GB, about 15 GB with every component.</p>
+        <div class="field">
+          <label for="folder">Install folder</label>
+          <div style="display:flex; gap:8px">
+            <input id="folder" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn ghost" id="folderBrowse" style="width:auto">Browse</button>
+          </div>
+        </div>
+        <div class="space" id="folderInfo"></div>
+        <button type="button" class="btn primary" id="folderNext">Continue</button>
+        <button type="button" class="btn ghost" id="useFarm" style="margin-top:10px">Connect to a farm instead</button>
+      </div>
+
+      <div class="pane" id="paneInstall" hidden>
+        <h2>Install components</h2>
+        <p class="sub" id="installSub">Everything goes into your install folder. Optional items can be added later.</p>
+        <div class="comp-list" id="compList"><div class="hint">Loading…</div></div>
+        <div class="space" id="spaceInfo"></div>
+        <div class="btns">
+          <button type="button" class="btn primary" id="installBtn">Install selected</button>
+          <button type="button" class="btn" id="finishBtn">Open the Harness</button>
+        </div>
+        <pre class="log" id="instLog"></pre>
+      </div>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+      <div class="foot"><strong>Private by design.</strong> The Harness runs on 127.0.0.1 only and
+        downloads come straight from each project's official releases.</div>
+    </section>
+  </div>
+</main>
+
+<main id="errorView" class="error-wrap" hidden>
+  <div class="error-card">
+    <div class="error-icon">!</div>
+    <h2>The Harness could not start</h2>
+    <p class="sub" id="errMsg"></p>
+    <div class="row">
+      <button type="button" class="btn primary" id="errRetry">Retry</button>
+      <button type="button" class="btn ghost" id="errSetup">Components</button>
+    </div>
+  </div>
+</main>
+<script src="shell-local.js"></script>
+</body>
+</html>

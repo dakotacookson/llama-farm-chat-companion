@@ -14,7 +14,8 @@
     "dist": "electron-builder --config electron-builder.config.js",
     "dist:local": "MACOS_LOCAL_SIGN=1 npm run dist",
     "test": "node --test",
-    "preview": "node ../tools/preview-server.js"
+    "preview": "node ../tools/preview-server.js",
+    "stage:sidecar": "node scripts/stage-sidecar.js"
   },
   "devDependencies": {
     "electron": "^31.3.1",
@@ -30,9 +31,15 @@
     },
     "files": [
       "main.js",
+      "main-farm.js",
+      "main-local.js",
       "preload.js",
+      "preload-local.js",
+      "view-preload-local.js",
       "shell.html",
       "shell.js",
+      "shell-local.html",
+      "shell-local.js",
       "lib/**",
       "assets/**"
     ],
@@ -40,11 +47,17 @@
       {
         "from": "resources/harness",
         "to": "harness",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "build/EULA.txt",
         "to": "EULA.txt"
+      },
+      {
+        "from": "build/tui-setup.ps1",
+        "to": "tui-setup.ps1"
       }
     ],
     "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
@@ -87,7 +100,10 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
-      "notarize": false
+      "notarize": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Llama Farm Harness uses the microphone for voice chat when you turn it on."
+      }
     }
   },
   "homepage": "https://github.com/dakotacookson/llama-farm-chat-companion",

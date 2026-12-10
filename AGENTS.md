@@ -49,6 +49,24 @@ checked in all affected repos; commit/push each repo separately.
   secrets; the old public debug key is retired. Debug-signed installs need a
   one-time uninstall/reinstall.
 
+## Local mode (offline-first)
+
+The desktop app has two separate modes, chosen on first launch (the connect
+screen offers "Use local mode") and switchable from the menu, tray, or the
+local Harness settings. Switching saves the choice and restarts the app.
+
+- `desktop/main.js` starts **one** of: `main-farm.js` (this companion, talks to
+  a farm) or `main-local.js` (runs the Harness on this computer). `lib/mode.js`
+  stores the choice. The two never run together and share no data.
+- `local/` is local mode's Harness service, web UI and TUI.
+  **Read `local/agents/local-mode/SKILL.md` before changing anything local.**
+  The local GUI and TUI are meant to run offline: do not add online features
+  (farm sign-in/sync, SSO, telemetry, remote fleets, LAN listeners) to them.
+- Farm mode must never start, install or download anything local.
+- `lrf` opens the TUI for the current mode.
+- `build-local.sh` / `build-local.ps1` build the app with local mode bundled,
+  or (`--service-only` / `-ServiceOnly`) the service download for a release.
+
 ## Contract with the farm
 
 - Clients set a server URL + API key or use the farm web login.

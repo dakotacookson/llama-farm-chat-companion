@@ -28,7 +28,37 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: node --check main.js preload.js shell.js lib/util.js lib/companion.js lib/workfs.js lib/lsp.js lib/updater.js lib/snapshots.js lib/vcs.js lib/plugins.js lib/opencode_adapter.js lib/node_runtime.js lib/terminal.js ../tools/preview-server.js
+      - run: node --check main.js main-farm.js main-local.js preload.js preload-local.js view-preload-local.js shell.js shell-local.js lib/mode.js lib/standalone.js lib/service-download.js lib/harness-install.js lib/util.js lib/companion.js lib/workfs.js lib/lsp.js lib/updater.js lib/snapshots.js lib/vcs.js lib/plugins.js lib/opencode_adapter.js lib/node_runtime.js lib/terminal.js ../tools/preview-server.js
+
+  local:
+    # Local mode: the Harness service and the local TUI (offline-first; see
+    # local/agents/local-mode/SKILL.md)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: local/requirements*.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: local/tui/go.mod
+          cache-dependency-path: local/tui/go.sum
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - name: TUI
+        working-directory: local/tui
+        run: |
+          go vet ./...
+          go test ./...
 
   android:
     runs-on: ubuntu-latest
@@ -45,3 +75,31 @@ jobs:
         with:
           gradle-version: '8.7'
       - run: gradle testReleaseUnitTest --no-daemon --stacktrace
+
+  lint:
+    # Report-only: surfaces lint/audit issues without blocking.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: ESLint (desktop, report-only)
+        working-directory: desktop
+        run: npx --yes eslint@9 . || true
+      - name: Prettier check (report-only)
+        run: npx --yes prettier@3 --check "desktop/**/*.{js,json,md,css,html}" || true
+      - name: npm audit (report-only)
+        working-directory: desktop
+        run: npm audit --omit=dev || true
+      - name: Android lint (report-only)
+        working-directory: android
+        run: gradle lint --no-daemon || true

@@ -18,12 +18,27 @@ function assetName(platform = process.platform, arch = process.arch) {
   throw new Error("unsupported platform: " + platform);
 }
 
+// Which TUI this app run installs. "farm" (default): the farm TUI as
+// `harness`. "local" (local mode, set by main-local.js): the local TUI built
+// with this app, as `harness-local`. `lrf` always points at the current one,
+// so the one command follows the mode the app is in.
+let VARIANT = "farm";
+let LOCAL_ROOTS = [];
+// extraRoots: folders that hold harness-local/ (the downloaded local service)
+function setVariant(v, extraRoots = []) {
+  VARIANT = v === "local" ? "local" : "farm";
+  LOCAL_ROOTS = VARIANT === "local" ? extraRoots.filter(Boolean) : [];
+}
+function variant() { return VARIANT; }
+function resDir() { return VARIANT === "local" ? "harness-local" : "harness"; }
+
 function installPath(platform = process.platform) {
+  const name = VARIANT === "local" ? "harness-local" : "harness";
   if (platform === "win32") {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    return path.join(base, "Programs", "Harness", "harness.exe");
+    return path.join(base, "Programs", "Harness", name + ".exe");
   }
-  return path.join(os.homedir(), ".local", "bin", "harness");
+  return path.join(os.homedir(), ".local", "bin", name);
 }
 
 function aliasPath(platform = process.platform) {
@@ -138,8 +153,9 @@ function chooseRelease(releases, asset, pinnedTag = "") {
 
 function manifestPath() {
   const roots = [];
-  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "harness", "manifest.json"));
-  roots.push(path.join(__dirname, "..", "resources", "harness", "manifest.json"));
+  for (const r of LOCAL_ROOTS) roots.push(path.join(r, resDir(), "manifest.json"));
+  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, resDir(), "manifest.json"));
+  roots.push(path.join(__dirname, "..", "resources", resDir(), "manifest.json"));
   for (const p of roots) {
     try { if (fs.existsSync(p)) return p; } catch (_) {}
   }
@@ -182,8 +198,9 @@ async function findRelease(asset, pinnedTag = "") {
 
 function bundledHarnessPath(asset = assetName()) {
   const roots = [];
-  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "harness", asset));
-  roots.push(path.join(__dirname, "..", "resources", "harness", asset));
+  for (const r of LOCAL_ROOTS) roots.push(path.join(r, resDir(), asset));
+  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, resDir(), asset));
+  roots.push(path.join(__dirname, "..", "resources", resDir(), asset));
   for (const p of roots) {
     try { if (fs.existsSync(p)) return p; } catch (_) {}
   }
@@ -199,6 +216,10 @@ async function installHarness() {
   let cleanup = false;
   let sourceTag = pinnedTag;
   let verifiedBy = tmp ? "bundled" : "";
+  if (!tmp && VARIANT === "local") {
+    // Farm releases hold the farm TUI (no local Harness): never substitute it.
+    throw new Error("this build has no local terminal app for " + asset);
+  }
   if (!tmp) {
     const { data, entry } = await findRelease(asset, pinnedTag);
     sourceTag = String(data.tag_name || pinnedTag || "");
@@ -238,19 +259,63 @@ async function installHarness() {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     await fsp.copyFile(tmp, dest);
     if (process.platform !== "win32") await fsp.chmod(dest, 0o755);
-    const alias = aliasPath();
-    try {
-      if (process.platform === "win32") await fsp.copyFile(dest, alias);
-      else await fsp.symlink(path.basename(dest), alias);
-    } catch (_) {
-      try { await fsp.copyFile(dest, alias); } catch (_) {}
-    }
+    const alias = await pointAlias(aliasTarget(dest));
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: true, path: dest, alias,
              tag: sourceTag, pinned: Boolean(pinnedTag), verifiedBy };
   } finally {
     if (cleanup) { try { await fsp.unlink(tmp); } catch (_) {} }
+  }
+}
+
+// What `lrf` runs. The local TUI doubles as the mode launcher (it reads the
+// app's mode.json every start and runs the farm TUI in farm mode), so when it
+// is installed lrf is always it, in both modes; otherwise the farm TUI.
+function aliasTarget(dest) {
+  const dir = path.dirname(dest);
+  const local = path.join(dir, process.platform === "win32" ? "harness-local.exe" : "harness-local");
+  try { if (fs.statSync(local).isFile()) return local; } catch (_) {}
+  return dest;
+}
+
+// Point `lrf` at target (a copy on Windows, a symlink elsewhere). A running
+// lrf.exe cannot be overwritten on Windows but can be renamed: move it aside.
+async function pointAlias(target) {
+  const alias = aliasPath();
+  const dir = path.dirname(alias);
+  try {
+    for (const n of await fsp.readdir(dir)) {
+      if (/^lrf\.exe\.old-\d+$/.test(n)) await fsp.unlink(path.join(dir, n)).catch(() => {});
+    }
+  } catch (_) {}
+  try { await fsp.unlink(alias); } catch (e) {
+    if (e && e.code !== "ENOENT") {
+      try { await fsp.rename(alias, alias + ".old-" + Date.now()); } catch (_) {}
+    }
+  }
+  try {
+    if (process.platform === "win32") await fsp.copyFile(target, alias);
+    else await fsp.symlink(path.basename(target), alias);
+  } catch (_) {
+    try { await fsp.copyFile(target, alias); } catch (e) {
+      console.warn("[harness] could not update lrf:", e && e.message);
+    }
+  }
+  return alias;
+}
+
+async function aliasMatches(dest) {
+  const alias = aliasPath();
+  try {
+    if (process.platform !== "win32") {
+      const st = await fsp.lstat(alias);
+      if (st.isSymbolicLink()) return (await fsp.readlink(alias)) === path.basename(dest);
+    }
+    const [a, b] = await Promise.all([sha256File(alias), sha256File(dest)]);
+    return a === b;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -263,7 +328,8 @@ async function ensureHarness() {
       const [want, have] = await Promise.all([sha256File(bundled), sha256File(dest)]);
       if (want !== have) return installHarness();
     }
-    try { await fsp.access(aliasPath()); } catch (_) { return installHarness(); }
+    // the mode may have changed since lrf was set: make it follow
+    if (!await aliasMatches(aliasTarget(dest))) await pointAlias(aliasTarget(dest));
     try { await addToUserPath(path.dirname(dest)); } catch (_) {}
     await addToCurrentPath(path.dirname(dest));
     return { ok: true, installed: false, path: dest, alias: aliasPath() };
@@ -273,5 +339,6 @@ async function ensureHarness() {
 }
 
 module.exports = { installHarness, ensureHarness, assetName, installPath, aliasPath,
+  setVariant, variant, aliasTarget,
   releaseForAsset, chooseRelease, readManifest, manifestPath,
   addToUserPath, addToUnixPath, bundledHarnessPath };

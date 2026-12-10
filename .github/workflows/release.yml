@@ -202,6 +202,44 @@ jobs:
             desktop/dist/*.deb
           if-no-files-found: error
 
+  local-service:
+    # Local mode's Harness service (+ local TUI), downloaded by the app on the
+    # first switch to local mode. Not required for a release: a platform that
+    # fails here just has no local-mode download for this version.
+    name: Build local service (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: linux-amd64 }
+          - { os: ubuntu-22.04-arm, target: linux-arm64 }
+          - { os: windows-latest, target: windows-amd64 }
+          - { os: macos-15, target: darwin-arm64 }
+          - { os: macos-13, target: darwin-amd64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: local/tui/go.mod
+          cache-dependency-path: local/tui/go.sum
+      - name: Build (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: PYTHON=python ./build-local.sh --service-only
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build-local.ps1 -ServiceOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-service-${{ matrix.target }}
+          path: local/build/release/*
+          if-no-files-found: error
+
   macos:
     name: Build desktop (macos)
     needs: prepare
@@ -320,7 +358,7 @@ jobs:
   publish:
     name: Publish release
     if: github.ref == 'refs/heads/main' && always() && needs.prepare.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.linux-arm64.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
-    needs: [prepare, android, desktop, linux-arm64, macos]
+    needs: [prepare, android, desktop, linux-arm64, macos, local-service]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -390,7 +428,7 @@ jobs:
   stage-publish:
     name: Publish staging build
     if: github.ref == 'refs/heads/staging' && always() && needs.prepare.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.linux-arm64.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
-    needs: [prepare, android, desktop, linux-arm64, macos]
+    needs: [prepare, android, desktop, linux-arm64, macos, local-service]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

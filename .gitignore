@@ -14,7 +14,17 @@ __pycache__/
 
 desktop/resources/harness/*
 !desktop/resources/harness/.gitkeep
+# local mode: staged by the local build (scripts/stage-sidecar.js, build-local.*)
+desktop/resources/sidecar/
+desktop/resources/harness-local/
+local/build/
+local/.venv/
+local/generated/
+local/tui/tui
+local/tui/tui.exe
 
 desktop/build/local-codesign/
 
 android/keystore/
+build.status
+build.log

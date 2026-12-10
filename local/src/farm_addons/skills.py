@@ -148,10 +148,13 @@ def repo_root():
     from runtime_paths import data_dir
     app_root = os.path.realpath(data_dir())
     p = os.path.realpath(_dir())
-    while p and p != "/":
+    while p:
         if os.path.isdir(os.path.join(p, ".git")) and p != app_root:
             return p
-        p = os.path.dirname(p)
+        parent = os.path.dirname(p)
+        if parent == p:  # filesystem root (C:\ on Windows, / on POSIX)
+            break
+        p = parent
     return None
 
 

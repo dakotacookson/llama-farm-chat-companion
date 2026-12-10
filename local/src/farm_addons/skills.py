@@ -261,7 +261,8 @@ def get_skill(slug: str):
     files = []
     for root, _dirs, fs in os.walk(base):
         for f in fs:
-            files.append(os.path.relpath(os.path.join(root, f), base))
+            files.append(os.path.relpath(os.path.join(root, f), base)
+                         .replace(os.sep, "/"))
     return {"slug": slug, "content": text, "meta": meta,
             "files": sorted(files)}
 

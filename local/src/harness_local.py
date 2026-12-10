@@ -201,6 +201,12 @@ def child_env(exe: str) -> dict:
     for k, v in os.environ.items():
         if k in _ENV_ALLOW or k.startswith(_ENV_PREFIX):
             env[k] = v
+    # Windows environment keys can be upper-cased on the way in; keep the
+    # canonical spellings that Node/Claude look up.
+    for alias in ("SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                  "PATHEXT", "COMSPEC", "TEMP", "TMP"):
+        if alias not in env and alias.upper() in env:
+            env[alias] = env[alias.upper()]
     # Ensure the adapter's own bin dir (and node) is on PATH.
     d = os.path.dirname(exe)
     env["PATH"] = d + os.pathsep + _search_path()

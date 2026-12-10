@@ -38,7 +38,7 @@ def test_index_codebase_git_guard_and_secret_filter(monkeypatch, tmp_path):
     res = asyncio.run(mc.index_codebase(
         "o", str(repo), model="nomic", limit=20))
     assert res["code_index"]["collection"] == seen["collection"]
-    names = [x.rsplit("/", 1)[-1] for x in seen["sources"]]
+    names = [__import__("os").path.basename(x) for x in seen["sources"]]
     assert "app.py" in names and "README.md" not in names
     assert ".env" not in names
     assert "secret_token.py" not in names

@@ -5541,7 +5541,12 @@ _NOTE_SAVE_TOOL = {
 
 
 _BOARD_SCRIPT = r'''#!/usr/bin/env python3
-import argparse, base64, fcntl, json, os, time
+import argparse, base64, json, os, time
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EVENTS = os.path.join(ROOT, "events.jsonl")
@@ -5554,8 +5559,20 @@ def b64(v):
 
 def lock(exclusive):
     f = open(LOCK, "a+")
-    fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
     return f
+
+def unlock(f):
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    f.close()
 
 def read_events(since, limit):
     out = []
@@ -5603,7 +5620,7 @@ def cmd_post(a):
                 fh.write("\nFiles: " + ", ".join(files) + "\n")
         print(json.dumps({"ok": True, "seq": ev["seq"]}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_read(a):
     f = lock(False)
@@ -5615,7 +5632,7 @@ def cmd_read(a):
                 contract = fh.read()
         print(json.dumps({"events": events, "contract": contract}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_contract_set(a):
     text = b64(a.text_b64)[:20000]
@@ -5625,7 +5642,7 @@ def cmd_contract_set(a):
             fh.write(text)
         print(json.dumps({"ok": True}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)

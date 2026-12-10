@@ -372,7 +372,7 @@ async def _index(name, model, docs, chunk_size, overlap, distance,
         raise ValueError("no text extracted from the provided sources")
 
     if max_chunks is None:
-        max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
+        max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "0"))
     _log.info("ingest_start collection=%s model=%s docs=%d chunks=%d",
               name, model, len(documents), len(entries))
     if max_chunks and len(entries) > max_chunks:

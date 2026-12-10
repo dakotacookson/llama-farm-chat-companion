@@ -1113,7 +1113,8 @@ function farmMcpServers(base, cfg) {
   } catch (_) { return []; }
   return [{
     type: 'http', name: 'farm', url,
-    headers: [{ name: 'Authorization', value: 'Bearer ' + key }],
+    headers: [{ name: 'Authorization', value: 'Bearer ' + key },
+              { name: 'X-Farm-Harness', value: '1' }],
   }];
 }
 

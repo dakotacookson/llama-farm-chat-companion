@@ -244,6 +244,7 @@ def farm_mcp_server(key: str, port: str = "", chat_id: str = "") -> list:
         except Exception:
             port = "8198"
     headers = [{"name": "Authorization", "value": "Bearer " + key}]
+    headers.append({"name": "X-Farm-Harness", "value": "1"})
     cid = str(chat_id or "").strip()[:120]
     if cid:
         headers.append({"name": "X-Farm-Chat", "value": cid})

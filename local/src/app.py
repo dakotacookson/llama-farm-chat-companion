@@ -122,9 +122,18 @@ from routes.prompts_host import router as prompts_host_router
 from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
+_IMPORT_ASST = time.time()
 from routes.assistant import router as assistant_router
 from routes.assistant_board import router as assistant_board_router
+try:
+    _rlog("[boot] assistant route imports %.2fs" % (time.time() - _IMPORT_ASST))
+except Exception:
+    pass
 from routes.addons_terminal import router as addons_terminal_router
+try:
+    _rlog("[boot] all route imports %.2fs" % (time.time() - _IMPORT_T0))
+except Exception:
+    pass
 from routes.addons_plugins import router as addons_plugins_router
 from routes.standalone_api import router as standalone_api_router
 from routes.local_app import router as local_app_router

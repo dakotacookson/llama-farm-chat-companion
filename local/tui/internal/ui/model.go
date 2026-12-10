@@ -652,6 +652,9 @@ func (m *Model) loadCapacity(model string) tea.Cmd {
 }
 
 func (m *Model) loadChat(id string) tea.Cmd {
+	if m.busy {
+		return m.noticeCmd("finish or stop the current response before switching chats")
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1138,6 +1141,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.curIndex = -1
 		m.agents = nil
 		m.todos = nil
+		m.queue = nil
+		m.pendingImages = nil
+		m.pendingImageNames = nil
+		m.pendingDocs = nil
 		m.refresh()
 		cmds = append(cmds, m.animCmd(), m.loadAgents(), m.listenAgents())
 		cmds = append(cmds, m.loadTodos(), m.loadCapacity(m.currentModel()))
@@ -1361,6 +1368,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 				m.chats = kept
+				// The active chat vanished: cancel any live stream before
+				// resetting so it cannot write into the new chat.
+				if m.streamCancel != nil {
+					m.streamCancel()
+					m.streamCancel = nil
+				}
+				m.streamCh = nil
+				m.busy = false
 				cmds = append(cmds, m.newChatCmd(""))
 			} else if action == "created" || action == "deleted" ||
 				action == "saved" || action == "cleared" {
@@ -2788,7 +2803,14 @@ func (m *Model) saveChatCmd() tea.Cmd {
 }
 
 func (m *Model) newChatCmd(title string) tea.Cmd {
+	if m.busy {
+		return m.noticeCmd("finish or stop the current response first")
+	}
 	m.chat = api.Chat{}
+	m.queue = nil
+	m.pendingImages = nil
+	m.pendingImageNames = nil
+	m.pendingDocs = nil
 	m.backend = ""
 	m.toolTrace = nil
 	m.curIndex = -1

@@ -340,6 +340,10 @@ class IpGateMiddleware:
             access.reset_request_auth()
             await _deny_foreign_host(scope, receive, send)
             return
+        try:
+            access.set_request_peer(scope.get("client"))
+        except Exception:
+            pass
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential

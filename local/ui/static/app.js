@@ -7971,8 +7971,8 @@ function _asstRefreshModelSelects() {
     }
     if (dsel && !dsel.value) dsel.value = "__chat__";
   }
-  _asstFillModelSelect("#asst-extract-model", c.chat, true);
-  _asstFillModelSelect("#asst-dream-model", c.chat, true);
+  _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
    ["#asst-vision", "Vision model"],
@@ -8020,8 +8020,8 @@ function _asstRenderConfig() {
   }
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
-  _asstFillModelSelect("#asst-extract-model", c.chat, true);
-  _asstFillModelSelect("#asst-dream-model", c.chat, true);
+  _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-dream-model", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
   _asstLoadCommands();

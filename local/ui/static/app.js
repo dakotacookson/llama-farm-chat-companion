@@ -15436,7 +15436,11 @@ function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
+  const _lcmS = (typeof window._lcmGetState === "function")
+    ? window._lcmGetState() : null;
   return {
+    ...(_lcmS ? { continue_mode: _lcmS.enabled,
+                  continue_order: _lcmS.order } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
@@ -15557,6 +15561,13 @@ function _asstApplySettings(s) {
   _asstUpdateFeatureGates();
   _asstUpdateMemoryUi();
   _asstUpdateContextBudget();
+  try {
+    if ((s.continue_mode !== undefined || Array.isArray(s.continue_order))
+        && typeof window._lcmApply === "function") {
+      window._lcmApply(!!s.continue_mode,
+                Array.isArray(s.continue_order) ? s.continue_order : []);
+    }
+  } catch (_) {}
 }
 
 let _asstSpEl = null;
@@ -16673,7 +16684,8 @@ document.addEventListener("click", async (e) => {
     st.enabled = !!(en && en.checked);
     try {
       await api("POST", "/api/assistant/settings",
-        { settings: { continue_mode: st.enabled, continue_order: st.order } });
+        { settings: { continue_mode: st.enabled, continue_order: st.order },
+          client_id: (typeof _asst !== "undefined" && _asst.clientId) || "" });
       const s = q("#lcm-status");
       if (s) { s.textContent = "Saved"; setTimeout(() => { s.textContent = ""; }, 1500); }
     } catch (e) {
@@ -16707,6 +16719,17 @@ document.addEventListener("click", async (e) => {
     }
   });
   try { load(); } catch (_) {}
+  window._lcmGetState = () => (st.loaded
+    ? { enabled: !!((q("#lcm-enabled") || {}).checked),
+        order: st.order.slice() } : null);
+  window._lcmApply = (enabled, order) => {
+    if (Array.isArray(order)) st.order = order.slice();
+    if (typeof enabled === "boolean") st.enabled = enabled;
+    if (!st.loaded) st.loaded = true;
+    const en = q("#lcm-enabled");
+    if (en) en.checked = st.enabled;
+    render();
+  };
   setTimeout(load, 1200);
 })();
 

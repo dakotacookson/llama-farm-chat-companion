@@ -466,7 +466,6 @@ def _mcp_identity() -> str:
         tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
         if tok.lower().startswith("bearer "):
             tok = tok[7:].strip()
-        tok = access._resolve_alias(tok)
         if tok and access.key_record(tok):
             return tok
     except Exception:
@@ -552,19 +551,6 @@ def _native_covered() -> set:
         "board_list", "board_new", "board_create", "board_update",
         "board_cards",
     }
-
-
-async def _safe_native_catalog(timeout: float = 8.0) -> dict:
-    """Native tool discovery must never hang an addons tool call.
-
-    In standalone the assistant context can touch local plugins/providers; if
-    one is slow or missing, return only the static native tools.
-    """
-    import asyncio
-    try:
-        return await asyncio.wait_for(_native_catalog(), timeout=timeout)
-    except Exception:  # noqa: BLE001
-        return {"tools": [], "map": {}, "dispatch": {}, "ctx": {}, "c": None}
 
 
 async def _native_catalog() -> dict:
@@ -730,7 +716,7 @@ async def _farm_ask_tool(arguments: dict):
         assistant_events.publish(owner, {
             "type": "ask_user", **payload})
         # MCP wants content blocks: a bare string was validated character by
-        # character and the cloud harness got ~300 errors instead of the answer
+        # character and cloud harnesses got ~300 errors instead of the answer
         return _text(await task)
     except Exception as e:  # noqa: BLE001
         return _error("ask_user failed: " + str(e), "farm_error")
@@ -1268,25 +1254,28 @@ async def call_farm_tool(name: str, arguments: dict):
 def build_server(manager) -> Server:
     server = Server("farm-addons", version="0.1.0",
                     instructions=(
-                        "These are the Llama Harness tools for this computer. "
-                        "MEMORY POLICY (always): when the user asks you to "
-                        "remember something, or states a lasting preference or "
-                        "fact about themselves, save it with farm_save_memory. "
-                        "Before answering anything about the user, their "
-                        "preferences or past conversations, call "
-                        "farm_search_memory. Do NOT use your own memory files "
-                        "(CLAUDE.md, MEMORY.md, ~/.claude, AGENTS.md or "
-                        "similar) for user memory: they are invisible to the "
-                        "Harness and to its other models. Notes for the "
-                        "user's Obsidian vault go through farm_save_note. "
-                        "Upstream MCP tools are namespaced '<server>__<tool>'; "
-                        "use addons_* to discover them. For parallel or "
-                        "background work use farm_spawn_agent and farm_board_*; "
-                        "for scheduled or recurring jobs use farm_automation_* "
-                        "rather than built-in cron/loop tools. For a question "
-                        "to the user call farm_ask_user and wait. Native "
-                        "Harness tools are mirrored as farm_<name> (memory, "
-                        "board, learning, brain, authoring, FS/LSP/git, "
+                        "Farm Addons aggregates MCP servers hosted by the "
+                        "Llama-RPC-Farm box. Upstream tools are namespaced as "
+                        "'<server>__<tool>'. Use addons_* meta-tools to discover "
+                        "what is available and which servers you may access. "
+                        "DELEGATION POLICY: for parallel, multi-step, or "
+                        "background work use the FARM system — farm_spawn_agent "
+                        "(optionally with board_id) plus farm_board_* — and "
+                        "track it on the farm Kanban board. Do NOT use your "
+                        "built-in Agent/subagent tool for farm work; it is not "
+                        "connected to the farm Agents tab or board. For "
+                        "scheduled, recurring, cron, or background jobs use the "
+                        "FARM scheduler via farm_automation_*; do NOT use your "
+                        "built-in Cron, ScheduleWakeup, loop, or schedule tools. "
+                        "When the user says 'my desktop/files/computer' or a "
+                        "Windows path, use farm_companion_* for the selected "
+                        "machine; your own Bash/Read run on the Linux farm host. "
+                        "For long-running commands use farm_companion_run with "
+                        "background:true, then poll farm_companion_job. "
+                        "For any question to the user, call farm_ask_user and "
+                        "wait; never ask questions in prose. Native Harness "
+                        "tools are mirrored as farm_<name> (memory, board, "
+                        "chief, learning, brain, authoring, FS/LSP/git, "
                         "terminal, plugins); call them directly."))
 
     def _visible():
@@ -1306,7 +1295,7 @@ def build_server(manager) -> Server:
                 inputSchema={"type": "object", "properties": {}},
             ),
             *_NATIVE_TOOLS,
-            *((await _safe_native_catalog()).get("tools") or []),
+            *(await _native_catalog()).get("tools", []),
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -1327,8 +1316,7 @@ def build_server(manager) -> Server:
                 ))
         return tools
 
-    @server.call_tool()
-    async def call_tool(name: str, arguments: dict):
+    async def _call_tool_impl(name: str, arguments: dict):
         arguments = arguments or {}
         if (name.startswith(("farm_", "addons_"))
                 and not _is_harness_caller()):
@@ -1346,15 +1334,10 @@ def build_server(manager) -> Server:
         if name == "addons_list_tools":
             rows = [{
                 "server": c.namespace,
-                "tool": f"{c.namespace}__{t.name}",
+                "tool": t.name,
                 "description": (t.description or "")[:200],
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)]
-            cat = await _safe_native_catalog()
-            rows += [{"server": "native", "tool": t.name,
-                      "description": (t.description or "")[:200],
-                      "destructive": False}
-                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])]
             return _text(rows)
         if name == "addons_search_tools":
             q = str(arguments.get("query") or "").lower()
@@ -1365,17 +1348,10 @@ def build_server(manager) -> Server:
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
-            cat = await _safe_native_catalog()
-            rows += [{"server": "native", "tool": t.name,
-                      "description": (t.description or "")[:200],
-                      "destructive": False}
-                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])
-                     if q in t.name.lower()
-                     or q in (t.description or "").lower()]
             return _text(rows)
 
         if name.startswith("farm_"):
-            cat = await _safe_native_catalog()
+            cat = await _native_catalog()
             native = (cat.get("map") or {}).get(name)
             if native:
                 return await _execute_native_mcp(cat, native, arguments)
@@ -1420,6 +1396,48 @@ def build_server(manager) -> Server:
                 structuredContent=getattr(result, "structuredContent", None),
                 isError=True)
         return content or _text("")
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict):
+        import time as _time
+        import asyncio as _asyncio
+        from . import tool_events as _te
+        owner = chat = ""
+        try:
+            import hashlib
+            who = _mcp_identity()
+            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16] if who else ""
+            chat = _mcp_chat()
+        except Exception:
+            pass
+        tid = "mcp-%d" % _time.time_ns()
+        try:
+            _te.publish(owner, chat, {"tool_call": {
+                "id": tid, "name": name, "arguments": arguments or {}}})
+        except Exception:
+            pass
+        try:
+            result = await _call_tool_impl(name, arguments)
+            out = ""
+            try:
+                out = str(getattr(result, "content", "") or result)[:4000]
+            except Exception:
+                out = ""
+            try:
+                _te.publish(owner, chat, {"tool_result": {
+                    "id": tid, "name": name, "output": out,
+                    "status": "completed"}})
+            except Exception:
+                pass
+            return result
+        except Exception as e:
+            try:
+                _te.publish(owner, chat, {"tool_result": {
+                    "id": tid, "name": name, "output": str(e)[:2000],
+                    "status": "error"}})
+            except Exception:
+                pass
+            raise
 
     @server.list_resources()
     async def list_resources():

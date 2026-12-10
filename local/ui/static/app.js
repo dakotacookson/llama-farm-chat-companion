@@ -14952,30 +14952,6 @@ on("#asst-budget-save", "click", async () => {
     _asstLoadBrain();
   } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
 });
-on("#asst-brain-sync", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  const model = $("#asst-embed")?.value || "";
-  if (msg) msg.textContent = "Rebuilding index…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/sync",
-                        { collection, model });
-    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
-      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
-});
-on("#asst-brain-import", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
-  if (msg) msg.textContent = "Importing…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/import", { collection });
-    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
-});
 on("#asst-rerank-download", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Downloading ONNX model (~91 MB)…";

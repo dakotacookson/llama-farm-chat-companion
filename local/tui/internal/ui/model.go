@@ -6636,7 +6636,7 @@ const helpText = `Harness terminal commands:
   /prompts [a,b]          select prompt commands
   /terminal [on|off]      terminal tool (empty = picker)
   /machine [id]           choose terminal machine backend
-  /workspace [path]       set this chat's code workspace (empty = form)
+  /workspace [path]       set this chat's code workspace (empty = picker)
   /index [path] [coll]    index a git workspace on this computer (empty = form)
   /collection <name>      memory collection
   /settings               edit Harness settings (modal)

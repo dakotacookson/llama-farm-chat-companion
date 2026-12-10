@@ -278,7 +278,7 @@ def _existing_dim(name: str):
 async def ingest(collection: str, model: str, sources: list,
                  chunk_size: int = 900, overlap: int = 120,
                  distance: str = "Cosine", upsert_batch: int = 64,
-                 owner: str = "") -> dict:
+                 owner: str = "", max_chunks: int | None = None) -> dict:
     name = _valid_name(collection)
     model = str(model or "").strip()
     if not model:
@@ -297,7 +297,7 @@ async def ingest(collection: str, model: str, sources: list,
                          .hexdigest()[:16], "source": label, "text": text}
                         for label, text in docs],
                        chunk_size, overlap, distance, upsert_batch,
-                       owner=owner)
+                       owner=owner, max_chunks=max_chunks)
     try:  # registry of source text: lets sync carry documents (not vectors)
         from . import rag_docs
         rag_docs.record_ingest(name, res.pop("_texts"), chunk_size, overlap,
@@ -350,18 +350,20 @@ async def index_docs(collection: str, model: str, docs: list,
     if recreate and meta.get("model") and meta["model"] != model:
         drop()
     try:
-        res = await _index(name, model, docs, chunk_size, overlap, distance, 64)
+        res = await _index(name, model, docs, chunk_size, overlap, distance, 64,
+                           max_chunks=0)
     except ValueError as e:
         if not (recreate and ("vector size" in str(e) or "built with dim" in str(e))):
             raise
         drop()
-        res = await _index(name, model, docs, chunk_size, overlap, distance, 64)
+        res = await _index(name, model, docs, chunk_size, overlap, distance, 64,
+                           max_chunks=0)
     res.pop("_texts", None)
     return res
 
 
 async def _index(name, model, docs, chunk_size, overlap, distance,
-                 upsert_batch, owner: str = "") -> dict:
+                 upsert_batch, owner: str = "", max_chunks: int | None = None) -> dict:
     model = str(model or "").strip()
     if not model:
         raise ValueError("embedding model is required")
@@ -369,10 +371,11 @@ async def _index(name, model, docs, chunk_size, overlap, distance,
     if not entries:
         raise ValueError("no text extracted from the provided sources")
 
-    max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
+    if max_chunks is None:
+        max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
     _log.info("ingest_start collection=%s model=%s docs=%d chunks=%d",
               name, model, len(documents), len(entries))
-    if len(entries) > max_chunks:
+    if max_chunks and len(entries) > max_chunks:
         raise ValueError(
             f"document produces {len(entries)} chunks, above the "
             f"{max_chunks}-chunk ingest limit; split the file or raise "

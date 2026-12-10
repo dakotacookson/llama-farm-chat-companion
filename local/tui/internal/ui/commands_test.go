@@ -507,9 +507,8 @@ func TestCommandCategory(t *testing.T) {
 func TestCodeCommandsOpenModals(t *testing.T) {
 	m := New(Options{})
 	m.chat.ID = "chat-1"
-	_ = m.runCommand("workspace")
-	if m.settingsEdit == nil || m.settingsEdit.Field != "chat_workspace" {
-		t.Fatalf("workspace command did not open its form: %+v", m.settingsEdit)
+	if cmd := m.runCommand("workspace"); cmd == nil {
+		t.Fatal("workspace command did not open its directory picker")
 	}
 	m.settingsEdit = nil
 	_ = m.runCommand("index")

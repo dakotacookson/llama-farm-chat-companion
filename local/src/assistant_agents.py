@@ -32,15 +32,35 @@ TERMINAL = ("done", "error", "cancelled")
 
 MAX_AGENTS_PER_OWNER = 40
 MAX_TASKS_PER_SPAWN = 16
+HARNESS_SUBAGENT_CONCURRENCY = 4
 
 
 # ---------------- capacity ----------------
 
 def _models() -> dict:
-    """Launch configs of local farm models by id. The local Harness has no
-    farm model catalog (models come from providers), so this is empty and
-    capacity falls back to the provider/cloud rules."""
-    return {}
+    now = time.time()
+    if now - _CAP_CACHE["ts"] < 3.0 and _CAP_CACHE["models"]:
+        return _CAP_CACHE["models"]
+    out = {}
+    try:
+        import config_loader as cfg
+        for m in cfg.list_models():
+            mid = (m.get("model_id") or "").strip()
+            if not mid:
+                continue
+            out[mid] = m
+            for var in (m.get("variants") or []):
+                label = str(var.get("label") or "").strip()
+                if not label:
+                    continue
+                merged = _merge_variant(m, var)
+                merged["model_id"] = f"{mid}--{label}"
+                out[merged["model_id"]] = merged
+    except Exception:
+        out = {}
+    _CAP_CACHE.update(ts=now, models=out)
+    return out
+
 
 def _merge_variant(model, var):
     """Base + explicit variant overrides; LB is opt-in per variant."""
@@ -129,6 +149,17 @@ def capacity_for_model(model_id: str) -> int:
         par = max(1, int(flags.get("parallel") or 1))
     except (TypeError, ValueError):
         par = 1
+    if m.get("load_balance"):
+        try:
+            import load_balance
+            groups = load_balance.groups_for_model(m)
+            try:
+                cap = max(1, int(m.get("lb_max_inflight") or par or 1))
+            except (TypeError, ValueError):
+                cap = max(1, par)
+            return max(1, len(groups)) * cap
+        except Exception:
+            return par
     return par
 
 
@@ -183,7 +214,16 @@ def _parallel(model_id: str) -> int:
 def _replicas(model_id: str) -> int:
     if is_cloud_model(model_id):
         return 1
-    return 1  # no load-balanced farm replicas locally
+    m = _models().get(str(model_id or ""))
+    if not m or not m.get("load_balance"):
+        return 1
+    try:
+        import load_balance
+        gmodel = dict(m)
+        gmodel["model_id"] = model_id
+        return max(1, len(load_balance.groups_for_model(gmodel)))
+    except Exception:
+        return 1
 
 
 def context_per_slot(model_id: str) -> int:

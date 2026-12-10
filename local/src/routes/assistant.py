@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from logging.handlers import RotatingFileHandler
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 import access
 import assistant_acp
@@ -41,20 +41,22 @@ import assistant_board
 import assistant_events
 import assistant_team
 import companion_harness
+import config_loader as cfg
+import engine_registry
 import features
 import farm_native
 import harness_backends
 import harness_local
 import model_retry
-import provider_route
-import standalone
 import runtime_paths
 import secrets_vault
 import settings_store
+import swap_manager
 import usage_summary
 from settings_store import (_dump_settings_yaml_preserving,
                             _load_settings_yaml_preserving)
-from web_shared import _gateway_headers, _gateway_url
+from web_shared import (_access_filter_models, _gateway_headers,
+                        _gateway_url, _raw_is_private)
 from farm_addons import (qdrant, ingest, memory_metrics, memory_router,
                          config as addon_config, skills, terminal, scoping,
                          commands_store, plugins_store)
@@ -68,25 +70,7 @@ def _require_enabled():
         raise HTTPException(status_code=404, detail="not found")
 
 
-async def _bind_provider_identity(request: Request = None):
-    # async on purpose: the contextvar must be set in the endpoint's task so
-    # memory/ingest calls deep inside a turn can resolve prov: models.
-    # WebSocket routes are also mounted on this router and have no Request;
-    # they do not need provider identity, so default it instead of failing.
-    if request is None:
-        return
-    try:
-        provider_route.bind(_owner(request), _store_key(request))
-    except Exception:
-        pass
-
-
-router = APIRouter(dependencies=[Depends(_require_enabled),
-                                 Depends(_bind_provider_identity)])
-
-# Standalone has no llama-swap: tell the user how to get a model instead.
-NO_PROVIDER_MSG = ("No model provider is set up. Add an OpenAI-compatible "
-                   "provider in Harness Settings → Providers.")
+router = APIRouter(dependencies=[Depends(_require_enabled)])
 
 _ASSISTANT_LOG = os.path.join(runtime_paths.data_dir(), "config",
                               "assistant", "assistant.log")
@@ -331,55 +315,52 @@ def _save_cloud_models(models, owner: str = "") -> None:
             names.append(name)
         if c:
             caps[name] = c
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        try:
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            if owner:
-                users = d.get("ollama_user_models")
-                if not isinstance(users, dict):
-                    users = {}
-                users[owner] = {"models": names[:200], "caps": caps}
-                d["ollama_user_models"] = users
-            else:
-                d["ollama_models"] = names[:200]
-                d["ollama_model_caps"] = caps
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-        except Exception:
-            pass
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        if owner:
+            users = d.get("ollama_user_models")
+            if not isinstance(users, dict):
+                users = {}
+            users[owner] = {"models": names[:200], "caps": caps}
+            d["ollama_user_models"] = users
+        else:
+            d["ollama_models"] = names[:200]
+            d["ollama_model_caps"] = caps
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
 
 
 def _save_cloud_concurrency(n) -> None:
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        try:
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-        except Exception:
-            pass
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
 
 
 def _save_cloud_contexts(vals: dict) -> None:
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        try:
-            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            if not isinstance(d, dict):
-                d = {}
-            clean = {}
-            for k, v in (vals or {}).items():
-                try:
-                    n = int(v)
-                except Exception:
-                    continue
-                if n > 0:
-                    clean[str(k)[:160]] = n
-            d["ollama_model_contexts"] = clean
-            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-        except Exception:
-            pass
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        clean = {}
+        for k, v in (vals or {}).items():
+            try:
+                n = int(v)
+            except Exception:
+                continue
+            if n > 0:
+                clean[str(k)[:160]] = n
+        d["ollama_model_contexts"] = clean
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
 
 
 def _context_from_show(data: dict) -> int:
@@ -884,12 +865,7 @@ async def _render_mcp_prompt(cmd: dict, args: list) -> str:
 def _load_providers(owner: str, key: str = "") -> list:
     data = _read_store(owner, key)
     vals = data.get("providers")
-    vals = [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
-    if not standalone.enabled():
-        # the Local card is this-computer-only; an older build may have synced it up
-        vals = [v for v in vals if str(v.get("id") or "") != "local-omni"
-                and str(v.get("kind") or "") != "local-omni"]
-    return vals
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
 
 
 @_store_locked
@@ -908,14 +884,7 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
-        roles = {}
-        for role in ("embedding_models", "vision_models"):
-            picked = [str(m)[:120] for m in (p.get(role) or [])
-                      if str(m)[:120] in models]
-            if picked:
-                roles[role] = picked
         clean.append({
-            **roles,
             "id": pid,
             "name": str(p.get("name") or pid)[:120],
             "base_url": base[:500],
@@ -971,6 +940,11 @@ _CM_READ_TIMEOUT = contextvars.ContextVar("farm_continue_read_timeout", default=
 
 
 def _is_quota_error(status: int, detail="") -> bool:
+    """True when a provider says this key is out of quota / rate-limited.
+
+    Continue mode switches to the next target only for these; ordinary 5xx
+    and transport errors stay on the current model's retry path.
+    """
     try:
         if int(status) in (402, 429):
             return True
@@ -986,6 +960,12 @@ def _is_quota_error(status: int, detail="") -> bool:
 
 def _continue_targets(owner: str, key: str, request: Request,
                       primary_model: str, extra_providers=None) -> list:
+    """Ordered fallback targets for Continue mode (quota/rate-limit only).
+
+    Each entry: {id, model, base, headers}. Honours the user's flat
+    continue_order list exactly as composed; local gateway models are
+    just entries without a prefix. Harness (ACP) entries are skipped.
+    """
     if _CM_DISABLE.get():
         return []
     try:
@@ -1048,6 +1028,8 @@ def _continue_targets(owner: str, key: str, request: Request,
 
 
 def _continue_all(owner, key, request, settings, extra=None) -> list:
+    """Full ordered Continue targets (primary first), ignoring the primary
+    exclusion that the in-turn fallback list uses."""
     st = dict(settings or {})
     st["continue_mode"] = True
     return _continue_targets(owner, key, request, "", extra=extra)
@@ -1084,6 +1066,11 @@ def _convo_transcript(convo) -> str:
 
 
 async def _harness_handoff(c, request, target, convo, emit) -> str:
+    """Continue an in-flight turn on an ACP harness after a quota failure.
+
+    Reuses the harness turn machinery with a transcript prompt so the agent
+    can pick up where the provider stopped. Streams deltas through emit().
+    """
     hid = str(target.get("harness") or "")
     hm = str(target.get("harness_model") or "")
     if not hid:
@@ -1331,14 +1318,6 @@ _PROVIDER_CATALOG = [
      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
      "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
      "docs": "https://ai.google.dev/gemini-api/docs/openai"},
-    {"id": "ollama-local", "name": "Ollama (this computer)",
-     "base_url": "http://127.0.0.1:11434/v1", "auth": "none", "models": [],
-     "docs": "https://github.com/ollama/ollama/blob/main/docs/openai.md",
-     "note": "OpenAI-compatible Ollama running locally. No key needed."},
-    {"id": "lmstudio", "name": "LM Studio",
-     "base_url": "http://127.0.0.1:1234/v1", "auth": "none", "models": [],
-     "docs": "https://lmstudio.ai/docs/app/api/endpoints/openai",
-     "note": "LM Studio's local server. No key needed."},
     {"id": "opencode", "name": "OpenCode Cloud",
      "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
      "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
@@ -1374,31 +1353,14 @@ def _provider_model_details(p: dict) -> tuple[list[str], dict]:
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
-    """Provider models join the pickers by role: embedding models go only to
-    the embedding list, vision models to vision (and chat), the rest to chat."""
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
         models, _ = _provider_model_details(p)
-        emb = set(p.get("embedding_models") or [])
-        vis = set(p.get("vision_models") or [])
         for m in models:
             mid = "prov:" + pid + ":" + str(m)
-            if m in emb:
-                lst = ctx.setdefault("embedding", [])
-                if mid not in lst:
-                    lst.append(mid)
-                continue
-            if m in vis:
-                lst = ctx.setdefault("vision", [])
-                if mid not in lst:
-                    lst.append(mid)
             if mid not in chat:
                 chat.append(mid)
-
-
-provider_route.set_resolver(
-    lambda owner, key, model: _provider_for_model(owner, key, model))
 
 
 _PLUGIN_TOOLS_CACHE: dict = {}
@@ -1794,8 +1756,7 @@ def _read_store(owner: str, key: str = "") -> dict:
     # Legacy plaintext: normalize + encrypt in place after a successful read.
     data = _normalize_store(data)
     try:
-        with _store_lock:  # one-time migration write, same lock as every save
-            _write_store(owner, data, key)
+        _write_store(owner, data, key)
     except Exception:
         pass
     return data
@@ -2332,19 +2293,18 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     """Keep messages before `index` (session revert to a turn boundary)."""
     owner = _owner(request)
     key = _store_key(request)
-    with _store_lock:  # read-modify-write: never lose a concurrent save
-        data = _read_store(owner, key)
-        chat = _find_chat(data, chat_id)
-        if chat is None:
-            raise HTTPException(404, "chat not found")
-        msgs = chat.get("messages") or []
-        keep = max(0, min(len(msgs), int(k.index or 0)))
-        chat["messages"] = msgs[:keep]
-        chat["summary"] = ""
-        chat["summary_upto"] = 0
-        chat["summary_anchor"] = ""
-        chat["updated"] = time.time()
-        _write_store(owner, data, key)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    msgs = chat.get("messages") or []
+    keep = max(0, min(len(msgs), int(k.index or 0)))
+    chat["messages"] = msgs[:keep]
+    chat["summary"] = ""
+    chat["summary_upto"] = 0
+    chat["summary_anchor"] = ""
+    chat["updated"] = time.time()
+    _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "chat": _chat_list_item(chat, chat_id),
@@ -2383,22 +2343,21 @@ class ForkIn(pydantic.BaseModel):
 async def fork_chat(chat_id: str, k: ForkIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
-    with _store_lock:  # read-modify-write: never lose a concurrent save
-        data = _read_store(owner, key)
-        src = _find_chat(data, chat_id)
-        if src is None:
-            raise HTTPException(404, "chat not found")
-        msgs = list(src.get("messages") or [])
-        if k.index is not None:
-            msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
-        now = time.time()
-        cid = secrets.token_hex(8)
-        chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
-                "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
-                "created": now, "updated": now}
-        data.setdefault("conversations", [])[:0] = [chat]
-        data["active_chat"] = cid
-        _write_store(owner, data, key)
+    data = _read_store(owner, key)
+    src = _find_chat(data, chat_id)
+    if src is None:
+        raise HTTPException(404, "chat not found")
+    msgs = list(src.get("messages") or [])
+    if k.index is not None:
+        msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
+            "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
@@ -2419,17 +2378,16 @@ async def import_chat(k: ImportChatIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
     msgs = _clean_messages(k.messages)
-    with _store_lock:  # read-modify-write: never lose a concurrent save
-        data = _read_store(owner, key)
-        now = time.time()
-        cid = secrets.token_hex(8)
-        chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
-                "messages": msgs,
-                "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
-                "created": now, "updated": now}
-        data.setdefault("conversations", [])[:0] = [chat]
-        data["active_chat"] = cid
-        _write_store(owner, data, key)
+    data = _read_store(owner, key)
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
+            "messages": msgs,
+            "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
@@ -2445,13 +2403,12 @@ class ArchiveIn(pydantic.BaseModel):
 async def archive_chat(chat_id: str, k: ArchiveIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
-    with _store_lock:  # read-modify-write: never lose a concurrent save
-        data = _read_store(owner, key)
-        chat = _find_chat(data, chat_id)
-        if chat is None:
-            raise HTTPException(404, "chat not found")
-        chat["archived"] = bool(k.archived)
-        _write_store(owner, data, key)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    chat["archived"] = bool(k.archived)
+    _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
@@ -2617,7 +2574,6 @@ class AutomationIn(pydantic.BaseModel):
     deliver: str = "inbox"
     chat_id: str = ""
     ask_options: list = []
-    runs_on: str = ""  # "here" | "farm" | a device id; empty keeps it
 
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
@@ -2632,7 +2588,6 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
             data["chat_id"] = _agg._mcp_chat() or ""
         except Exception:
             pass
-    data["runs_on"] = "here"  # single device
     if (data.get("target") in ("companion", "sandbox") and
             str(data.get("prompt") or "").strip() and
             not str(data.get("command") or "").strip()):
@@ -2739,15 +2694,11 @@ async def _memory_route_fallback(query: str, available: list, model: str,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     try:
-        if provider_route.is_provider_model(model):
-            # provider models are not llama.cpp: drop the Qwen template hint
-            body.pop("chat_template_kwargs", None)
-        url, headers, body = _model_target(model, "/v1/chat/completions",
-                                           request, body)
         async with httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=5.0, read=10.0,
                                       write=10.0, pool=5.0)) as client:
-            r = await client.post(url, json=body, headers=headers)
+            r = await client.post(_gateway_url("/v1/chat/completions"),
+                                  json=body, headers=_gateway_headers(request))
         if r.status_code != 200:
             return {}
         data = r.json() if isinstance(r.json(), dict) else {}
@@ -2785,32 +2736,6 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
         return ("[error] ask_decision needs state, question, and at least two "
                 "options; fall back to your own reasoning")
     options = options[:8]
-    if str(model or "") == "local:laya":
-        try:
-            from farm_addons import local_laya
-            out = await asyncio.to_thread(local_laya.predict, state, question,
-                                          options)
-        except Exception as e:  # noqa: BLE001
-            return ("[error] local Laya unavailable: " + str(e)[:400] +
-                    "; fall back to the chat model or heuristics")
-        probs = out.get("probabilities") or {}
-        try:
-            confidence = float(out.get("confidence") or 0.0)
-        except Exception:  # noqa: BLE001
-            confidence = 0.0
-        payload = {
-            "choice": out.get("choice"),
-            "confidence": round(confidence, 4),
-            "probabilities": {str(k): round(float(v), 4)
-                              for k, v in probs.items()
-                              if isinstance(v, (int, float))},
-            "inconclusive": confidence < 0.5,
-            "guidance": ("Decision is uncertain; fall back to the active chat/"
-                         "automation model." if confidence < 0.5 else
-                         "Use this as the first-pass result unless an explicit "
-                         "user instruction says otherwise."),
-        }
-        return json.dumps(payload, ensure_ascii=False)[:12000]
     # Laya/TypeSafe uses the dedicated /v1/systemone route, not chat
     # completions. This mirrors the Decision test tab: the gateway carries
     # key scoping + usage accounting; llama-swap routes by the body model.
@@ -2858,8 +2783,6 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
 
 def _automation_public(j: dict) -> dict:
     out = {k: v for k, v in j.items() if k not in ("key_enc",)}
-    out["runs_on"] = automation.runs_on(j)
-    out["runs_here"] = True
     try:
         out["running"] = automation.is_running(j.get("id"))
     except Exception:
@@ -3101,7 +3024,6 @@ async def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
     default = (str(settings.get("harness_backend") or "")
                or harness_backends.default_definition(rec, cfg))
     defs, availability = [], {}
-    to_probe = []
     for did, d in harness_backends.enabled_definitions(cfg).items():
         if did != "farm" and grants is not None and did not in grants:
             continue
@@ -3133,24 +3055,14 @@ async def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
         except Exception:
             farm_has = False
         if did != "farm" and farm_has:
-            entry["models"] = []
-            entry["current_model"] = ""
-            to_probe.append((entry, did))
+            try:
+                model_info = await harness_local.probe_models(did)
+                entry["models"] = model_info.get("models") or []
+                entry["current_model"] = model_info.get("current") or ""
+            except Exception:
+                entry["models"] = []
+                entry["current_model"] = ""
         defs.append(entry)
-
-    # Probe every backend at once and wait at most a few seconds: a cold
-    # probe starts the agent. One still running finishes in the background
-    # (shielded) and fills the cache for the next view.
-    async def _probe(entry, did):
-        try:
-            info = await asyncio.wait_for(
-                asyncio.shield(harness_local.probe_models(did)), timeout=5)
-            entry["models"] = info.get("models") or []
-            entry["current_model"] = info.get("current") or ""
-        except BaseException:  # noqa: BLE001 - timeout or probe failure
-            pass
-    if to_probe:
-        await asyncio.gather(*(_probe(e, d) for e, d in to_probe))
     return {"default": default,
             "granted": sorted(grants) if grants is not None else None,
             "definitions": defs,
@@ -3170,12 +3082,13 @@ class HarnessBackendSelectIn(pydantic.BaseModel):
 
 
 @router.get("/api/assistant/harness-backends/models")
-async def harness_backend_models(request: Request, definition: str = ""):
+async def harness_backend_models(request: Request, definition: str = "",
+                                  force: bool = False):
     did = str(definition or "").strip()
     if not did:
         raise HTTPException(400, "definition required")
     try:
-        return await harness_local.probe_models(did)
+        return await harness_local.probe_models(did, force=force)
     except Exception:
         return {"models": [], "current": ""}
 
@@ -3323,18 +3236,7 @@ async def list_assistant_providers(request: Request):
 
 @router.get("/api/assistant/providers/catalog")
 async def assistant_provider_catalog(request: Request):
-    rows = list(_PROVIDER_CATALOG)
-    try:
-        import standalone
-        if standalone.enabled():
-            rows.insert(0, {
-                "id": "local-omni", "name": "Local (this computer)",
-                "base_url": "", "auth": "none", "kind": "local-omni",
-                "models": ["lfm3-omni-2b"],
-                "note": "Engine, vision & audio, embeddings, reranker and Laya on this computer."})
-    except Exception:  # noqa: BLE001
-        pass
-    return {"providers": rows}
+    return {"providers": _PROVIDER_CATALOG}
 
 
 @router.put("/api/assistant/providers")
@@ -3674,43 +3576,39 @@ def _prompts_context(request: Request) -> list:
 def _context(request: Request) -> dict:
     owner = _owner(request)
     _migrate_legacy_cloud(owner)
-    # No farm model catalog: chat/vision/embedding models come from the
-    # providers (Local Omni and the local embedder included); voice input
-    # goes to Local Omni.
-    chat, vision, emb, dec = [], [], [], []
     try:
-        from routes.local_app import audio_models
-        audio = audio_models()
+        engine = engine_registry.get_engine()
+        models = cfg.list_models()
+        chat = _ids_with_variants(
+            _access_filter_models(engine.filter_models(models)))
+        vision = _ids_with_variants(
+            _access_filter_models(engine.filter_vision_models(models)))
+        audio = _ids_with_variants(
+            _access_filter_models(engine.filter_audio_models(models)))
+        tts = _ids_with_variants(
+            _access_filter_models(engine.filter_tts_models(models)))
+        emb = _ids_with_variants(
+            _access_filter_models(engine.filter_embedding_models(models)))
+        try:
+            dec = _ids_with_variants(
+                _access_filter_models(engine.filter_decision_models(models)))
+        except Exception:
+            dec = []
     except Exception:
-        audio = []
-    try:
-        from routes.local_app import tts_models
-        tts = tts_models()
-    except Exception:
-        tts = []
+        chat = vision = audio = tts = emb = dec = []
+    exclude = set(audio) | set(emb) | set(dec)
+    chat = [m for m in chat if m not in exclude]
+    # Vision models are also chat-capable (text in, text out), so the Chat
+    # picker must offer them too — but never an audio/embedding/decision model
+    # that merely carries a projector.
+    for vid in vision:
+        if vid not in exclude and vid not in chat:
+            chat.append(vid)
 
     try:
         _merge_provider_models(
-            {"chat": chat, "embedding": emb, "vision": vision},
-            _load_providers(_owner(request), _store_key(request)))
-    except Exception:
-        pass
-    try:
-        # standalone: the on-device embedder, once downloaded, is offered
-        # first so document memory works offline (phase 5)
-        from farm_addons import local_embed
-        if standalone.enabled() and local_embed.available() and \
-                local_embed.MODEL_ID not in emb:
-            emb.insert(0, local_embed.MODEL_ID)
-    except Exception:
-        pass
-    # standalone: Laya, once installed, is a decision model like any other
-    # (otherwise the picker drops the saved "local:laya" and shows none)
-    try:
-        from farm_addons import local_laya
-        if standalone.enabled() and local_laya.installed() and \
-                local_laya.MODEL_ID not in dec:
-            dec.insert(0, local_laya.MODEL_ID)
+            {"chat": chat}, _load_providers(_owner(request),
+                                            _store_key(request)))
     except Exception:
         pass
     # Ollama Cloud models are admin-configured and granted per user exactly
@@ -4090,8 +3988,6 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   decision_model: str = "", workspace: str = "") -> list:
     if not query:
         return []
-    if str(decision_model or "") == "__chat__":
-        decision_model = ""
     k = max(1, min(int(k or 4), 12))
     pool_k = k * 4 if (graph or rerank) else k
     try:
@@ -4107,15 +4003,6 @@ async def _recall(collection: str, model: str, query: str, k: int,
                                       model=model, workspace=workspace)
     fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
                       or "qwen3-5-4b-q4-0--config-1").strip()
-    try:
-        import standalone as _standalone
-        if _standalone.enabled() and request is not None:
-            _s = _load_settings(_owner(request), _store_key(request))
-            fallback_model = (str(_s.get("decision_model") or "").strip()
-                              or str(_s.get("chat_model") or "").strip()
-                              or fallback_model)
-    except Exception:  # noqa: BLE001
-        pass
 
     async def _decide_memory(q, available):
         if not (request and (decision_model or fallback_model)):
@@ -4338,44 +4225,188 @@ class ChatIn(pydantic.BaseModel):
     tools_enabled: bool = True
 
 
-def _model_target(model: str, path: str, request: Request, payload: dict):
-    """(url, headers, payload) for one model call: a prov: model goes to its
-    provider with the bare model name, anything else to the gateway."""
-    try:
-        t = provider_route.target(model, path)
-    except provider_route.ProviderUnavailable as e:
-        raise HTTPException(404, str(e))
-    if t:
-        url, headers, name = t
-        return url, headers, dict(payload, model=name)
-    return _gateway_url(path), _gateway_headers(request), payload
-
-
-def _provider_error_text(model: str, err: Exception, request: Request) -> str:
-    """A readable reason when a provider model cannot be reached."""
-    if not provider_route.is_provider_model(model):
-        return ""
-    if not isinstance(err, (httpx.TransportError, httpx.TimeoutException)):
-        return ""
-    prov = _provider_for_model(_owner(request), _store_key(request), model)
-    if not prov:
-        return ("The provider for " + model + " is no longer configured. "
-                "Pick another model or fix it in Harness Settings → Providers.")
-    what = "timed out" if isinstance(err, httpx.TimeoutException) else \
-        "could not be reached"
-    return (f"Provider {provider_route.describe(prov)} {what}. Check that it "
-            "is running and reachable, or fix it in Harness Settings → "
-            "Providers.")
-
-
 def _check_model(mid: str) -> None:
     if not mid:
         raise HTTPException(400, "model is required")
     if access.gate_open():
         return
+    base_mid = mid.split("--")[0]
+    if _raw_is_private(base_mid):
+        raise HTTPException(404, f"model '{mid}' not found")
     allow = access.view_allow()
     if allow is not None and mid not in allow:
         raise HTTPException(404, f"model '{mid}' not found")
+
+
+def _silent_wav_uri() -> str:
+    import wave
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 1600)
+    return "data:audio/wav;base64," + base64.b64encode(b.getvalue()).decode()
+
+
+def _swap_running_models() -> set:
+    try:
+        st = swap_manager.status()
+        if not st.get("running"):
+            return set()
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{st['port']}/running", timeout=5) as r:
+            data = json.loads(r.read() or b"{}")
+        return {str(m.get("model")) for m in (data.get("running") or [])
+                if m.get("model") and m.get("state") == "ready"}
+    except Exception:
+        return set()
+
+
+class WarmIn(pydantic.BaseModel):
+    models: list[str] = []
+    chat_id: str = ""
+    backend: str = ""
+
+
+@router.post("/api/assistant/warm")
+async def assistant_warm(w: WarmIn, request: Request):
+    """Wait for the selected Assistant models to be loaded before the UI
+    starts audio transcription, document ingest, memory recall, or chat."""
+    models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
+    cloud = [m for m in models if m.startswith(("ollama:", "prov:"))]
+    models = [m for m in models
+              if not m.startswith(("ollama:", "prov:"))]
+    # Never send harness ids to llama-swap, and never preload the farm chat
+    # model when the caller's saved default is a cloud harness (stale clients
+    # used to warm Inkling during Claude turns).
+    models = [m for m in models if not m.startswith("harness:")]
+    # Effective backend: explicit request, then the chat's pinned backend, then
+    # the saved default. A harness turn never needs the farm chat model.
+    _hb = str(getattr(w, "backend", "") or "").strip()
+    _settings = {}
+    try:
+        _owner_ = _owner(request)
+        _key_ = _store_key(request)
+        _settings = _load_settings(_owner_, _key_)
+        if not _hb and getattr(w, "chat_id", ""):
+            _chat = _find_chat(_read_store(_owner_, _key_),
+                               str(w.chat_id)) or {}
+            _hb = str(_chat.get("backend") or "").strip()
+        if not _hb:
+            _hb = str(_settings.get("harness_backend") or "").strip()
+        if _hb and _hb != "farm":
+            _chatm = str(_settings.get("chat_model") or "")
+            if _chatm:
+                models = [m for m in models if m != _chatm]
+            try:
+                _ctx = await run_in_threadpool(_context, request)
+                _keep = (set(_ctx.get("audio") or [])
+                         | set(_ctx.get("embedding") or [])
+                         | set(_ctx.get("decision") or []))
+                if _keep:
+                    models = [m for m in models
+                              if m.split("--")[0] in _keep]
+            except Exception:
+                pass
+    except Exception:
+        pass
+    if not models:
+        # Cloud-only chats need no local llama-swap model.
+        return {"ok": True, "models": cloud,
+                "already_ready": cloud, "cloud": True}
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
+    for mid in models:
+        _check_model(mid)
+    ready = _swap_running_models()
+    todo = [m for m in models if m not in ready]
+    _alog("warm_start user=%s models=%s ready=%d todo=%d",
+          _login_name(request), ",".join(models), len(ready), len(todo))
+    if not todo:
+        _alog("warm_done models=%s already_ready=1", ",".join(models))
+        return {"ok": True, "models": models, "already_ready": models}
+    ctx = await run_in_threadpool(_context, request)
+    audio = set(ctx.get("audio") or [])
+    emb = set(ctx.get("embedding") or [])
+    dec = set(ctx.get("decision") or [])
+
+    async def warm_one(mid: str):
+        base = mid.split("--")[0]
+        if base in emb:
+            path = "/v1/embeddings"
+            payload = {"model": mid, "input": "warmup"}
+        elif base in audio:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1, "messages": [{
+                "role": "user", "content": [{
+                    "type": "input_audio",
+                    "input_audio": {"data": _silent_wav_uri(), "format": "wav"},
+                }],
+            }]}
+        elif base in dec:
+            path = "/v1/systemone"
+            payload = {"model": mid, "state": "warmup",
+                       "questions": {"route": {"type": "choice",
+                                               "instructions": "Pick one",
+                                               "criteria": {"yes": 1,
+                                                            "no": 2}}}}
+        else:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}
+        timeout = httpx.Timeout(
+            connect=10.0,
+            read=float(_CM_READ_TIMEOUT.get() or 7200.0),
+            write=60.0, pool=60.0)
+        last = ""
+        for attempt in range(model_retry.MAX_ATTEMPTS):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    r = await client.post(_gateway_url(path), json=payload,
+                                          headers=_gateway_headers(request))
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                if (attempt < model_retry.MAX_ATTEMPTS - 1
+                        and model_retry.is_retryable(last)):
+                    await asyncio.sleep(model_retry.backoff_delay(
+                        attempt, model_retry.parse_retry_after(last)))
+                    continue
+                break
+            if r.status_code < 400 or mid in _swap_running_models():
+                _alog("warm_ready model=%s", mid)
+                return mid
+            last = f"HTTP {r.status_code} {r.text[:400]}"
+            if (r.status_code in (429, 500, 502, 503, 504)
+                    and attempt < model_retry.MAX_ATTEMPTS - 1):
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                await asyncio.sleep(model_retry.backoff_delay(
+                    attempt, model_retry.parse_retry_after(r.headers.get(
+                        "Retry-After", ""))))
+                continue
+            break
+        _alog("warm_error model=%s error=%s", mid, last[:500],
+              level=logging.WARNING)
+        raise HTTPException(502, f"warm {mid} failed: {last}")
+
+    results = await asyncio.gather(*(warm_one(m) for m in todo),
+                                   return_exceptions=True)
+    errors = [str(x) for x in results if isinstance(x, Exception)]
+    if errors:
+        _alog("warm_done errors=%s", "; ".join(errors)[:800],
+              level=logging.WARNING)
+        raise HTTPException(502, "; ".join(errors))
+    _alog("warm_done models=%s warmed=%s", ",".join(models),
+          ",".join(todo))
+    return {"ok": True, "models": models, "warmed": todo}
+
+
+DEFAULT_CONTEXT_COMPACT_PERCENT = 90
 
 
 def _model_context_tokens(model_id: str, provider_context: int | None = None) -> int:
@@ -4411,7 +4442,7 @@ def _model_context_tokens(model_id: str, provider_context: int | None = None) ->
                 "copilot": 128000, "antigravity": 200000}.get(hb, 128000)
     try:
         # resolve base OR `mid--variant` ids from the effective config map
-        m = assistant_agents.model_config(model_id) or {}
+        m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
         if hasattr(m, "get"):
             flags = m.get("flags") or {}
         else:
@@ -5335,10 +5366,8 @@ _MEMORY_SAVE_TOOL = {
     "function": {
         "name": "save_memory",
         "description": (
-            "Save a durable fact or preference the user asked you to remember "
-            "(\"remember that…\", \"I like…\"). This is the Harness's memory, "
-            "shared by every model the user chats with: use it instead of any "
-            "built-in memory file. Do not save ordinary chat, secrets, or credentials "
+            "Save a durable fact or preference the user explicitly asked you "
+            "to remember. Do not save ordinary chat, secrets, or credentials "
             "unless the user explicitly asks. Use search_memory before saving "
             "when unsure whether it already exists."),
         "parameters": {
@@ -6557,8 +6586,9 @@ def _normalize_ask_questions(args: dict) -> list:
 
 
 def _ask_resolved(qid: str) -> None:
-    """Forget a question and tell every open window (GUI, TUI) it is done, so
-    a form still showing it elsewhere closes instead of failing on send."""
+    """Forget a question and tell every open client (GUI, TUI, companion) it is
+    done, so a form still showing it elsewhere closes instead of failing on
+    send with 'question expired or unknown'."""
     _ASK_PENDING.pop(qid, None)
     try:
         assistant_events.publish_all({"type": "ask_user_resolved", "id": qid})
@@ -7032,10 +7062,17 @@ def _strict_tools_enabled(settings) -> bool:
 
 
 def _strict_tools(tools) -> list:
+    """Mark only strictly-compatible OpenAI tool schemas as strict.
+
+    OpenAI strict mode requires every property to be required plus
+    additionalProperties:false. Tools with optional args are left untouched
+    so we never force optional parameters to be present.
+    """
     out = []
     for t in (tools or []):
         if not isinstance(t, dict):
-            out.append(t); continue
+            out.append(t)
+            continue
         fn = t.get("function") or {}
         params = fn.get("parameters")
         ok = False
@@ -7043,9 +7080,15 @@ def _strict_tools(tools) -> list:
             props = params.get("properties") or {}
             req = params.get("required") or []
             if isinstance(props, dict) and set(req) == set(props.keys()):
-                p2 = dict(params); p2["additionalProperties"] = False
-                fn2 = dict(fn); fn2["parameters"] = p2; fn2["strict"] = True
-                t2 = dict(t); t2["function"] = fn2; out.append(t2); ok = True
+                p2 = dict(params)
+                p2["additionalProperties"] = False
+                fn2 = dict(fn)
+                fn2["parameters"] = p2
+                fn2["strict"] = True
+                t2 = dict(t)
+                t2["function"] = fn2
+                out.append(t2)
+                ok = True
         if not ok:
             out.append(t)
     return out
@@ -7990,28 +8033,23 @@ async def _execute_tool_text(name, args, spec, user, session,
         import json as _json
         try:
             if spec.get("op") == "list":
-                local = standalone.enabled()
                 rows = [
-                    {"id": "sandbox",
-                     "name": "Docker sandbox" if local else "Open Terminal",
+                    {"id": "sandbox", "name": "Open Terminal",
                      "platform": "linux", "connected": True,
                      "selected": _terminal_target(owner, store_key) == "sandbox"},
-                    {"id": "farm",
-                     "name": "This computer" if local else "Farm native",
-                     "platform": platform.system().lower(),
-                     "connected": True if local else bool(_control_identity()),
+                    {"id": "farm", "name": "Farm native",
+                     "platform": "linux", "connected": bool(_control_identity()),
                      "selected": _terminal_target(owner, store_key) == "farm"},
                 ]
-                if not local:
-                    for h in companion_harness.harnesses(owner, include_offline=True):
-                        rows.append({
-                            "id": h.get("id") or "",
-                            "name": h.get("name") or h.get("id") or "",
-                            "platform": h.get("platform") or "",
-                            "workspace": h.get("workspace") or "",
-                            "connected": bool(h.get("connected")),
-                            "selected": h.get("id") == (companion_harness.selected(owner) or ""),
-                        })
+                for h in companion_harness.harnesses(owner, include_offline=True):
+                    rows.append({
+                        "id": h.get("id") or "",
+                        "name": h.get("name") or h.get("id") or "",
+                        "platform": h.get("platform") or "",
+                        "workspace": h.get("workspace") or "",
+                        "connected": bool(h.get("connected")),
+                        "selected": h.get("id") == (companion_harness.selected(owner) or ""),
+                    })
                 return _json.dumps({"terminal_target": _terminal_target(owner, store_key),
                                     "selected": companion_harness.selected(owner) or "none",
                                     "machines": rows}, indent=2)[:12000]
@@ -8534,16 +8572,15 @@ def _parse_agent_report(text: str) -> dict:
 
 def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
     try:
-        with _store_lock:  # read-modify-write: never lose a concurrent save
-            data = _read_store(owner, key)
-            chat = _find_chat(data, chat_id)
-            if chat is None:
-                return False
-            msgs = list(chat.get("messages") or [])
-            msgs.append(msg)
-            chat["messages"] = _clean_messages(msgs)
-            chat["updated"] = time.time()
-            _write_store(owner, data, key)
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            return False
+        msgs = list(chat.get("messages") or [])
+        msgs.append(msg)
+        chat["messages"] = _clean_messages(msgs)
+        chat["updated"] = time.time()
+        _write_store(owner, data, key)
         return True
     except Exception:
         return False
@@ -9679,7 +9716,21 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
     model = str((settings.get("chat_model") if unified else
                  (settings.get("planner_model") or settings.get("chat_model")))
                 or card.get("assignee_model") or "")
-    available = []  # subtasks use the default model
+    available = []
+    try:
+        for m in cfg.list_models()[:40]:
+            mid = str((m or {}).get("model_id") or "").strip()
+            if not mid:
+                continue
+            try:
+                spare = max(0, assistant_agents.subagent_capacity(mid) -
+                            assistant_agents.active_count_for_model(owner, mid))
+            except Exception:
+                spare = 0
+            if spare > 0:
+                available.append(f"{mid} (spare {spare})")
+    except Exception:
+        pass
     text = ""
     if model:
         system = ("You plan work. Return ONLY JSON: "
@@ -10161,10 +10212,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         ask_used = False
         if terminal_enabled and not companion:
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
-        timeout = httpx.Timeout(
-            connect=10.0,
-            read=float(_CM_READ_TIMEOUT.get() or 7200.0),
-            write=60.0, pool=60.0)
+        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
+                                pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             rounds = 0
             empty_retries = 0
@@ -10309,7 +10358,6 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 _prev = _targets[_ti]["id"]
                                 _ti += 1
                                 _t = _targets[_ti]
-
                                 if _t.get("kind") == "harness":
                                     try:
                                         await q.put(("event", {"continue": {
@@ -10799,8 +10847,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 detail = type(e).__name__ + ": " + (str(e) or "(no message)")
                 _alog("stream_task_failed error=%s trace=%s", detail,
                       traceback.format_exc()[-4000:])
-                final = (_provider_error_text(c.model, e, request)
-                         or f"Tool loop failed: {detail}")
+                final = f"Tool loop failed: {detail}"
                 # A failed turn must not leave its workers running.
                 try:
                     assistant_agents.cancel_all(
@@ -10949,14 +10996,6 @@ def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
             "message follows):\n" + "\n".join(lines) + "\n\n")
 
 
-_HARNESS_MEMORY_POLICY = (
-    "Memory: this Harness keeps the user's memory, shared with every model "
-    "they use. When they ask you to remember something or tell you a lasting "
-    "preference, call farm_save_memory. Before answering about them or past "
-    "conversations, call farm_search_memory. Never use your own memory files "
-    "(CLAUDE.md, MEMORY.md, ~/.claude/..., AGENTS.md) for this.\n\n")
-
-
 def _machine_context(request) -> str:
     """Tell the external harness which companion is the user's own machine."""
     try:
@@ -10966,14 +11005,6 @@ def _machine_context(request) -> str:
         return ""
     if not harnesses:
         return ""
-    try:
-        import standalone
-        if standalone.enabled():
-            # the agent runs on this computer: its own tools are the user's
-            return ("You are running on the user's own computer; your own file "
-                    "and shell tools act on it directly.\n\n")
-    except Exception:
-        pass
     sel = companion_harness.selected(owner) or ""
     m = next((h for h in harnesses if h.get("id") == sel), None)
     if m is None:
@@ -11462,22 +11493,36 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except Exception:
                     pass
 
-            prompt_task = asyncio.create_task(companion_harness.enqueue_job(
-                owner, {"kind": "backend_prompt", "session_key": session_key,
-                        "args": {"sessionId": sess["session_id"],
-                                 "text": ((_machine_context(request)
-                                           + _farm_delegation_policy()
-                                           + _HARNESS_MEMORY_POLICY
-                                           + _farm_skills_context(request)
-                                           + _recent_transcript(c.messages)
-                                           + "User: " + last_user)
-                                          if new_session else last_user),
-                                 "harness_model": _hm,
-                                 "permission_mode": ("bypassPermissions"
-                                                     if settings.get("bypass_permissions")
-                                                     else "default")}},
-                timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
+            pstate = {"out": False}
+            _pjob = {"kind": "backend_prompt", "session_key": session_key,
+                     "args": {"sessionId": sess["session_id"],
+                              "text": ((_machine_context(request)
+                                        + _farm_delegation_policy()
+                                        + _farm_skills_context(request)
+                                        + _recent_transcript(c.messages)
+                                        + "User: " + last_user)
+                                       if new_session else last_user),
+                              "harness_model": _hm,
+                              "permission_mode": ("bypassPermissions"
+                                                  if settings.get("bypass_permissions")
+                                                  else "default")}}
+
+            async def _external_prompt():
+                res = {}
+                for _a in range(3):
+                    res = await companion_harness.enqueue_job(
+                        owner, _pjob, timeout=7200, harness_id=hid,
+                        on_event=on_event)
+                    if (res.get("ok") or not res.get("retryable")
+                            or pstate["out"] or _a >= 2):
+                        return res
+                    _alog("backend_remote_retry backend=%s attempt=%d err=%s",
+                          backend_id, _a + 1, str(res.get("error"))[:300],
+                          level=logging.WARNING)
+                    await asyncio.sleep(min(2 ** _a, 8))
+                return res
+            prompt_task = asyncio.create_task(_external_prompt())
             used_model = ""
             perm_tasks = set()
 
@@ -11902,8 +11947,25 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                 400, "Ollama Cloud is not configured by the farm admin")
     else:
         _check_model(c.model)
-        raise HTTPException(400, f"'{c.model}' is not a model on this computer. "
-                                 "Pick a provider model (Harness Settings → Providers).")
+        st = swap_manager.status()
+        if not st.get("running"):
+            # Local model with llama-swap stopped: start it for the user
+            # instead of blocking the turn. Cloud/provider models never get
+            # here. Give it a bounded window to come up.
+            _alog("swap_autostart model=%s", c.model, level=logging.WARNING)
+            try:
+                await run_in_threadpool(swap_manager.launch)
+            except Exception as e:  # noqa: BLE001
+                _alog("swap_autostart_failed error=%s", str(e)[:300],
+                      level=logging.WARNING)
+            for _ in range(40):
+                st = swap_manager.status()
+                if st.get("running"):
+                    break
+                await asyncio.sleep(0.5)
+            if not st.get("running"):
+                raise HTTPException(
+                    503, "llama-swap could not start — check the host logs")
 
     _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
           "skills=%d mcp=%d terminal=%s collection=%s",
@@ -12342,10 +12404,10 @@ async def _complete(model: str, messages: list, system: str,
                "messages": ([{"role": "system", "content": system}]
                             if system else []) + messages}
     timeout = httpx.Timeout(connect=10.0, read=3600.0, write=60.0, pool=60.0)
-    url, headers, payload = _model_target(model, "/v1/chat/completions",
-                                          request, payload)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.post(url, json=payload, headers=headers)
+        r = await client.post(_gateway_url("/v1/chat/completions"),
+                              json=payload,
+                              headers=_gateway_headers(request))
         if r.status_code != 200:
             try:
                 msg = (r.json().get("error") or {}).get("message")
@@ -12423,7 +12485,9 @@ async def assistant_decide_chat(d: DecideChatIn, request: Request):
     Streams SSE: a `decision` event first, then chat deltas."""
     _check_model(d.chat_model)
     _check_model(d.decision_model)
-    raise HTTPException(503, "Decision models are not available in the local Harness yet.")
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
     try:
         prepared = await _prepare_decision(
             d.chat_model, d.messages, d.system_prompt, request)
@@ -12989,6 +13053,96 @@ async def desktop_git_diff(request: Request, path: str = "",
         request, "vcs_diff", {"path": path, "staged": staged})
 
 
+_PAIR_CODES: dict = {}
+
+
+def _pair_cleanup():
+    now = time.time()
+    for code, ent in list(_PAIR_CODES.items()):
+        if float(ent.get("expires") or 0) < now:
+            _PAIR_CODES.pop(code, None)
+
+
+@router.post("/api/companion/pair")
+async def companion_pair_create(request: Request):
+    _pair_cleanup()
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        raise HTTPException(400, "An API-key identity is required for pairing")
+    code = secrets.token_urlsafe(24)
+    base = str(request.base_url).rstrip("/")
+    pin = str(os.environ.get("FARM_TLS_PIN") or "").strip()
+    ca_url = base + "/api/tls/ca.crt" if os.environ.get("FARM_TLS_CA") else ""
+    _PAIR_CODES[code] = {"key": key, "expires": time.time() + 300,
+                         "base": base, "pin": pin, "ca_url": ca_url}
+    return {"code": code, "expires_in": 300, "url": base,
+            "tls_pin": pin, "tls_ca_url": ca_url,
+            "pair_url": base + "/companion/pair?code=" + code}
+
+
+class PairExchangeIn(pydantic.BaseModel):
+    code: str = ""
+
+
+@router.post("/api/companion/pair/exchange")
+async def companion_pair_exchange(k: PairExchangeIn):
+    _pair_cleanup()
+    ent = _PAIR_CODES.pop(str(k.code or ""), None)
+    if not ent:
+        raise HTTPException(404, "pairing code expired or already used")
+    return {"url": ent["base"], "key": ent["key"],
+            "pin": ent.get("pin") or "", "tls_pin": ent.get("pin") or "",
+            "ca_url": ent.get("ca_url") or ""}
+
+
+@router.get("/api/companion/pair/{code}/qr.svg")
+async def companion_pair_qr(code: str):
+    _pair_cleanup()
+    if code not in _PAIR_CODES:
+        raise HTTPException(404, "pairing code expired")
+    import qrcode
+    import qrcode.image.svg
+    base = _PAIR_CODES[code]["base"]
+    url = base + "/companion/pair?code=" + code
+    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(content=buf.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
+
+
+@router.get("/companion/pair")
+async def companion_pair_page(code: str = ""):
+    import html
+    safe = html.escape(str(code or ""))
+    deep = "llamafarm-companion://connect?pair=" + safe
+    # The deep link is completed with the farm base by JS after load.
+    return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect companion</title>
+<style>body{font:16px system-ui;background:#11151c;color:#e2e8f3;padding:24px;text-align:center}
+a,button{display:block;margin:10px auto;padding:12px 16px;border-radius:10px;
+background:#23324a;color:#e2e8f3;text-decoration:none;border:0;font:inherit;max-width:320px}
+small{color:#7b87a3}</style></head><body>
+<h2>Opening the companion…</h2>
+<p>If nothing happens, install the app or open it manually.</p>
+<a id="open" href="#">Open companion</a>
+<a href="https://github.com/dakotacookson/llama-farm-chat-companion/releases/latest">Download Android / desktop</a>
+<p><small>Pairing code expires in 5 minutes and works once.</small></p>
+<script>
+var code = %s;
+var pin = %s;
+var base = location.origin;
+var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
+  + "&pair=" + encodeURIComponent(code)
+  + (pin ? "&pin=" + encodeURIComponent(pin) : "");
+document.getElementById("open").href = link;
+setTimeout(function(){ location.href = link; }, 250);
+</script></body></html>""" % (json.dumps(str(code or "")),
+          json.dumps(str(_PAIR_CODES.get(code, {}).get("pin") or ""))))
+
+
 @router.post("/api/assistant/companion/harness/poll")
 async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  workspace: str | None = None,
@@ -13418,14 +13572,13 @@ async def delete_agent(agent_id: str, request: Request):
     key = _store_key(request)
     assistant_agents.remove(owner, agent_id)
     try:
-        with _store_lock:  # read-modify-write: never lose a concurrent save
-            data = _read_store(owner, key)
-            arr = data.get("agents")
-            if isinstance(arr, list):
-                data["agents"] = [a for a in arr
-                                  if not (isinstance(a, dict)
-                                          and a.get("id") == agent_id)]
-                _write_store(owner, data, key)
+        data = _read_store(owner, key)
+        arr = data.get("agents")
+        if isinstance(arr, list):
+            data["agents"] = [a for a in arr
+                              if not (isinstance(a, dict)
+                                      and a.get("id") == agent_id)]
+            _write_store(owner, data, key)
     except Exception:
         pass
     assistant_agents.publish(owner, {
@@ -13823,9 +13976,7 @@ async def brain_status(request: Request):
                           "rerank": bool(settings.get("memory_rerank")),
                           "rerank_mode": rerank_mode,
                           "rerank_dir": rerank_dir,
-                          "can_download": admin,
-                          **({"local_embed": _local_embed_status()}
-                             if standalone.enabled() else {})},
+                          "can_download": admin},
             "extraction": extraction,
             "metrics": memory_metrics.snapshot(owner)}
 
@@ -14272,25 +14423,6 @@ async def rerank_download(request: Request, k: RerankDownloadIn | None = None):
         raise HTTPException(502, str(e)[:300])
 
 
-def _local_embed_status() -> dict:
-    from farm_addons import local_embed
-    return local_embed.status()
-
-
-@router.post("/api/assistant/brain/embed/download")
-async def local_embed_download(request: Request, k: RerankDownloadIn | None = None):
-    """Standalone: download the on-device embedding model (phase 5)."""
-    if not standalone.enabled():
-        raise HTTPException(404, "not available on a farm")
-    from farm_addons import local_embed
-    try:
-        out = await local_embed.download(force=bool(k and k.force))
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, str(e)[:300])
-    _ASSISTANT_CONFIG_CACHE.clear()
-    return out
-
-
 @router.post("/api/assistant/brain/extract")
 async def brain_extract(request: Request):
     """Run the background fact extractor now (episodes -> structured facts)."""
@@ -14340,6 +14472,13 @@ async def brain_record(request: Request, id: str):
     from farm_addons import memory_brain
     owner = _owner(request)
     rid = str(id or "")
+    try:
+        from farm_addons import activity
+        if rid:
+            activity.record("brain", [rid], "GET")
+            activity.bump_data()
+    except Exception:
+        pass
     if rid.startswith("core:"):
         label = rid[5:]
         text = memory_brain.core_get(owner, label)

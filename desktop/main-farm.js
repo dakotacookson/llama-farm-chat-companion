@@ -1,6 +1,7 @@
 const {
   app, BrowserWindow, WebContentsView, ipcMain, session, shell, Menu,
   safeStorage, nativeTheme, screen, dialog, Notification, Tray, nativeImage,
+  powerMonitor,
 } = require('electron');
 const path = require('path');
 const crypto = require('crypto');
@@ -1640,6 +1641,7 @@ async function runHarnessWs(base, token) {
   return new Promise((resolve) => {
     let settled = false;
     let opened = false;
+    let connectedAt = 0;
     let chain = Promise.resolve();
     let lastMessage = Date.now();
     let watchdog = null;
@@ -1648,7 +1650,12 @@ async function runHarnessWs(base, token) {
       settled = true;
       if (watchdog) { clearInterval(watchdog); watchdog = null; }
       if (harnessSocket === ws) harnessSocket = null;
-      resolve(opened);
+      // "stable" only after the channel has stayed up long enough to be more
+      // than a flapping open/close. A quick open+drop must NOT reset the
+      // reconnect backoff or we hammer the farm forever.
+      const stable = opened && connectedAt > 0 &&
+        (Date.now() - connectedAt) >= 20000;
+      resolve({ opened, stable, ms: connectedAt ? Date.now() - connectedAt : 0 });
     };
     let ws;
     try {
@@ -1664,16 +1671,21 @@ async function runHarnessWs(base, token) {
     ws.on('open', () => {
       debugLog("harness ws open");
       opened = true;
+      connectedAt = Date.now();
       lastMessage = Date.now();
       watchdog = setInterval(() => {
         if (!harnessRunning || token !== harnessToken) {
           try { ws.terminate(); } catch (_) {}
           return;
         }
-        if (Date.now() - lastMessage > 45000) {
+        if (Date.now() - lastMessage > 30000) {
           debugLog("harness ws watchdog reconnect");
           try { ws.terminate(); } catch (_) {}
+          return;
         }
+        // Proactive presence: the farm touches the harness on a client ping,
+        // so an idle machine still shows connected instead of ageing out.
+        send({ type: 'ping' });
       }, 15000);
       if (!harnessRunning || token !== harnessToken) { try { ws.close(); } catch (_) {} }
     });
@@ -1724,9 +1736,10 @@ async function runHarnessWs(base, token) {
   });
 }
 
-async function runHarnessHttpLoop(base, token) {
+async function runHarnessHttpLoop(base, token, maxMs = 60000) {
   let lastPluginSync = Date.now();
-  while (harnessRunning && token === harnessToken) {
+  const deadline = Date.now() + maxMs;
+  while (harnessRunning && token === harnessToken && Date.now() < deadline) {
     try {
       if (Date.now() - lastPluginSync > 60000) {
         lastPluginSync = Date.now();
@@ -1775,19 +1788,24 @@ async function startHarness(base) {
     let attempt = 0;
     while (harnessRunning && token === harnessToken) {
       try {
-        const ok = await runHarnessWs(base, token);
-        if (ok) { failures = 0; attempt = 0; } else { failures += 1; }
+        const res = await runHarnessWs(base, token);
+        // Only a WS that stayed up counts as healthy; a flapping open/close
+        // must keep backing off instead of resetting the counters.
+        if (res && res.stable) { failures = 0; attempt = 0; } else { failures += 1; }
       } catch (_) {
         failures += 1;
       }
-      if (failures >= 3 && harnessRunning && token === harnessToken) {
-        await runHarnessHttpLoop(base, token);
+      if (failures >= 2 && harnessRunning && token === harnessToken) {
+        // Fall back to HTTP polling for presence + jobs, but only briefly:
+        // then try the WS again so a recovered connection gets the fast path.
+        await runHarnessHttpLoop(base, token, 60000);
         failures = 0;
+        attempt = 0;
         continue;
       }
       if (harnessRunning && token === harnessToken) {
         // Exponential backoff with jitter so an outage doesn't hammer the farm.
-        const delay = Math.min(30000, 1000 * (2 ** Math.min(attempt, 5)));
+        const delay = Math.min(15000, 500 * (2 ** Math.min(attempt, 5)));
         attempt += 1;
         await sleep(delay + Math.floor(Math.random() * 500));
       }
@@ -1799,6 +1817,42 @@ async function applyHarness(base, on) {
   if (!base) return;
   if (on) await startHarness(base);
   else await setCompanionCookie(base, false);
+}
+
+// Force a reconnect after sleep/network recovery or a long idle. The WS loop
+// already backs off and retries, but a suspended machine can wake with a dead
+// socket that never fires close/error; this is the nudge that brings the
+// machine backend back immediately instead of after the next timeout.
+// Verify the persisted login/session still authenticates the harness channel.
+// A dropped cookie/key is invisible to a half-open WS; this is the same
+// credential the farm UI uses, so a passing check means the channel can
+// actually register, not just that TCP is up.
+async function verifyFarmAuth(base) {
+  try {
+    const headers = await harnessHeaders(base);
+    const r = await farmSession.fetch(base + '/api/auth/me', { headers });
+    if (r && r.ok) return true;
+    if (r && (r.status === 401 || r.status === 403)) {
+      await importSharedAuth();
+      const h2 = await harnessHeaders(base);
+      const r2 = await farmSession.fetch(base + '/api/auth/me', { headers: h2 });
+      return !!(r2 && r2.ok);
+    }
+  } catch (_) {}
+  return false;
+}
+
+let lastHarnessKick = 0;
+function kickHarness(reason) {
+  if (!harnessRunning) return;
+  if (harnessSocket && harnessSocket.readyState === WebSocket.OPEN) return;
+  const now = Date.now();
+  if (now - lastHarnessKick < 15000) return;
+  lastHarnessKick = now;
+  const base = normalizeUrl(readConfig().url);
+  if (!base) return;
+  debugLog('harness kick (' + reason + ')');
+  applyHarness(base, true).catch(() => {});
 }
 
 // ---------- window ----------
@@ -2408,6 +2462,25 @@ if (!gotLock) {
     setupPermissions();
     startSharedAuthWatch();
     autoInstallHarness();
+    // Self-heal the farm harness channel: after sleep, unlock, window focus,
+    // or any long gap with no open socket, force one clean reconnect.
+    powerMonitor.on('resume', () => kickHarness('resume'));
+    powerMonitor.on('unlock-screen', () => kickHarness('unlock-screen'));
+    app.on('browser-window-focus', () => kickHarness('focus'));
+    setInterval(() => kickHarness('watchdog'), 45000);
+    setInterval(async () => {
+      const base = normalizeUrl(readConfig().url);
+      if (!harnessRunning || !base) return;
+      const ok = await verifyFarmAuth(base);
+      if (!ok) {
+        debugLog('harness auth verify failed; refreshing login session');
+        try { await importSharedAuth(); } catch (_) {}
+        // Force the WS loop to reconnect with the refreshed credential
+        // instead of sitting on a half-open, unauthorized socket.
+        try { if (harnessSocket) harnessSocket.terminate(); } catch (_) {}
+        kickHarness('auth-verify');
+      }
+    }, 60000);
     if (SERVICE_MODE) {
       try { app.dock?.hide(); } catch (_) {}
       markService(true);

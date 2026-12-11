@@ -206,6 +206,36 @@ def _terminal_backend_label(owner: str, key: str = "") -> str:
     return "sandbox"
 
 
+def _resolve_machine_override(owner: str, explicit: str):
+    """Resolve an optional per-call machine/backend override.
+
+    Returns ``(target, harness_id, label, error)``. ``target`` is ``None``
+    when no override was supplied. An error string is ready to return.
+    """
+    explicit = str(explicit or "").strip()
+    if not explicit:
+        return None, "", "", ""
+    low = explicit.lower()
+    if low in ("sandbox", "open-terminal", "open_terminal", "open terminal"):
+        return "sandbox", "", "", ""
+    if low in ("farm", "farm-host", "farm_host", "farm-native",
+               "farm_native", "farm host", "native"):
+        return "farm", "", "", ""
+    try:
+        hs = companion_harness.harnesses(owner, include_offline=True)
+    except Exception:
+        hs = []
+    match = next((h for h in hs if h.get("id") == explicit
+                  or str(h.get("name") or "").lower() == low), None)
+    if match is None:
+        return "", "", "", f"[error] unknown machine: {explicit}"
+    if not match.get("connected"):
+        return "", "", "", (f"[error] machine is offline: "
+                            f"{match.get('name') or explicit}. No command was run.")
+    hid = str(match.get("id") or "")
+    return "companion", hid, "companion:" + str(match.get("name") or hid), ""
+
+
 _ASSISTANT_CONFIG_CACHE: dict = {}
 
 
@@ -3777,7 +3807,7 @@ def _context(request: Request) -> dict:
             "cloud_contexts": assistant_agents.cloud_contexts(),
             **_desktop_agent_state(request),
             "desktop_agent_harnesses": companion_harness.harnesses(
-                _owner(request)),
+                _owner(request), include_offline=True),
             "desktop_agent_selected": companion_harness.selected(
                 _owner(request)),
             "prompts": _prompts_context(request),
@@ -7534,6 +7564,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             # only fail.
             if name.startswith("lsp_") and not _lsp_ok:
                 continue
+            props = schema.setdefault("properties", {})
+            props.setdefault("machine", {
+                "type": "string",
+                "description": ("Optional per-call backend override: "
+                                "'sandbox', 'farm'/'farm-host'/'native', or a "
+                                "companion id/name. Does not change the "
+                                "session's selected machine.")})
             tools.append({"type": "function", "function": {
                 "name": name,
                 "description": (f"{desc} Paths resolve from {ws}; absolute "
@@ -8189,7 +8226,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             low = want.lower()
             if low in ("sandbox", "open-terminal", "open_terminal", "open terminal"):
                 target = "sandbox"
-            elif low in ("farm", "farm-native", "farm_native", "farm host"):
+            elif low in ("farm", "farm-host", "farm_host", "farm-native",
+                         "farm_native", "farm host", "native"):
                 if not _control_identity():
                     return "[error] farm-native shell is admin-only"
                 target = "farm"
@@ -8240,10 +8278,18 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] file tools need an owner identity"
         target = _terminal_target(owner, store_key)
         hid = ""
-        try:
-            hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
-        except Exception:
-            hid = ""
+        explicit = str(args.get("machine") or args.get("backend") or "").strip()
+        ov_target, ov_hid, _ov_label, ov_err = _resolve_machine_override(
+            owner, explicit)
+        if ov_err:
+            return ov_err
+        if ov_target:
+            target, hid = ov_target, ov_hid
+        else:
+            try:
+                hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
+            except Exception:
+                hid = ""
         if target == "companion":
             if not companion_harness.connected(owner, hid or None):
                 await companion_harness.wait_connected(owner, hid or None, 8.0)
@@ -8262,8 +8308,10 @@ async def _execute_tool_text(name, args, spec, user, session,
             return f"[error] sandbox terminal unavailable: {terminal_err}"
         try:
             from fs_backend import fs_call
+            fs_args = {k: v for k, v in (args or {}).items()
+                       if k not in ("machine", "backend")}
             data = await fs_call(
-                spec.get("op") or name, args, target=target, owner=owner,
+                spec.get("op") or name, fs_args, target=target, owner=owner,
                 hid=hid, user=user, session=session)
             return json.dumps(data, ensure_ascii=False)[:12000]
         except Exception as e:  # noqa: BLE001
@@ -8273,7 +8321,16 @@ async def _execute_tool_text(name, args, spec, user, session,
         if not cmd:
             return "[error] missing command"
         timeout = _terminal_timeout(args)
+        explicit = str(args.get("machine") or args.get("backend") or "").strip()
         target = _terminal_target(owner, store_key)
+        hid = ""
+        label = ""
+        ov_target, ov_hid, ov_label, ov_err = _resolve_machine_override(
+            owner, explicit)
+        if ov_err:
+            return ov_err
+        if ov_target:
+            target, hid, label = ov_target, ov_hid, ov_label
         if target == "farm":
             if not _control_identity():
                 return "[error] selected backend is farm-native, but this key is not admin"
@@ -8286,24 +8343,30 @@ async def _execute_tool_text(name, args, spec, user, session,
                 head += f"[exit {code}]\n"
             return (head + out)[:12000]
         if target == "companion":
-            hid = ""
-            try:
-                hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
-            except Exception:
-                hid = ""
+            if target == "companion" and not hid:
+                try:
+                    hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
+                except Exception:
+                    hid = ""
             if not companion_harness.connected(owner, hid or None):
                 await companion_harness.wait_connected(owner, hid or None, 8.0)
             if not companion_harness.connected(owner, hid or None):
-                return "[error] selected companion is offline; use machine_select to switch"
-            cwd = str(args.get("cwd") or companion_harness.workspace(owner) or "")
-            res = await companion_harness.enqueue(owner, cmd, cwd, timeout)
-            if not res.get("ok"):
-                err = str(res.get("error") or "companion returned no result")
-                who = _terminal_backend_label(owner, store_key)
-                return f"[error] {who}: {err}"
+                who = label or _terminal_backend_label(owner, store_key)
+                return (f"[error] selected machine backend {who} is offline or "
+                        "not resolving. No command was run. Reconnect the "
+                        "companion, or use machine_select to choose another "
+                        "backend explicitly.")
+            cwd = str(args.get("cwd")
+                      or companion_harness.workspace(owner, hid or None) or "")
+            res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
+                                                   harness_id=hid or None)
+            who = label or _terminal_backend_label(owner, store_key)
+            if not res.get("executed"):
+                return (f"[error] {who}: "
+                        f"{res.get('error') or 'companion did not run the command'}")
             out = str(res.get("output") or "")
             code = res.get("exit_code")
-            head = f"[backend {_terminal_backend_label(owner, store_key)}]\n"
+            head = f"[backend {who}]\n"
             if code is not None:
                 head += f"[exit {code}]\n"
             if owner:
@@ -13398,7 +13461,8 @@ async def assistant_harness_disconnect(k: HarnessDisconnectIn,
 
 @router.get("/api/assistant/companion/harnesses")
 async def assistant_harnesses(request: Request):
-    return {"harnesses": companion_harness.harnesses(_owner(request)),
+    return {"harnesses": companion_harness.harnesses(
+                _owner(request), include_offline=True),
             "selected": companion_harness.selected(_owner(request))}
 
 

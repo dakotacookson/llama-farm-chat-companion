@@ -16379,7 +16379,7 @@ function renderAddonsAgents(list) {
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
-          ${a.builtin ? "" : `<button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>`}
+          <button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>
           ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
@@ -16428,8 +16428,35 @@ async function addonsAgentEdit(slug) {
       _asstHarnessBackends = hb.definitions || [];
     }
   } catch (_) {}
+  let data = {};
+  try { data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`); } catch (_) {}
   const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
   const role = _addonsAgentRoles.find(r => String(r.id) === String(slug)) || {};
+  const ro = !!item.builtin;
+  for (const [id, value] of [
+    ["#addons-agent-edit-name", data.name || item.name || slug],
+    ["#addons-agent-edit-description", data.description || item.description || ""],
+    ["#addons-agent-edit-body", data.body || ""],
+    ["#addons-agent-edit-policy", data.edit || "ask"],
+    ["#addons-agent-edit-terminal", data.terminal || "ask"],
+  ]) {
+    const el = $(id);
+    if (el) { el.value = value; el.disabled = ro; }
+  }
+  document.querySelectorAll("#addons-agent-prompt-sections [data-prompt-section]").forEach((b) => {
+    const on = (data.prompt_sections || {})[b.dataset.promptSection] !== false;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.disabled = ro;
+  });
+  const iso = $("#addons-agent-edit-isolated");
+  if (iso) {
+    const on = data.isolated !== false && (item.isolated !== false);
+    iso.dataset.on = on ? "1" : "0";
+    iso.classList.toggle("active", on);
+    iso.setAttribute("aria-pressed", on ? "true" : "false");
+    iso.disabled = ro;
+  }
   const sel = $("#addons-agent-edit-model");
   const baseOpts = _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
   const cur = _addonsAssigned[slug] || item.model || "";
@@ -16460,17 +16487,31 @@ async function saveAddonsAgentModel() {
   if (!_addonsEditing) return;
   const sel = $("#addons-agent-edit-model");
   const msg = $("#addons-agent-edit-msg");
+  const item = _addonsAgentsList.find(a => String(a.id) === String(_addonsEditing)) || {};
   const value = sel ? sel.value : "";
-  const map = { ..._addonsAssigned };
-  if (value) map[_addonsEditing] = value;
-  else delete map[_addonsEditing];
   try {
+    if (!item.builtin) {
+      await api("PATCH", `/api/addons/agents/${encodeURIComponent(_addonsEditing)}`, {
+        name: $("#addons-agent-edit-name")?.value || "",
+        description: $("#addons-agent-edit-description")?.value || "",
+        body: $("#addons-agent-edit-body")?.value || "",
+        edit: $("#addons-agent-edit-policy")?.value || "ask",
+        terminal: $("#addons-agent-edit-terminal")?.value || "ask",
+        isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
+        prompt_sections: Object.fromEntries(
+          [...document.querySelectorAll("#addons-agent-prompt-sections [data-prompt-section]")]
+            .map((b) => [b.dataset.promptSection, b.classList.contains("active")])),
+      });
+    }
+    const map = { ..._addonsAssigned };
+    if (value) map[_addonsEditing] = value;
+    else delete map[_addonsEditing];
     await api("POST", "/api/assistant/settings", {
       settings: { agent_models: map, board_unified_model: false },
     });
     _addonsAssigned = map;
     if (msg) msg.textContent = "saved";
-    renderAddonsAgents(_addonsAgentsList);
+    loadAddonsAgents();
     setTimeout(() => {
       const c = $("#addons-agent-edit-modal");
       if (c) {
@@ -16478,7 +16519,7 @@ async function saveAddonsAgentModel() {
         c.setAttribute("aria-hidden", "true");
       }
       _addonsEditing = null;
-    }, 500);
+    }, 400);
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }
@@ -17158,6 +17199,20 @@ on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsTe
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
+on("#addons-agent-prompt-sections", "click", (e) => {
+  const b = e.target.closest("[data-prompt-section]");
+  if (!b || b.disabled) return;
+  b.classList.toggle("active");
+  b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+});
+on("#addons-agent-edit-isolated", "click", (e) => {
+  const b = e.currentTarget;
+  if (!b || b.disabled) return;
+  const on = b.dataset.on !== "1";
+  b.dataset.on = on ? "1" : "0";
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+});
 on("#addons-agent-edit-save", "click", saveAddonsAgentModel);
 document.querySelectorAll("[data-agent-modal-close]").forEach(b => { b.addEventListener("click", () => { document.querySelectorAll("#addons-agent-view-modal, #addons-agent-edit-modal").forEach(m => { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }); _addonsEditing = null; }); });
 document.addEventListener("keydown", (e) => { if (e.key !== "Escape") return; if ($("#addons-agent-edit-modal")?.classList.contains("hidden") === false) { $("#addons-agent-edit-modal").classList.add("hidden"); _addonsEditing = null; } if ($("#addons-agent-view-modal")?.classList.contains("hidden") === false) { $("#addons-agent-view-modal").classList.add("hidden"); } });
@@ -20937,7 +20992,11 @@ async function _asstLoadAgentProfiles() {
   if (!sel) return;
   try {
     const r = await api("GET", "/api/assistant/agent-profiles");
-    const cur = sel.value || _asst.agentProfile || "";
+    if (!sel.dataset.agentBound) {
+      sel.dataset.agentBound = "1";
+      sel.addEventListener("change", () => { _asst.agentProfile = sel.value || ""; });
+    }
+    const cur = _asst.agentProfile || sel.value || "";
     const profiles = r.profiles || [];
     if ((_asst.cfg || {}).desktop_agent) {
       try {
@@ -27298,6 +27357,7 @@ function _asstSpClose() {
 }
 async function _asstFetchSystemPrompt(extra) {
   const r = await api("POST", "/api/assistant/system-prompt", {
+    agent: $("#asst-agent")?.value || "",
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     plugin_tools: _asstSelectedPluginTools(),

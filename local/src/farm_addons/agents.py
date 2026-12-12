@@ -65,6 +65,28 @@ def isolation(slug: str) -> bool:
     return bool(rec.get("isolated", True))
 
 
+def prompt_sections(slug: str) -> dict:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    val = rec.get("prompt_sections")
+    return val if isinstance(val, dict) else {}
+
+
+def set_prompt_sections(slug: str, values: dict) -> dict:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    clean = {str(k): bool(v) for k, v in (values or {}).items()
+             if str(k).strip()}
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["prompt_sections"] = clean
+        data[slug] = rec
+        _meta_save(data)
+    return clean
+
+
 def set_isolation(slug: str, isolated: bool) -> bool:
     slug = str(slug or "").strip()
     if not _SLUG_RE.match(slug):
@@ -232,7 +254,7 @@ def _profile(slug: str, text: str) -> dict:
     meta, body = _frontmatter(text)
     return {
         "id": slug,
-        "name": _title(slug, body),
+        "name": str(meta.get("name") or _title(slug, body)),
         "mode": "subagent",
         "description": str(meta.get("description") or ""),
         "system": body.strip(),
@@ -337,6 +359,41 @@ def create_agent(name: str, description: str, body: str, *, model: str = "",
 
 def save_agent(slug: str, content: str, guard=None):
     return _write_agent(str(slug or ""), str(content or ""), guard=guard)
+
+
+def update_agent(slug: str, *, name: str | None = None,
+                 description: str | None = None, body: str | None = None,
+                 edit: str | None = None, terminal: str | None = None,
+                 isolated: bool | None = None, guard=None) -> bool:
+    slug = str(slug or "").strip()
+    if is_builtin(slug) or not _SLUG_RE.match(slug):
+        raise ValueError("invalid or read-only agent id")
+    path = os.path.join(store_dir(), slug + ".md")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        raise ValueError("agent not found")
+    meta, old_body = _frontmatter(text)
+    if name is not None:
+        meta["name"] = str(name).strip()[:120]
+    if description is not None:
+        meta["description"] = str(description).strip()[:2000]
+    if edit is not None:
+        perm = meta.get("permission") if isinstance(meta.get("permission"), dict) else {}
+        perm["edit"] = str(edit).lower()
+        meta["permission"] = perm
+    if terminal is not None:
+        perm = meta.get("permission") if isinstance(meta.get("permission"), dict) else {}
+        perm["bash"] = str(terminal).lower()
+        meta["permission"] = perm
+    new_body = old_body if body is None else str(body)
+    errors = validate(_dump(meta, new_body))
+    if errors:
+        raise ValueError("; ".join(errors))
+    _write_agent(slug, _dump(meta, new_body), guard=guard)
+    if isolated is not None:
+        set_isolation(slug, bool(isolated))
+    return True
 
 
 def delete_agent(slug: str) -> bool:

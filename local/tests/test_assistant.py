@@ -1489,3 +1489,8 @@ def test_unified_prompt_covers_code_workflow(monkeypatch):
     assert "neighboring files" in out
     assert "smallest correct diff" in out
     assert "report the exact commands and results" in out
+
+def test_agent_profiles_respect_access_allowlist(monkeypatch):
+    monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"build"})
+    profiles = assistant._agent_profiles("p", "sk-probe", include_team=True)
+    assert [p["id"] for p in profiles] == ["build"]

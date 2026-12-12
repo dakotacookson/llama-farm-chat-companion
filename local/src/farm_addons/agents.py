@@ -60,16 +60,43 @@ def _meta_save(data: dict):
 
 
 def isolation(slug: str) -> bool:
+    """Whether this agent gets its own memory partition. Default: isolated."""
     with _OWNERS_LOCK:
         rec = _meta_load().get(str(slug or "")) or {}
     return bool(rec.get("isolated", True))
 
 
 def prompt_sections(slug: str) -> dict:
+    """Per-agent prompt-section switches. Missing means enabled."""
     with _OWNERS_LOCK:
         rec = _meta_load().get(str(slug or "")) or {}
     val = rec.get("prompt_sections")
     return val if isinstance(val, dict) else {}
+
+
+def deleted_defaults() -> set:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get("_defaults") or {}
+    vals = rec.get("deleted") if isinstance(rec, dict) else []
+    return {str(x) for x in (vals or [])}
+
+
+def set_default_deleted(slug: str, deleted: bool = True) -> bool:
+    slug = str(slug or "").strip()
+    if not slug:
+        raise ValueError("invalid agent id")
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get("_defaults") if isinstance(data.get("_defaults"), dict) else {}
+        vals = {str(x) for x in (rec.get("deleted") or []) if str(x).strip()}
+        if deleted:
+            vals.add(slug)
+        else:
+            vals.discard(slug)
+        rec["deleted"] = sorted(vals)
+        data["_defaults"] = rec
+        _meta_save(data)
+    return bool(deleted)
 
 
 def set_prompt_sections(slug: str, values: dict) -> dict:
@@ -216,18 +243,25 @@ def _permissions(meta: dict) -> list:
 
 
 def memory_for(slug: str, isolated: bool = True) -> dict:
-    """Deterministic memory partition derived from the agent id."""
+    """Deterministic memory partition derived from the agent id.
+
+    Never read scope/collection/folder names from frontmatter: an AI-written
+    agent profile must not be able to point at another agent's memory.
+    """
     slug = str(slug or "").strip()
     if not isolated:
         return {
-            "mode": "shared", "scope": "", "collection": "",
+            "mode": "shared",
+            "scope": "",
+            "collection": "",
             "obsidian_folder": "",
             "read": ["private:*", "org:*", "team:*", "board:*", "run:*"],
             "write": ["org"],
         }
     scope = "agent:" + slug
     return {
-        "mode": "isolated", "scope": scope,
+        "mode": "isolated",
+        "scope": scope,
         "collection": "agent-" + slug,
         "obsidian_folder": "Agents/" + slug,
         "read": [scope, "org:*", "team:*"],
@@ -304,10 +338,10 @@ def validate(text: str):
     return errors
 
 
-def _write_agent(slug: str, text: str, guard=None):
+def _write_agent(slug: str, text: str, guard=None, allow_builtin=False):
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("invalid agent id")
-    if is_builtin(slug):
+    if is_builtin(slug) and not allow_builtin:
         raise ValueError("built-in agent is read-only")
     errors = validate(text)
     if errors:
@@ -357,23 +391,37 @@ def create_agent(name: str, description: str, body: str, *, model: str = "",
     return _write_agent(slug, text, guard=guard)
 
 
-def save_agent(slug: str, content: str, guard=None):
-    return _write_agent(str(slug or ""), str(content or ""), guard=guard)
+def save_agent(slug: str, content: str, guard=None, allow_builtin=False):
+    return _write_agent(str(slug or ""), str(content or ""), guard=guard,
+                        allow_builtin=allow_builtin)
 
 
 def update_agent(slug: str, *, name: str | None = None,
                  description: str | None = None, body: str | None = None,
                  edit: str | None = None, terminal: str | None = None,
-                 isolated: bool | None = None, guard=None) -> bool:
+                 isolated: bool | None = None, guard=None,
+                 allow_builtin: bool = False, base: dict | None = None) -> bool:
     slug = str(slug or "").strip()
-    if is_builtin(slug) or not _SLUG_RE.match(slug):
+    if not _SLUG_RE.match(slug) or (is_builtin(slug) and not allow_builtin):
         raise ValueError("invalid or read-only agent id")
     path = os.path.join(store_dir(), slug + ".md")
     try:
         text = Path(path).read_text(encoding="utf-8")
+        meta, old_body = _frontmatter(text)
     except OSError:
-        raise ValueError("agent not found")
-    meta, old_body = _frontmatter(text)
+        if base is None:
+            raise ValueError("agent not found")
+        meta = {
+            "name": base.get("name") or slug,
+            "description": base.get("description") or "",
+            "mode": base.get("mode") or "subagent",
+            "model": base.get("model") or "inherit",
+            "permission": {
+                "edit": "deny" if any(x.get("action") == "edit" and x.get("effect") == "deny" for x in (base.get("permissions") or [])) else "allow",
+                "bash": "deny" if any(x.get("action") == "shell" and x.get("effect") == "deny" for x in (base.get("permissions") or [])) else "allow",
+            },
+        }
+        old_body = str(base.get("system") or "")
     if name is not None:
         meta["name"] = str(name).strip()[:120]
     if description is not None:
@@ -390,21 +438,30 @@ def update_agent(slug: str, *, name: str | None = None,
     errors = validate(_dump(meta, new_body))
     if errors:
         raise ValueError("; ".join(errors))
-    _write_agent(slug, _dump(meta, new_body), guard=guard)
+    _write_agent(slug, _dump(meta, new_body), guard=guard,
+                 allow_builtin=allow_builtin)
+    set_default_deleted(slug, False)
     if isolated is not None:
         set_isolation(slug, bool(isolated))
     return True
 
 
-def delete_agent(slug: str) -> bool:
+def delete_agent(slug: str, allow_builtin: bool = False) -> bool:
     slug = str(slug or "")
-    if is_builtin(slug) or not _SLUG_RE.match(slug):
+    if is_builtin(slug) and not allow_builtin:
+        return False
+    if not _SLUG_RE.match(slug):
         return False
     path = os.path.join(store_dir(), slug + ".md")
     if not os.path.isfile(path):
+        if allow_builtin:
+            set_default_deleted(slug, True)
+            return True
         return False
     os.remove(path)
     clear_owner(slug)
+    if allow_builtin:
+        set_default_deleted(slug, True)
     return True
 
 

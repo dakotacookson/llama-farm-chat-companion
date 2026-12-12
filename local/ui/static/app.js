@@ -16514,6 +16514,7 @@ async function addonsAgentEdit(slug, switchPane = true) {
     ["#addons-agent-edit-body", data.body || ""],
     ["#addons-agent-edit-policy", data.edit || "ask"],
     ["#addons-agent-edit-terminal", data.terminal || "ask"],
+    ["#addons-agent-edit-style", data.style || ""],
   ]) {
     const el = $(id);
     if (el) { el.value = value; el.disabled = ro; }
@@ -16576,6 +16577,7 @@ async function saveAddonsAgentModel() {
         body: $("#addons-agent-edit-body")?.value || "",
         edit: $("#addons-agent-edit-policy")?.value || "ask",
         terminal: $("#addons-agent-edit-terminal")?.value || "ask",
+        style: $("#addons-agent-edit-style")?.value || "",
         isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
         capabilities: Object.fromEntries(
           [...document.querySelectorAll("#addons-agent-capabilities [data-capability]")]
@@ -17158,6 +17160,8 @@ function addonsAgentGroupEdit(gid, switchPane = true) {
   const shell = (g.permissions || []).find(x => x.action === "shell");
   $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
   $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
+  const _gstyle = $("#addons-agent-group-style");
+  if (_gstyle) _gstyle.value = g.style || "";
   _addonsSetGroupCaps("#addons-agent-group-caps", g.capabilities);
 }
 
@@ -17177,12 +17181,14 @@ async function createAddonsAgentGroup() {
     await api("POST", "/api/addons/agent-groups", {
       id, name, description: $("#addons-agent-group-new-desc")?.value || "",
       agents, permissions,
+      style: $("#addons-agent-group-new-style")?.value || "",
       capabilities: _addonsGroupCapValues("#addons-agent-group-new-caps"),
       instructions: $("#addons-agent-group-new-instructions")?.value || "",
     });
     if (msg) msg.textContent = "created";
     ["#addons-agent-group-new-name", "#addons-agent-group-new-desc",
-     "#addons-agent-group-new-agents", "#addons-agent-group-new-instructions"]
+     "#addons-agent-group-new-agents", "#addons-agent-group-new-instructions",
+     "#addons-agent-group-new-style"]
       .forEach(x => { const el = $(x); if (el) el.value = ""; });
     _addonsSetGroupCaps("#addons-agent-group-new-caps", {});
     loadAddonsAgentGroups();
@@ -17198,6 +17204,8 @@ function _addonsGroupClear() {
   });
   $("#addons-agent-group-edit").value = "ask";
   $("#addons-agent-group-shell").value = "ask";
+  const _gstyle = $("#addons-agent-group-style");
+  if (_gstyle) _gstyle.value = "";
   _addonsSetGroupCaps("#addons-agent-group-caps", {});
   const msg = $("#addons-agent-group-msg"); if (msg) msg.textContent = "";
 }
@@ -17217,6 +17225,7 @@ async function saveAddonsAgentGroup() {
     await api("POST", "/api/addons/agent-groups", {
       id, name, description: $("#addons-agent-group-desc")?.value || "",
       agents, permissions,
+      style: $("#addons-agent-group-style")?.value || "",
       capabilities: _addonsGroupCapValues("#addons-agent-group-caps"),
       instructions: $("#addons-agent-group-instructions")?.value || "",
     });
@@ -17371,6 +17380,7 @@ async function addonsCreateAgent() {
     model: ($("#addons-agents-model")?.value || "").trim(),
     edit: $("#addons-agents-edit")?.value || "ask",
     terminal: $("#addons-agents-terminal")?.value || "ask",
+    style: $("#addons-agents-style")?.value || "",
   };
   if (!payload.name || !payload.description || !payload.body) {
     if (msg) msg.textContent = "name, description and prompt body are required";
@@ -17384,6 +17394,7 @@ async function addonsCreateAgent() {
     $("#addons-agents-desc").value = "";
     $("#addons-agents-body").value = "";
     $("#addons-agents-model").value = "";
+    $("#addons-agents-style").value = "";
     _modelPickerSync($("#addons-agents-model"));
     toast("agent created", "ok");
     loadAddonsAgents();

@@ -213,6 +213,8 @@ def _note_files(vault: str, limit: int = 2500, folder: str = ""):
     for root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs
                    if d not in (".obsidian", ".git", ".trash", "node_modules")]
+        if not folder:
+            dirs[:] = [d for d in dirs if d.lower() != "agents"]
         for name in files:
             if not name.lower().endswith((".md", ".markdown", ".txt")):
                 continue

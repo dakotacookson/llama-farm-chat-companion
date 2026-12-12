@@ -276,3 +276,17 @@ def test_agent_transcript_cap():
     aa.add_message(a["id"], "user", "x" * (aa.MAX_AGENT_CONTENT_CHARS + 10))
     assert a["messages"][-1]["content"].endswith("[truncated]")
     aa.purge_owner("cap-test")
+
+
+def test_agent_profile_memory_scope_parsing():
+    from farm_addons import agents as agent_store
+    p = agent_store._profile(
+        "roleplay",
+        "---\ndescription: Roleplay\nmemory:\n  mode: isolated\n  scope: agent:someone-else\n  collection: stolen\n  obsidian_folder: Elsewhere\n  read: [private:*]\n  write: [private:*]\n---\n\nStay in character.")
+    mem = p["memory"]
+    assert mem["mode"] == "isolated"
+    assert mem["scope"] == "agent:roleplay"
+    assert mem["read"] == ["agent:roleplay", "org:*", "team:*"]
+    assert mem["write"] == ["agent:roleplay"]
+    assert mem["collection"] == "agent-roleplay"
+    assert mem["obsidian_folder"] == "Agents/roleplay"

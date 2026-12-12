@@ -205,11 +205,16 @@ async def plan(query: str, caps: dict, *, workspace: str = "",
     return rules
 
 
-def _note_files(vault: str, limit: int = 2500):
+def _note_files(vault: str, limit: int = 2500, folder: str = ""):
     count = 0
-    for root, dirs, files in os.walk(vault):
+    root = os.path.join(vault, folder) if folder else vault
+    if not os.path.isdir(root):
+        return
+    for root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs
                    if d not in (".obsidian", ".git", ".trash", "node_modules")]
+        if not folder:
+            dirs[:] = [d for d in dirs if d.lower() != "agents"]
         for name in files:
             if not name.lower().endswith((".md", ".markdown", ".txt")):
                 continue
@@ -220,7 +225,7 @@ def _note_files(vault: str, limit: int = 2500):
 
 
 def search_notes(owner: str, query: str, *, k: int = 4,
-                 vault: str | None = None) -> list:
+                 vault: str | None = None, folder: str = "") -> list:
     root = vault or _vault()
     if not root or not str(query or "").strip():
         return []
@@ -228,7 +233,7 @@ def search_notes(owner: str, query: str, *, k: int = 4,
     if not wanted:
         return []
     scored = []
-    for path in _note_files(root):
+    for path in _note_files(root, folder=folder):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")[:200000]
         except OSError:

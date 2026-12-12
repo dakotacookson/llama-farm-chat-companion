@@ -36,6 +36,48 @@ def owners_path() -> str:
     return os.path.join(config.config_dir(), "agent_owners.yaml")
 
 
+def meta_path() -> str:
+    return os.path.join(config.config_dir(), "agent_meta.yaml")
+
+
+def _meta_load() -> dict:
+    try:
+        with open(meta_path(), encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _meta_save(data: dict):
+    path = meta_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def isolation(slug: str) -> bool:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    return bool(rec.get("isolated", True))
+
+
+def set_isolation(slug: str, isolated: bool) -> bool:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["isolated"] = bool(isolated)
+        data[slug] = rec
+        _meta_save(data)
+    return bool(isolated)
+
+
 def _builtin_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "agents" / "team"
 
@@ -151,6 +193,41 @@ def _permissions(meta: dict) -> list:
     return out
 
 
+def memory_for(slug: str, isolated: bool = True) -> dict:
+    """Deterministic memory partition derived from the agent id."""
+    slug = str(slug or "").strip()
+    if not isolated:
+        return {
+            "mode": "shared", "scope": "", "collection": "",
+            "obsidian_folder": "",
+            "read": ["private:*", "org:*", "team:*", "board:*", "run:*"],
+            "write": ["org"],
+        }
+    scope = "agent:" + slug
+    return {
+        "mode": "isolated", "scope": scope,
+        "collection": "agent-" + slug,
+        "obsidian_folder": "Agents/" + slug,
+        "read": [scope, "org:*", "team:*"],
+        "write": [scope],
+    }
+
+
+def ensure_memory(slug: str) -> None:
+    """Create the agent's Obsidian folder. Brain/Qdrant partitions are lazy."""
+    slug = str(slug or "").strip()
+    if not slug:
+        return
+    try:
+        from . import obsidian
+        vault = str(obsidian.settings().get("vault_dir") or "").strip()
+        if vault and os.path.isdir(vault):
+            path = os.path.join(vault, "Agents", slug)
+            os.makedirs(path, exist_ok=True)
+    except Exception:
+        pass
+
+
 def _profile(slug: str, text: str) -> dict:
     meta, body = _frontmatter(text)
     return {
@@ -162,6 +239,7 @@ def _profile(slug: str, text: str) -> dict:
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
         "permissions": _permissions(meta),
+        "memory": memory_for(slug, isolation(slug)),
         "custom": True,
     }
 
@@ -181,6 +259,7 @@ def list_agents(token: str = "", admin: bool = False) -> list:
             continue
         p = _profile(slug, text)
         p["owner_name"] = own.get("name") or ""
+        p["isolated"] = isolation(slug)
         out.append(p)
     return out
 
@@ -221,6 +300,7 @@ def _write_agent(slug: str, text: str, guard=None):
         f.write(text)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+    ensure_memory(slug)
     return slug
 
 

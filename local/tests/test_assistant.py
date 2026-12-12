@@ -705,11 +705,11 @@ def test_desktop_project_context_reads_agents_md(monkeypatch):
 def test_agent_profiles_and_command_expansion():
     profiles = assistant._agent_profiles("p", "")
     ids = {p["id"] for p in profiles}
-    assert "review" in ids and "build" not in ids
+    assert "review" not in ids and "build" not in ids
     assert "plan" not in ids and "explore" not in ids
-    text, cmd = assistant._expand_command("/review src/app.py", "p", "")
-    assert cmd["name"] == "review"
-    assert "src/app.py" in text and "severity order" in text
+    text, cmd = assistant._expand_command("/explain src/app.py", "p", "")
+    assert cmd["name"] == "explain"
+    assert "src/app.py" in text and "short examples" in text
 
 
 def test_agent_profile_permission_overrides_saved_allow():
@@ -1492,6 +1492,6 @@ def test_unified_prompt_covers_code_workflow(monkeypatch):
     assert "report the exact commands and results" in out
 
 def test_agent_profiles_respect_access_allowlist(monkeypatch):
-    monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"review"})
+    monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"developer"})
     profiles = assistant._agent_profiles("p", "sk-probe", include_team=True)
-    assert [p["id"] for p in profiles] == ["review"]
+    assert [p["id"] for p in profiles] == ["developer"]

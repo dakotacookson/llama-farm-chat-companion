@@ -1146,10 +1146,6 @@
                   </div>
                   <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Retry while offline</option></select></label>
                   <div class="row" style="gap:8px">
-                    <label>Deliver <select id="asst-auto-deliver"><option value="inbox">Inbox notification</option><option value="chat">Post into a chat</option><option value="ask">Ask me (question)</option></select></label>
-                    <label>Chat ID <input id="asst-auto-chatid" placeholder="current chat if empty"></label>
-                  </div>
-                  <div class="row" style="gap:8px">
                     <label>Max output tokens <input id="asst-auto-tokens" type="number" min="0" step="1024" value="0" title="0 = the model's default. This limits generated output, not the context window; the context window follows the model's real size."></label>
                   </div>
                   <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>
@@ -1318,8 +1314,6 @@
                 <div class="asst-sec" data-asst-panel="local" hidden>
                   <h3>Local Harness</h3>
                   <p class="hint">This Harness runs on this computer with its own private profile.</p>
-                  <p class="hint" id="asst-mode-switch" hidden>Want your farm instead?
-                    <button type="button" class="small" id="asst-mode-farm"><i class="fa-solid fa-server"></i> Switch to farm mode</button></p>
                   <div id="asst-local-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px"><span class="hint">Loading…</span></div>
 
                   <h3 style="margin-top:16px">Local model: Omni</h3>
@@ -1412,31 +1406,14 @@
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                       <button type="button" class="small" id="asst-embed-download" hidden title="On-device embeddings for document memory (~23 MB)"><i class="fa-solid fa-download"></i> Download local embedding model</button>
                     </div>
-                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
-                      <label class="hw-chip" title="Periodically consolidate memories into insights (uses the dream model)"><input type="checkbox" id="asst-auto-dream"><span class="chip-name">auto-dream</span></label>
-                      <label>Dream model <select id="asst-dream-model"><option value="">Same as extraction/chat</option></select></label>
-                      <label>Every <input id="asst-dream-interval" type="number" min="1" max="168" step="1" style="width:80px"> h</label>
-                    </div>
-                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
-                      <button type="button" class="small" id="asst-dream-now"><i class="fa-solid fa-wand-magic-sparkles"></i> Dream now</button>
-                      <button type="button" class="small danger" id="asst-dream-reset"><i class="fa-solid fa-trash"></i> Reset dream memory</button>
-                      <span id="asst-dream-status" class="hint"></span>
-                    </div>
-                    <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin:10px 0">
-                      <div class="hint" style="font-weight:600; margin-bottom:4px">Continue mode</div>
-                      <p class="hint" style="margin:0 0 6px">When the active provider hits quota or a rate limit, continue the same turn on the next model. Local models can be any entry; order is top-to-bottom.</p>
-                      <label class="hw-chip" title="Enable rolling provider fallback"><input type="checkbox" id="lcm-enabled"><span class="chip-name">Enable Continue mode</span></label>
-                      <div id="lcm-list" style="display:flex; flex-direction:column; gap:6px; margin-top:8px"></div>
-                      <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
-                        <button type="button" class="small" id="lcm-add">+ Add model</button>
-                        <button type="button" class="small" id="lcm-save">Save</button>
-                        <span id="lcm-status" class="hint"></span>
-                      </div>
-                    </div>
                     <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
                       <button class="small" id="asst-budget-save">Set budget</button>
+                      <button class="small" id="asst-brain-sync"><i class="fa-solid fa-rotate"></i> Rebuild Qdrant index</button>
+                      <button class="small" id="asst-brain-import"><i class="fa-solid fa-file-import"></i> Import legacy</button>
                       <button class="small" id="asst-brain-extract"><i class="fa-solid fa-wand-magic-sparkles"></i> Extract facts</button>
+                      <label class="check"><input type="checkbox" id="asst-auto-dream"> Auto-dream consolidation</label>
+                      <label class="check"><input type="checkbox" id="lcm-enabled"> LCM enabled</label>
                       <span id="asst-extract-status" class="hint"></span>
                     </div>
                     <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
@@ -1459,6 +1436,10 @@
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
                   <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
+                  <label class="asst-tool" style="margin:8px 0; border:1px solid var(--border-soft); border-radius:8px; padding:8px; background:var(--inset)">
+                    <input type="checkbox" id="asst-code-mode">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Code mode</span><span class="asst-tool-desc">Use the dedicated coding/debugging system prompt: repo rules, root-cause debugging, minimal diff, tests, and machine/workspace switching.</span></span>
+                  </label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
                   </div>

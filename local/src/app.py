@@ -8,8 +8,12 @@ import os
 import sys
 import tempfile
 import time
+import atexit
+import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
 
 # Load per-install runtime.env BEFORE access/gateway modules read their
 # module-level security constants. Frozen builds use the platform data dir,
@@ -19,8 +23,67 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # again after runtime.env so a file in the data dir can never re-expose it.
 import standalone
 standalone.prepare_env()
-from runtime_paths import load_runtime_env
+from runtime_paths import load_runtime_env, data_dir
 load_runtime_env()
+
+_BOOT_START = time.time()
+_BOOT_ID = str(int(_BOOT_START))
+_DIAG_DIR = os.path.join(os.path.expanduser("~"), ".llama-rpc-farm")
+_RLOG_PATH = os.path.join(_DIAG_DIR, "restart.log")
+
+
+def _rlog(msg: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(_RLOG_PATH), exist_ok=True)
+        with open(_RLOG_PATH, "a", encoding="utf-8") as f:
+            f.write("%s [pid %s] %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), os.getpid(), msg))
+    except Exception:
+        pass
+
+
+def _parent_cmdline() -> str:
+    try:
+        with open("/proc/%d/cmdline" % os.getppid(), "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(
+                "utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def _boot_note() -> None:
+    path = os.path.join(_DIAG_DIR, "last_boot")
+    prev = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    prev[k.strip()] = v.strip()
+    except Exception:
+        prev = {}
+    gap = ""
+    try:
+        if prev.get("start"):
+            gap = " gap=%.1fs" % (_BOOT_START - float(prev["start"]))
+            if _BOOT_START - float(prev["start"]) < 20:
+                gap += " WARNING quick restart"
+    except Exception:
+        pass
+    _rlog("[boot] start pid=%d ppid=%d parent=%r argv=%r cwd=%r boot=%s%s" % (
+        os.getpid(), os.getppid(), _parent_cmdline(), sys.argv,
+        os.getcwd(), _BOOT_ID, gap))
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("start=%.3f\nready=0\npid=%d\nboot=%s\n" % (
+                _BOOT_START, os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
+
+
+_boot_note()
+atexit.register(lambda: _rlog("[exit] pid=%d uptime=%.1fs" % (
+    os.getpid(), time.time() - _BOOT_START)))
 standalone.prepare_env()
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
@@ -62,9 +125,18 @@ from routes.prompts_host import router as prompts_host_router
 from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
+_IMPORT_ASST = time.time()
 from routes.assistant import router as assistant_router
 from routes.assistant_board import router as assistant_board_router
+try:
+    _rlog("[boot] assistant route imports %.2fs" % (time.time() - _IMPORT_ASST))
+except Exception:
+    pass
 from routes.addons_terminal import router as addons_terminal_router
+try:
+    _rlog("[boot] all route imports %.2fs" % (time.time() - _IMPORT_T0))
+except Exception:
+    pass
 from routes.addons_plugins import router as addons_plugins_router
 from routes.standalone_api import router as standalone_api_router
 from routes.local_app import router as local_app_router
@@ -93,6 +165,13 @@ def _stop_standalone():
 @app.on_event("startup")
 def seed_local_master():
     """The machine running this app is the default master node."""
+    _seed_t0 = time.time()
+    _seed_last = [_seed_t0]
+
+    def _seed_step(name):
+        now = time.time()
+        _rlog("[seed] %s %.2fs" % (name, now - _seed_last[0]))
+        _seed_last[0] = now
     # Frozen/portable builds start with an empty data dir: create config/,
     # generated/, model/usage dirs and minimal defaults before anything
     # reads them. Best-effort, never blocks boot.
@@ -146,62 +225,75 @@ for _mpath in ("/mcp", "/mcp/"):
 
 @app.on_event("startup")
 async def _start_farm_addons():
-    def _step(name):
-        print(f"[startup] {name}", flush=True)
-    _step("farm-addons")
+    global _APP_READY
+    import asyncio as _aio
+
+    async def _bg(name, fn):
+        import time as _t
+        t0 = _t.monotonic()
+        try:
+            r = fn()
+            if _aio.iscoroutine(r):
+                await r
+            dt = _t.monotonic() - t0
+            print(f"[startup] {name} {dt:.1f}s", flush=True)
+            _rlog("[startup] %s done %.1fs" % (name, dt))
+        except Exception as e:
+            print(f"[startup] {name} failed: {e}", flush=True)
+            _rlog("[startup] %s failed: %s" % (name, e))
+
+    if not _STARTUP_TASKS:
+        def _farm():
+            import farm_addons
+            return farm_addons.startup()
+        def _plain():
+            return _plain_cfg.start()
+        def _automation():
+            import assistant_automation
+            return assistant_automation.start()
+        def _board():
+            import assistant_board_scheduler
+            assistant_board_scheduler.start()
+        def _chief():
+            import assistant_chief
+            assistant_chief.start()
+        def _autoindex():
+            from farm_addons import memory_code
+            memory_code.start_autoindex_watch(60)
+        for name, fn in (("farm-addons", _farm), ("farm-addons-http", _plain),
+                         ("automation", _automation),
+                         ("board-scheduler", _board), ("chief", _chief),
+                         ("autoindex", _autoindex)):
+            _STARTUP_TASKS.append(_aio.create_task(_bg(name, fn)))
+    _APP_READY = True
+    _rlog("[boot] ready after %.2fs" % (time.time() - _BOOT_START))
     try:
-        import farm_addons
-        await farm_addons.startup()
-    except Exception as e:
-        print(f"[farm-addons] startup failed: {e}", flush=True)
-    _step("memory-reindex")
-    try:  # documents/brain waiting for (re)embedding (e.g. new embedder)
-        import memory_reindex
-        memory_reindex.start_if_needed()
-    except Exception as e:
-        print(f"[memory-reindex] startup failed: {e}", flush=True)
-    _step("plain-http")
-    try:
-        await _plain_cfg.start()
-    except Exception as e:
-        print(f"[farm-addons-http] startup failed: {e}", flush=True)
-    _step("automation")
-    try:
-        import assistant_automation
-        await assistant_automation.start()
-    except Exception as e:
-        print(f"[automation] startup failed: {e}", flush=True)
-    _step("board-scheduler")
-    try:
-        import assistant_board_scheduler
-        assistant_board_scheduler.start()
-    except Exception as e:
-        print(f"[board-scheduler] startup failed: {e}", flush=True)
-    _step("local-omni")
-    try:  # standalone: bring Local Omni back if the user had it on
-        if standalone.enabled():
-            from farm_addons import local_omni
-            local_omni.autostart()
-    except Exception as e:
-        print(f"[local-omni] startup failed: {e}", flush=True)
-    _step("qdrant")
-    try:  # the native Qdrant (runtime folder), off the event loop
-        from farm_addons import qdrant_native
-        if qdrant_native.installed():
-            asyncio.get_running_loop().run_in_executor(None, qdrant_native.start)
-    except Exception as e:  # noqa: BLE001
-        print(f"[qdrant] startup failed: {e}", flush=True)
-    _step("chief")
-    try:
-        import assistant_chief
-        assistant_chief.start()
-    except Exception as e:
-        print(f"[chief] startup failed: {e}", flush=True)
-    _step("done")
+        with open(os.path.join(_DIAG_DIR, "last_boot"), "w",
+                  encoding="utf-8") as f:
+            f.write("start=%.3f\nready=%.3f\npid=%d\nboot=%s\n" % (
+                _BOOT_START, time.time(), os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
 
 
 @app.on_event("shutdown")
 async def _stop_farm_addons():
+    import asyncio as _aio
+    global _APP_READY
+    _SHUTDOWN_T0 = time.time()
+    _rlog("[shutdown] begin pid=%d" % os.getpid())
+    _APP_READY = False
+    for t in list(_STARTUP_TASKS):
+        try:
+            t.cancel()
+        except Exception:
+            pass
+    if _STARTUP_TASKS:
+        try:
+            await _aio.gather(*_STARTUP_TASKS, return_exceptions=True)
+        except Exception:
+            pass
+    _STARTUP_TASKS.clear()
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.stop()
@@ -213,17 +305,27 @@ async def _stop_farm_addons():
     except Exception:
         pass
     try:
-        await _plain_cfg.stop()
+        from farm_addons import memory_code
+        memory_code.stop_autoindex_watch()
+    except Exception:
+        pass
+    try:
+        await _aio.wait_for(_plain_cfg.stop(), timeout=8)
     except Exception as e:
         print(f"[farm-addons-http] shutdown failed: {e}")
     try:
+        from routes import assistant as _A
+        await _aio.wait_for(_A.close_local_acp(), timeout=8)
+    except Exception as e:
+        print(f"[assistant] ACP shutdown failed: {e}")
+    try:
         import farm_addons
-        await farm_addons.shutdown()
+        await _aio.wait_for(farm_addons.shutdown(), timeout=8)
     except Exception as e:
         print(f"[farm-addons] shutdown failed: {e}")
     try:
         import assistant_automation
-        await assistant_automation.stop()
+        await _aio.wait_for(assistant_automation.stop(), timeout=8)
     except Exception as e:
         print(f"[automation] shutdown failed: {e}")
     try:
@@ -335,6 +437,10 @@ class IpGateMiddleware:
             access.reset_request_auth()
             await _deny_foreign_host(scope, receive, send)
             return
+        try:
+            access.set_request_peer(scope.get("client"))
+        except Exception:
+            pass
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential
@@ -439,10 +545,53 @@ def _asset_version():
     return f"{mt}-{_DAEMON_BOOT}"
 
 
+_APP_READY = False
+_HEALTH_LAST = None
+_STARTUP_TASKS: list = []
+
+
+@app.post("/client-log")
+async def _client_log(request: Request):
+    """Collect browser-side reconnect diagnostics (same-origin, size-capped)."""
+    try:
+        body = await request.body()
+        if not body or len(body) > 65536:
+            return {"ok": False}
+        path = os.path.join(_DIAG_DIR, "client.log")
+        try:
+            if os.path.getsize(path) > 2_000_000:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        ip = ""
+        try:
+            ip = (request.client.host if request.client else "") or ""
+        except Exception:
+            pass
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s ip=%s ua=%r %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), ip,
+                (request.headers.get("user-agent") or "")[:120],
+                body.decode("utf-8", "replace")[:60000]))
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+
 @app.get("/health")
 async def _app_health():
-    """Unauthenticated readiness probe (used by the reconnect overlay/SW)."""
-    return JSONResponse({"ok": True})
+    """Unauthenticated readiness probe (used by the reconnect overlay/SW).
+
+    ``ready`` flips true once the app can serve; heavy services start in the
+    background so a restart does not hide the UI behind a long boot.
+    """
+    global _HEALTH_LAST
+    if _HEALTH_LAST != _APP_READY:
+        _rlog("[health] ready=%s" % _APP_READY)
+        _HEALTH_LAST = _APP_READY
+    return JSONResponse({"ok": True, "ready": bool(_APP_READY),
+                         "pid": os.getpid(), "boot": _BOOT_ID},
+                        status_code=200 if _APP_READY else 503)
 
 
 @app.get("/sw.js")

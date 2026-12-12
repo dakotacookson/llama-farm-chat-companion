@@ -82,6 +82,18 @@ local Harness settings. Switching saves the choice and restarts the app.
   `routes/assistant.py` (`_is_companion`, `_assistant_tool_specs`,
   `_execute_tool_text`). Main chat + sub-agents route `run_terminal` to the
   harness; Open Terminal is not used while the harness is active.
+- Harness channel resilience: the WebSocket loop treats only a channel that
+  stayed up ~20s as healthy (a flapping open/close keeps backing off), sends a
+  proactive `{"type":"ping"}` every 15s for presence, falls back to the HTTP
+  poll for at most 60s and then retries the WS, and kicks a reconnect after
+  sleep/unlock/window focus or a 45s watchdog. Every 60s it also verifies the
+  persisted login/session with `GET /api/auth/me`; a 401/403 refreshes the
+  shared auth and forces a reconnect. Do not reset the backoff on a bare open
+  event.
+- Machine backends are not evicted while offline: the farm now reports offline
+  companions (`include_offline`), keeps the selection on a transient timeout,
+  and the TUI/TUI-local keep a saved `harness_id` selected (placeholder on the
+  farm) instead of silently switching to Open Terminal.
 - The farm UI is loaded into a sandboxed remote view with no preload/Node. The
   API key is attached by the main process (session header/cookie), never put in
   URLs or injected into the page.

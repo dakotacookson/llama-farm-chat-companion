@@ -85,8 +85,7 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
     m = _mod(e)
     vault = str(m.settings().get("vault_dir") or "")
     if not vault or not os.path.isdir(vault):
-        # no vault yet: an empty graph, not an error
-        return {"points": [], "count": 0, "edges": [], "configured": False}
+        raise HTTPException(400, "Obsidian vault_dir is not configured")
     notes = []
     for root, dirs, files in os.walk(vault):
         dirs[:] = [d for d in dirs if d not in (".obsidian", ".trash", ".git")]
@@ -177,6 +176,12 @@ async def obsidian_note(request: Request, path: str):
     with open(target, encoding="utf-8", errors="replace") as f:
         text = f.read()
     rel = os.path.relpath(target, root)
+    try:
+        from farm_addons import activity
+        activity.record("obsidian:" + rel, [rel], "GET")
+        activity.bump_data()
+    except Exception:
+        pass
     return {"path": rel,
             "title": os.path.splitext(os.path.basename(rel))[0],
             "text": text, "size": len(text)}

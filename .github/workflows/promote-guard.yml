@@ -1,5 +1,9 @@
 name: promote-guard
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # main is promotion-only: the sole allowed source branch is `staging`.
 # This check is required by branch protection on main, so even the repo
 # owner cannot merge a PR from any other branch.

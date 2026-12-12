@@ -1,1167 +1,9 @@
-
-// Desktop app on macOS: ask the OS for the microphone before the first
-// getUserMedia (otherwise the stream is silent with no prompt).
-(() => {
-  const md = navigator.mediaDevices;
-  const ask = window.companionLocal && window.companionLocal.micAccess;
-  if (!md || !md.getUserMedia || typeof ask !== 'function') return;
-  const orig = md.getUserMedia.bind(md);
-  md.getUserMedia = async (c) => {
-    if (c && c.audio) { try { await ask(); } catch (_) {} }
-    return orig(c);
-  };
-})();
-function _clipPoly(poly, nx, ny, c) {
-  const out = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length];
-    const fa = nx * a[0] + ny * a[1] - c;
-    const fb = nx * b[0] + ny * b[1] - c;
-    if (fa <= 0) out.push(a);
-    if ((fa <= 0) !== (fb <= 0)) {
-      const t = fa / (fa - fb);
-      out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
-    }
-  }
-  return out;
-}
-function _graphEdge(edges, map, adj, a, b) {
-  if (!a || !b) return;
-  const ka = `${Math.round(a[0] * 2)},${Math.round(a[1] * 2)}`;
-  const kb = `${Math.round(b[0] * 2)},${Math.round(b[1] * 2)}`;
-  if (ka === kb) return;
-  const key = ka < kb ? ka + "|" + kb : kb + "|" + ka;
-  if (map.has(key)) return;
-  const edge = { a, b, ka, kb, len: Math.hypot(b[0] - a[0], b[1] - a[1]) };
-  map.set(key, edge);
-  edges.push(edge);
-}
-function vividColor(hex, sat) {
-  const m = /^#([0-9a-fA-F]{6})$/.exec((hex || "").trim());
-  if (!m || sat === 1) return hex;
-  let r = parseInt(m[1].substr(0, 2), 16) / 255,
-      g = parseInt(m[1].substr(2, 2), 16) / 255,
-      b = parseInt(m[1].substr(4, 2), 16) / 255;
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-  let h = 0, s = 0; const l = (mx + mn) / 2;
-  if (mx !== mn) {
-    const d = mx - mn;
-    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
-    if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
-    else if (mx === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h /= 6;
-  }
-  s = Math.min(1, s * sat);
-  const hue2rgb = (p, q, t) => {
-    if (t < 0) t += 1; if (t > 1) t -= 1;
-    if (t < 1/6) return p + (q - p) * 6 * t;
-    if (t < 1/2) return q;
-    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-    return p;
-}
-  let rr, gg, bb;
-  if (s === 0) { rr = gg = bb = l; }
-  else {
-    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-    const p = 2 * l - q;
-    rr = hue2rgb(p, q, h + 1/3); gg = hue2rgb(p, q, h); bb = hue2rgb(p, q, h - 1/3);
-  }
-  return `rgb(${Math.round(rr*255)},${Math.round(gg*255)},${Math.round(bb*255)})`;
-}
-function buildVoronoiGraph(w, h) {
-  const pad = 50;
-  const n = Math.max(50, Math.min(220, Math.round(w * h / 8000)));
-  const sites = Array.from({ length: n }, () => ({
-    x: 30 + Math.random() * (w - 60),
-    y: 30 + Math.random() * (h - 60),
-  }));
-  const edges = [], map = new Map();
-  for (let i = 0; i < sites.length; i++) {
-    const s = sites[i];
-    let poly = [[-pad, -pad], [w + pad, -pad], [w + pad, h + pad], [-pad, h + pad]];
-    for (let j = 0; j < sites.length && poly.length >= 3; j++) {
-      if (i === j) continue;
-      const t = sites[j];
-      const dx = t.x - s.x, dy = t.y - s.y;
-      if (!dx && !dy) continue;
-      poly = _clipPoly(poly, dx, dy,
-        dx * (s.x + t.x) / 2 + dy * (s.y + t.y) / 2);
-    }
-    for (let k = 0; k < poly.length; k++) {
-      _graphEdge(edges, map, null, poly[k], poly[(k + 1) % poly.length]);
-    }
-  }
-  const adj = new Map();
-  edges.forEach((e, i) => {
-    for (const key of [e.ka, e.kb]) {
-      const list = adj.get(key) || [];
-      list.push(i);
-      adj.set(key, list);
-    }
-  });
-  return { edges, adj };
-}
-function buildCircuitGraph(w, h) {
-  const sx = 70, sy = 54;
-  const cols = Math.max(2, Math.ceil(w / sx)), rows = Math.max(2, Math.ceil(h / sy));
-  const nodes = [], nodeAt = new Map();
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const key = `${r},${c}`;
-      const p = [c * sx + 35, r * sy + 27];
-      nodeAt.set(key, p);
-      nodes.push(p);
-    }
-  }
-  const edges = [], map = new Map();
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const a = nodeAt.get(`${r},${c}`);
-      if (c + 1 < cols && Math.random() < 0.58) {
-        _graphEdge(edges, map, null, a, nodeAt.get(`${r},${c + 1}`));
-      }
-      if (r + 1 < rows && Math.random() < 0.58) {
-        _graphEdge(edges, map, null, a, nodeAt.get(`${r + 1},${c}`));
-      }
-    }
-  }
-  const adj = new Map();
-  edges.forEach((e, i) => {
-    for (const key of [e.ka, e.kb]) {
-      const list = adj.get(key) || [];
-      list.push(i);
-      adj.set(key, list);
-    }
-  });
-  return { edges, adj, nodes };
-}
-function _pickLight(graph, avoid) {
-  if (!graph || !graph.edges.length) return null;
-  let fallback = null, bestD = -1;
-  for (let tries = 0; tries < 32; tries++) {
-    const e = graph.edges[Math.floor(Math.random() * graph.edges.length)];
-    const flip = Math.random() < 0.5;
-    const fromKey = flip ? e.kb : e.ka;
-    const from = e.ka === fromKey ? e.a : e.b;
-    const cand = {
-      edge: e, fromKey, toKey: flip ? e.ka : e.kb,
-      pos: 0, speed: 15 + Math.random() * 30, wait: Math.random() * 2,
-      trail: [], state: "moving", fade: 1,
-    };
-    if (!avoid) return cand;
-    const d = Math.hypot(from[0] - avoid.x, from[1] - avoid.y);
-    if (d >= (avoid.min || 0)) return cand;
-    if (d > bestD) { bestD = d; fallback = cand; }
-  }
-  return fallback;
-}
-function floatShape(kind) {
-  const V = [], E = [], F = [];
-  const add = (x, y, z) => { V.push([x, y, z]); return V.length - 1; };
-  const edge = (a, b) => E.push([a, b]);
-  const loop = (arr) => arr.forEach((a, i) => edge(a, arr[(i + 1) % arr.length]));
-  if (kind === "box") {
-    const v = [
-      [-0.85, -0.85, -0.85], [0.85, -0.85, -0.85],
-      [0.85, 0.85, -0.85], [-0.85, 0.85, -0.85],
-      [-0.85, -0.85, 0.85], [0.85, -0.85, 0.85],
-      [0.85, 0.85, 0.85], [-0.85, 0.85, 0.85],
-    ].map(([x, y, z]) => add(x, y, z));
-    loop([v[0], v[1], v[2], v[3]]);
-    loop([v[4], v[5], v[6], v[7]]);
-    for (let i = 0; i < 4; i++) edge(v[i], v[i + 4]);
-    F.push([v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]],
-      [v[0], v[1], v[5], v[4]], [v[1], v[2], v[6], v[5]],
-      [v[2], v[3], v[7], v[6]], [v[3], v[0], v[4], v[7]]);
-  } else if (kind === "pyramid") {
-    const base = [[-0.9, 0.7, -0.9], [0.9, 0.7, -0.9],
-      [0.9, 0.7, 0.9], [-0.9, 0.7, 0.9]].map(([x, y, z]) => add(x, y, z));
-    const apex = add(0, -1.2, 0);
-    loop(base);
-    for (const b of base) edge(b, apex);
-    F.push(base.slice().reverse(), ...base.map((b, i) => [b, base[(i + 1) % 4], apex]));
-  } else if (kind === "tetra") {
-    const v = [[0.9, 0.9, 0.9], [-0.9, -0.9, 0.9],
-      [-0.9, 0.9, -0.9], [0.9, -0.9, -0.9]].map(([x, y, z]) => add(x, y, z));
-    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) edge(v[i], v[j]);
-    F.push([v[0], v[1], v[2]], [v[0], v[1], v[3]],
-      [v[0], v[2], v[3]], [v[1], v[2], v[3]]);
-  } else if (kind === "octa") {
-    const v = [[0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0],
-      [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95]].map(([x, y, z]) => add(x, y, z));
-    for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) {
-      if ((i >> 1) === (j >> 1)) continue;
-      edge(v[i], v[j]);
-    }
-    F.push([v[0], v[2], v[4]], [v[0], v[2], v[5]], [v[0], v[3], v[4]],
-      [v[0], v[3], v[5]], [v[1], v[2], v[4]], [v[1], v[2], v[5]],
-      [v[1], v[3], v[4]], [v[1], v[3], v[5]]);
-  } else if (kind === "sphere") {
-    const rows = 6, cols = 9, grid = [];
-    for (let i = 0; i <= rows; i++) {
-      const lat = -Math.PI / 2 + Math.PI * i / rows;
-      grid[i] = [];
-      for (let j = 0; j < cols; j++) {
-        const lon = 2 * Math.PI * j / cols;
-        grid[i][j] = add(Math.cos(lat) * Math.cos(lon),
-          Math.sin(lat), Math.cos(lat) * Math.sin(lon));
-      }
-    }
-    for (let i = 0; i <= rows; i++) loop(grid[i]);
-    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
-      edge(grid[i][j], grid[i + 1][j]);
-    }
-  } else if (kind === "torus") {
-    const rows = 8, cols = 10, grid = [];
-    for (let i = 0; i < rows; i++) {
-      const u = 2 * Math.PI * i / rows;
-      grid[i] = [];
-      for (let j = 0; j < cols; j++) {
-        const v = 2 * Math.PI * j / cols;
-        const rr = 1 + 0.38 * Math.cos(v);
-        grid[i][j] = add(rr * Math.cos(u), 0.38 * Math.sin(v), rr * Math.sin(u));
-      }
-    }
-    for (let i = 0; i < rows; i++) loop(grid[i]);
-    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
-      edge(grid[i][j], grid[(i + 1) % rows][j]);
-    }
-  } else if (kind === "cylinder") {
-    const n = 12, top = [], bot = [];
-    for (let j = 0; j < n; j++) {
-      const a = 2 * Math.PI * j / n;
-      top.push(add(0.8 * Math.cos(a), -0.9, 0.8 * Math.sin(a)));
-      bot.push(add(0.8 * Math.cos(a), 0.9, 0.8 * Math.sin(a)));
-    }
-    loop(top); loop(bot);
-    for (let j = 0; j < n; j++) {
-      edge(top[j], bot[j]);
-      F.push([top[j], top[(j + 1) % n], bot[(j + 1) % n], bot[j]]);
-    }
-    F.push(top.slice(), bot.slice().reverse());
-  } else {
-    const n = 12, base = [];
-    for (let j = 0; j < n; j++) {
-      const a = 2 * Math.PI * j / n;
-      base.push(add(0.85 * Math.cos(a), 0.85, 0.85 * Math.sin(a)));
-    }
-    const apex = add(0, -1.2, 0);
-    loop(base);
-    for (let j = 0; j < n; j++) {
-      edge(base[j], apex);
-      F.push([base[j], base[(j + 1) % n], apex]);
-    }
-    F.push(base.slice().reverse());
-  }
-  return { v: V, e: E, f: F };
-}
-function _advanceLight(light, graph, h, dt) {
-  if (!light) return;
-  if (light.state === "waiting") {
-    light.wait -= dt;
-    if (light.wait <= 0) {
-      const fresh = _pickLight(graph, light.avoid);
-      if (fresh) {
-        Object.assign(light, fresh);
-        light.wait = 0;
-        light.fade = 0;
-        light.trail = [];
-      }
-    }
-    return;
-  }
-  if (light.wait > 0) { light.wait -= dt; return; }
-  light.pos += light.speed * dt;
-  light.fade = Math.min(1, (light.fade ?? 1) + dt / 0.35);
-  for (let guard = 0; guard < 24; guard++) {
-    const e = light.edge, vertex = light.toKey;
-    const vy = e.ka === vertex ? e.a[1] : e.b[1];
-    const pool = (graph.adj.get(vertex) || [])
-      .filter(i => graph.edges[i] !== e);
-    const dead = !pool.length;
-    const remaining = e.len - light.pos;
-    if (dead) {
-      if (remaining > 0) {
-        // Fade exactly over the last stretch so the light is already gone
-        // when it reaches the dead end — no visible pop at the endpoint.
-        const fadeDist = Math.max(1, light.speed * 0.55);
-        light.fade = Math.min(light.fade, remaining / fadeDist);
-      } else {
-        light.pos = e.len;
-        light.fade = 0;
-        light.state = "waiting";
-        light.wait = 0.25 + Math.random() * 0.75;
-        light.trail = [];
-        const end = e.ka === light.toKey ? e.a : e.b;
-        light.avoid = {
-          x: end[0], y: end[1],
-          min: Math.max(140, Math.min(280, h * 0.35)),
-        };
-      }
-      return;
-    }
-    if (remaining > 1e-6) return;
-    const ne = graph.edges[pool[Math.floor(Math.random() * pool.length)]];
-    const vxp = e.ka === vertex ? e.a[0] : e.b[0];
-    if (Array.isArray(light.trail)) {
-      light.trail.push([vxp, vy]);
-      if (light.trail.length > 140) light.trail.shift();
-    }
-    light.pos -= e.len;
-    light.edge = ne;
-    light.fromKey = vertex;
-    light.toKey = ne.ka === vertex ? ne.kb : ne.ka;
-  }
-}
-function updateMeshCells(cells, tt, t, dt, max = 25) {
-  const active = [];
-  for (const c of cells) {
-    const s = Math.sin(tt * c.sp + c.ph);
-    const inten = (s - c.thr) / (1 - c.thr);
-    if (inten > 0) active.push([inten, c]);
-  }
-  active.sort((a, b) => b[0] - a[0]);
-  let chosen = 0;
-  for (const c of cells) {
-    if (c.target === 1) {
-      if (t >= c.until) c.target = 0;
-      else chosen++;
-    }
-  }
-  for (const [, c] of active) {
-    if (chosen >= max) break;
-    if (c.target === 1 || c.level > 0.01) continue;
-    c.target = 1;
-    c.until = t + 8000 + Math.random() * 9000;
-    chosen++;
-  }
-  const ease = 1 - Math.exp(-dt / 9000);
-  for (const c of cells) c.level += (c.target - c.level) * ease;
-}
-let _mermaidLoadPromise = null;
-let _mermaidReady = false;
-function paintRibbonMode() {
-  const sel = $("#set-ribbons-mode");
-  if (!sel) return;
-  if (!sel.options.length) {
-    sel.innerHTML = RIBBON_MODES.map(m =>
-      `<option value="${m.id}">${escHtml(m.name)}</option>`).join("");
-  }
-  sel.value = currentRibbonMode();
-  const cb = $("#set-ribbons");
-  if (cb) cb.checked = currentRibbonMode() !== "none";
-}
-let bgWavesRAF = 0;
-function startParticleBackdrop(mode) {
-  const cv = document.getElementById("bg-waves");
-  if (!cv) return 0;
-  const ctx = cv.getContext("2d", { alpha: true, desynchronized: true });
-  if (!ctx) return 0;
-  cv._wavesStarted = true;
-  const root = document.documentElement;
-  let W = 0, H = 0, ratio = 1, raf = 0, last = 0;
-  let colorA = "#7aa2ff", colorB = "#7aa2ff", lastTheme = null, frameNo = 0;
-  let fx = { glow: 1, sat: 1, alpha: 1 };
-  let parts = [];
-  let hexes = [];
-  let floaters = [];
-  let falls = [];
-  let graph = null, lights = [];
-  const num = (v, d) => {
-    const f = parseFloat(v);
-    return Number.isFinite(f) ? Math.min(2.5, Math.max(0, f)) : d;
-  };
-  const readLook = () => {
-    const cs = getComputedStyle(root);
-    fx = {
-      glow: num(cs.getPropertyValue("--ribbon-glow"), 1),
-      sat: num(cs.getPropertyValue("--ribbon-sat"), 1),
-      alpha: num(cs.getPropertyValue("--ribbon-alpha"), 1),
-    };
-    colorA = vividColor(cs.getPropertyValue("--ribbon").trim() || "#7aa2ff", fx.sat);
-    colorB = vividColor(cs.getPropertyValue("--accent").trim() || colorA, fx.sat);
-  };
-  readLook();
-  const rgba = (color, a) => {
-    const m = /^\s*#([0-9a-fA-F]{6})\s*$/.exec(color || "");
-    if (m) {
-      const n = parseInt(m[1], 16);
-      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-    }
-    const r = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(color || "");
-    if (r) return `rgba(${r[1]},${r[2]},${r[3]},${a})`;
-    return `rgba(122,162,255,${a})`;
-  };
-  const resize = () => {
-    const r = cv.getBoundingClientRect();
-    ratio = Math.min(window.devicePixelRatio || 1, 1.25);
-    W = cv.width = Math.max(1, Math.round(r.width * ratio));
-    H = cv.height = Math.max(1, Math.round(r.height * ratio));
-    const w = W / ratio, h = H / ratio;
-    if (mode === "starfield") {
-      const n = Math.max(60, Math.min(220, Math.round(w * h / 14000)));
-      parts = Array.from({ length: n }, () => {
-        const ang = Math.random() * Math.PI * 2;
-        const sp = 0.06 + Math.random() * 0.16;
-        return {
-          x: Math.random() * w, y: Math.random() * h,
-          r: 0.5 + Math.random() * 1.2,
-          vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp,
-          tw: 0.5 + Math.random() * 2, ph: Math.random() * Math.PI * 2,
-        };
-      });
-    } else if (mode === "network") {
-      // floating vector points; each connects to its 5 nearest neighbours
-      const n = Math.max(30, Math.min(64, Math.round(w * h / 28000)));
-      parts = Array.from({ length: n }, () => ({
-        x: Math.random() * w, y: Math.random() * h,
-        r: 1.2 + Math.random() * 1.4,
-        vx: (Math.random() - 0.5) * 0.10,
-        vy: (Math.random() - 0.5) * 0.10,
-        ph: Math.random() * Math.PI * 2,
-      }));
-    } else if (mode === "dotmatrix") {
-      const step = Math.max(18, Math.min(30, Math.round(Math.min(w, h) / 38)));
-      parts = [];
-      for (let y = step / 2; y < h; y += step) {
-        for (let x = step / 2; x < w; x += step) {
-          parts.push({
-            x, y, base: 1.1 + Math.random() * 0.8,
-            ph: Math.random() * Math.PI * 2,
-            sp: 0.22 + Math.random() * 0.55,
-            thr: 0.48 + Math.random() * 0.32,
-          });
-        }
-      }
-      falls = [];
-      for (let x = step / 2; x < w; x += step) {
-        falls.push({
-          x, y: Math.random() * h,
-          speed: 0.7 + Math.random() * 1.1,
-          wait: Math.floor(Math.random() * 120),
-          len: 4 + Math.floor(Math.random() * 5),
-        });
-      }
-    } else if (mode === "voronoi" || mode === "circuit") {
-      graph = mode === "voronoi" ? buildVoronoiGraph(w, h) : buildCircuitGraph(w, h);
-      lights = Array.from({ length: mode === "circuit" ? 28 : 24 },
-        () => _pickLight(graph)).filter(Boolean);
-    } else if (mode === "hexmesh") {
-      const R = Math.max(20, Math.min(34, Math.round(Math.min(w, h) / 28)));
-      const dx = Math.sqrt(3) * R, dy = 1.5 * R;
-      hexes = [];
-      for (let row = 0, y = -R; y < h + R; row++, y += dy) {
-        const off = (row % 2) ? dx / 2 : 0;
-        for (let x = -dx; x < w + dx; x += dx) {
-          const cx = x + off;
-          const pts = [];
-          for (let k = 0; k < 6; k++) {
-            const ang = Math.PI / 180 * (60 * k - 30);
-            pts.push([cx + R * Math.cos(ang), y + R * Math.sin(ang)]);
-          }
-          hexes.push({
-            cx, cy: y, pts,
-            ph: Math.random() * Math.PI * 2,
-            sp: 0.03 + Math.random() * 0.05,
-            thr: 0.45 + Math.random() * 0.30,
-            level: 0, target: 0, until: 0,
-          });
-        }
-      }
-    } else if (mode === "floatinghex") {
-      const n = Math.max(14, Math.min(26, Math.round(w * h / 65000)));
-      const kinds = ["box", "pyramid", "tetra", "octa",
-        "sphere", "torus", "cylinder", "cone"];
-      floaters = Array.from({ length: n }, () => {
-        const kind = kinds[Math.floor(Math.random() * kinds.length)];
-        return {
-          x: Math.random() * w, y: Math.random() * h,
-          R: 18 + Math.random() * 44,
-          vx: (Math.random() - 0.5) * 10,
-          vy: (Math.random() - 0.5) * 10,
-          rx: Math.random() * Math.PI * 2,
-          ry: Math.random() * Math.PI * 2,
-          rz: Math.random() * Math.PI * 2,
-          vrx: (Math.random() - 0.5) * 0.16,
-          vry: (Math.random() - 0.5) * 0.16,
-          vrz: (Math.random() - 0.5) * 0.12,
-          ph: Math.random() * Math.PI * 2,
-          sp: 0.12 + Math.random() * 0.18,
-          off: 0.06 + Math.random() * 0.06,
-          offAng: Math.random() * Math.PI * 2,
-          alt: Math.random() < 0.35,
-          geo: floatShape(kind),
-        };
-      });
-    }
-  };
-  resize();
-  window.addEventListener("resize", resize);
-  const draw = (t) => {
-    if (root.getAttribute("data-theme") !== lastTheme || ++frameNo % 15 === 0) {
-      lastTheme = root.getAttribute("data-theme");
-      readLook();
-    }
-    const alphaMult = fx.alpha <= 1 ? fx.alpha : 1 + (fx.alpha - 1) * 10;
-    const glowBoost = fx.glow === 0 ? 1 : 0.75 + 0.25 * fx.glow;
-    const glowScale = fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1;
-    const w = W / ratio, h = H / ratio;
-    ctx.clearRect(0, 0, W, H);
-    ctx.save();
-    ctx.scale(ratio, ratio);
-    if (mode === "voronoi" || mode === "circuit") {
-      if (graph) {
-        const dt = Math.min(0.12, (t - (draw._lightPrev || t)) / 1000);
-        draw._lightPrev = t;
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = rgba(colorA,
-          Math.min(1, 0.085 * alphaMult * glowBoost));
-        ctx.beginPath();
-        for (const e of graph.edges) {
-          ctx.moveTo(e.a[0], e.a[1]);
-          ctx.lineTo(e.b[0], e.b[1]);
-        }
-        ctx.stroke();
-        for (const light of lights) {
-          _advanceLight(light, graph, h, dt);
-          if (!light || light.state === "waiting") continue;
-          const fade = light.fade ?? 1;
-          const e = light.edge;
-          const f = Math.min(1, light.pos / (e.len || 1));
-          // pos is measured from fromKey, not always from edge.a. Ignoring
-          // that made flipped edges run backwards and blink at junctions.
-          const from = e.ka === light.fromKey ? e.a : e.b;
-          const to = e.ka === light.fromKey ? e.b : e.a;
-          const hx = from[0] + (to[0] - from[0]) * f;
-          const hy = from[1] + (to[1] - from[1]) * f;
-          light.trail.push([hx, hy]);
-          if (light.trail.length > 140) light.trail.shift();
-          for (let i = 1; i < light.trail.length; i++) {
-            const a = light.trail[i - 1], b = light.trail[i];
-            // Never bridge a respawn or a multi-edge catch-up jump.
-            if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 36) continue;
-            const g = i / light.trail.length;
-            ctx.strokeStyle = rgba(colorB,
-              Math.min(1, g * g * 0.55 * fade * alphaMult * glowBoost));
-            ctx.lineWidth = (0.6 + g * 1.4) * glowScale;
-            ctx.beginPath();
-            ctx.moveTo(a[0], a[1]);
-            ctx.lineTo(b[0], b[1]);
-            ctx.stroke();
-          }
-          ctx.fillStyle = rgba(colorB,
-            Math.min(1, 0.9 * fade * alphaMult * glowBoost));
-          ctx.beginPath();
-          ctx.arc(hx, hy, 1.4 * glowScale, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    } else if (mode === "dotmatrix") {
-      const tt = t / 1000;
-      for (const p of parts) {
-        const s = Math.sin(tt * p.sp + p.ph);
-        const inten = Math.max(0, (s - p.thr) / (1 - p.thr));
-        const r = p.base * (1 + inten * 0.9);
-        ctx.fillStyle = rgba(inten > 0.2 ? colorB : colorA,
-          Math.min(1, (0.10 + inten * 0.34) * alphaMult * glowBoost));
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      for (const f of falls) {
-        if (f.wait > 0) { f.wait--; continue; }
-        f.y += f.speed;
-        if (f.y > h + 40) {
-          f.y = -20;
-          f.wait = Math.floor(Math.random() * 120);
-          f.speed = 0.7 + Math.random() * 1.1;
-        }
-        for (let k = 0; k < f.len; k++) {
-          const yy = f.y - k * 6;
-          if (yy < 0 || yy > h) continue;
-          const a = (1 - k / f.len) * 0.24;
-          ctx.fillStyle = rgba(k === 0 ? colorB : colorA,
-            Math.min(1, a * alphaMult * glowBoost));
-          ctx.fillRect(f.x, yy, 1.6, 4);
-        }
-      }
-    } else if (mode === "floatinghex") {
-      const tt = t / 1000;
-      const dt = Math.min(0.12, (t - (draw._floatPrev || t)) / 1000);
-      draw._floatPrev = t;
-      for (const f of floaters) {
-        f.x += f.vx * dt;
-        f.y += f.vy * dt;
-        f.rx += f.vrx * dt;
-        f.ry += f.vry * dt;
-        f.rz += f.vrz * dt;
-        if (f.x < -f.R) f.x = w + f.R;
-        if (f.x > w + f.R) f.x = -f.R;
-        if (f.y < -f.R) f.y = h + f.R;
-        if (f.y > h + f.R) f.y = -f.R;
-        const breath = 0.5 + 0.5 * Math.sin(tt * f.sp + f.ph);
-        const e = breath * breath * (3 - 2 * breath);
-        const scale = f.R * (1 + e * 0.06);
-        const ox = Math.cos(f.offAng) * f.R * f.off;
-        const oy = Math.sin(f.offAng) * f.R * f.off;
-        const cx = Math.cos(f.rx), sx = Math.sin(f.rx);
-        const cy = Math.cos(f.ry), sy = Math.sin(f.ry);
-        const cz = Math.cos(f.rz), sz = Math.sin(f.rz);
-        const pts = [], zs = [];
-        for (const [vx0, vy0, vz0] of f.geo.v) {
-          const x1 = vx0 * cy + vz0 * sy;
-          const z1 = -vx0 * sy + vz0 * cy;
-          const y2 = vy0 * cx - z1 * sx;
-          const z2 = vy0 * sx + z1 * cx;
-          const x3 = x1 * cz - y2 * sz;
-          const y3 = x1 * sz + y2 * cz;
-          const persp = 1 / (1 - z2 * 0.18);
-          pts.push([f.x + x3 * scale * persp, f.y + y3 * scale * persp]);
-          zs.push(z2);
-        }
-        const trace = (idx, offX = 0, offY = 0) => {
-          ctx.beginPath();
-          idx.forEach((i, k) => {
-            const [px, py] = pts[i];
-            if (k) ctx.lineTo(px + offX, py + offY);
-            else ctx.moveTo(px + offX, py + offY);
-          });
-          ctx.closePath();
-        };
-        ctx.strokeStyle = rgba(f.alt ? colorB : colorA,
-          Math.min(1, e * 0.06 * alphaMult * glowBoost));
-        ctx.lineWidth = 0.7 * glowScale;
-        ctx.beginPath();
-        for (const [a, b] of f.geo.e) {
-          ctx.moveTo(pts[a][0] + ox, pts[a][1] + oy);
-          ctx.lineTo(pts[b][0] + ox, pts[b][1] + oy);
-        }
-        ctx.stroke();
-        ctx.strokeStyle = rgba(f.alt ? colorB : colorA,
-          Math.min(1, (0.10 + e * 0.11) * alphaMult * glowBoost));
-        ctx.lineWidth = 0.9 * glowScale;
-        ctx.beginPath();
-        for (const [a, b] of f.geo.e) {
-          ctx.moveTo(pts[a][0], pts[a][1]);
-          ctx.lineTo(pts[b][0], pts[b][1]);
-        }
-        ctx.stroke();
-      }
-    } else if (mode === "hexmesh") {
-      const tt = t / 1000;
-      ctx.beginPath();
-      for (const hx of hexes) {
-        for (let k = 0; k < 6; k++) {
-          const [vx, vy] = hx.pts[k];
-          if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
-        }
-        ctx.closePath();
-      }
-      ctx.strokeStyle = rgba(colorA,
-        Math.min(1, 0.10 * alphaMult * glowBoost));
-      ctx.lineWidth = 0.8 * glowScale;
-      ctx.stroke();
-      const dt = Math.min(120, t - (draw._meshPrev || t));
-      draw._meshPrev = t;
-      updateMeshCells(hexes, tt, t, dt);
-      ctx.fillStyle = rgba(colorB, 1);
-      for (const hx of hexes) {
-        if (hx.level <= 0.005) continue;
-        const e = hx.level * hx.level * (3 - 2 * hx.level);
-        ctx.globalAlpha = Math.min(1, e * 0.55 * alphaMult * glowBoost);
-        ctx.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const [vx, vy] = hx.pts[k];
-          if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
-        }
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    } else if (mode === "topography") {
-      // Nested slowly-warping contour rings: cheap to draw, reads like a
-      // topographic map, and stays subtle behind content.
-      const tt = t / 1000;
-      const rings = Math.max(10, Math.min(18, Math.round(h / 55)));
-      const cx = w * 0.34, cy = h * 0.52;
-      ctx.lineWidth = 0.8 * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1);
-      for (let k = 0; k < rings; k++) {
-        const baseR = 34 + k * (Math.min(w, h) * 0.045);
-        const wob = 10 + (k % 3) * 4;
-        ctx.beginPath();
-        for (let a = 0; a <= Math.PI * 2 + 0.06; a += 0.06) {
-          const r = baseR
-            + Math.sin(a * 3 + tt * 0.18 + k * 0.55) * wob
-            + Math.sin(a * 5 - tt * 0.13 + k * 0.9) * (wob * 0.55);
-          const x = cx + Math.cos(a) * r * 1.7;
-          const y = cy + Math.sin(a) * r;
-          if (a === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = rgba(k % 4 === 0 ? colorB : colorA,
-          Math.min(1, (0.10 + (k % 3) * 0.025) * alphaMult * glowBoost));
-        ctx.stroke();
-      }
-    } else if (mode === "network") {
-      const tt = t / 1000;
-      for (const p of parts) {
-        p.x += p.vx + Math.sin(tt * 0.5 + p.ph) * 0.008;
-        p.y += p.vy + Math.cos(tt * 0.45 + p.ph) * 0.008;
-        if (p.x < 0) { p.x = 0; p.vx = Math.abs(p.vx); }
-        if (p.x > w) { p.x = w; p.vx = -Math.abs(p.vx); }
-        if (p.y < 0) { p.y = 0; p.vy = Math.abs(p.vy); }
-        if (p.y > h) { p.y = h; p.vy = -Math.abs(p.vy); }
-      }
-      const maxD = Math.max(120, Math.min(w, h) * 0.26);
-      ctx.lineWidth = 1;
-      for (let i = 0; i < parts.length; i++) {
-        const a = parts[i], near = [];
-        for (let j = i + 1; j < parts.length; j++) {
-          const b = parts[j];
-          const d = Math.hypot(a.x - b.x, a.y - b.y);
-          if (d < maxD) near.push([d, b]);
-        }
-        near.sort((x, y) => x[0] - y[0]);
-        for (const [d, b] of near.slice(0, 5)) {
-          ctx.strokeStyle = rgba(colorB,
-            Math.min(1, (1 - d / maxD) * 0.24 * alphaMult * glowBoost));
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      }
-      for (const p of parts) {
-        ctx.fillStyle = rgba(colorA, Math.min(1, 0.78 * alphaMult * glowBoost));
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = rgba(colorB, Math.min(1, 0.50 * alphaMult * glowBoost));
-        ctx.lineWidth = 0.8 * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r + 2.4, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    } else {
-      const tt = t / 1000;
-      for (const p of parts) {
-        p.x += p.vx + Math.sin(tt * 0.7 + p.ph) * 0.015;
-        p.y += p.vy + Math.cos(tt * 0.6 + p.ph) * 0.015;
-        if (p.x < -4) p.x = w + 4; if (p.x > w + 4) p.x = -4;
-        if (p.y < -4) p.y = h + 4; if (p.y > h + 4) p.y = -4;
-        const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(tt * p.tw + p.ph));
-        ctx.fillStyle = rgba(colorA, Math.min(1, a * alphaMult * glowBoost));
-        ctx.beginPath();
-        ctx.arc(p.x, p.y,
-          p.r * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.2 : 1),
-          0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    ctx.restore();
-  };
-  const minInterval = 1000 / 30;
-  const frame = (t) => {
-    if (!cv._wavesStarted) { raf = 0; return; }
-    raf = requestAnimationFrame(frame);
-    if (t - last < minInterval) return;
-    last = t;
-    draw(t);
-  };
-  cv._wavesStop = () => {
-    cv._wavesStarted = false;
-    cancelAnimationFrame(raf);
-    raf = 0;
-    window.removeEventListener("resize", resize);
-  };
-  raf = requestAnimationFrame(frame);
-  return raf;
-}
-function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
-  const cv = document.getElementById(canvasId);
-  if (!cv || cv._wavesStarted) return cv ? null : null;
-  const ctx = cv.getContext("2d", { alpha: true, desynchronized: true });
-  if (!ctx) return null;
-  cv._wavesStarted = true;
-  let W = 0, H = 0;
-  let ratio = 1;
-  const resize = () => {
-    const r = cv.getBoundingClientRect();
-    // Cap the backing-store scale: 2x/3x displays otherwise pay 4-9x the
-    // fill cost for a backdrop that is intentionally soft.
-    ratio = Math.min(window.devicePixelRatio || 1, 1.5);
-    W = cv.width = Math.max(1, Math.round(r.width * ratio));
-    H = cv.height = Math.max(1, Math.round(r.height * ratio));
-  };
-  resize();
-  window.addEventListener("resize", resize);
-  const rootEl = document.documentElement;
-  const readRibbon = () => {
-    const rs = getComputedStyle(rootEl);
-    return (rs.getPropertyValue("--ribbon").trim()
-      || rs.getPropertyValue("--accent").trim() || "#7aa2ff");
-  };
-  let accent = readRibbon();
-  let lastTheme = rootEl.getAttribute("data-theme");
-  let waveFrame = 0;
-  // ribbon FX: glow (alpha multiplier) + vivid (saturation multiplier),
-  // tunable per theme via --ribbon-glow / --ribbon-sat
-  const readFx = () => {
-    const rs = getComputedStyle(rootEl);
-    const num = (v, d) => {
-      const f = parseFloat(v);
-      return Number.isFinite(f) ? Math.min(2.5, Math.max(0, f)) : d;
-    };
-    return {
-      glow: num(rs.getPropertyValue("--ribbon-glow"), 1),
-      sat: num(rs.getPropertyValue("--ribbon-sat"), 1),
-      alpha: num(rs.getPropertyValue("--ribbon-alpha"), 1),
-    };
-  };
-  let ribbonFx = readFx();
-  const start = performance.now();
-  // 4 ribbon layers, each an independent phase/speed/opacity — organic
-  // overlap like the XMB background
-  const bands = [
-    { amp: 40, speed: 0.00014, phase: 0.9, width: 1.8, alpha: 0.12, yOff: 0.08 },
-    { amp: 52, speed: 0.00011, phase: 2.4, width: 1.4, alpha: 0.10, yOff: 0.18 },
-    { amp: 46, speed: 0.00016, phase: 0.0, width: 2.2, alpha: 0.16, yOff: 0.30 },
-    { amp: 62, speed: 0.00012, phase: 1.7, width: 1.6, alpha: 0.11, yOff: 0.44 },
-    { amp: 62, speed: 0.00020, phase: 3.1, width: 1.2, alpha: 0.08, yOff: 0.58 },
-    { amp: 38, speed: 0.00024, phase: 4.6, width: 3.0, alpha: 0.13, yOff: 0.72 },
-    { amp: 55, speed: 0.00010, phase: 5.9, width: 1.0, alpha: 0.07, yOff: 0.50 },
-    { amp: 50, speed: 0.00013, phase: 4.1, width: 1.6, alpha: 0.11, yOff: 0.84 },
-    { amp: 42, speed: 0.00018, phase: 2.8, width: 2.0, alpha: 0.12, yOff: 0.93 },
-  ];
-  const tick = (t) => {
-    if (document.hidden) return;
-    if (requireVisualizerTab && !$("#tab-visualizer")?.classList.contains("active")) return;
-    // theme switch = new ribbon color: re-read when data-theme changes.
-    // Custom-theme color dragging never changes data-theme, so also
-    // re-check the computed value every 15th frame (cheap, catches drags).
-    const th = rootEl.getAttribute("data-theme");
-    if (th !== lastTheme) { lastTheme = th; accent = readRibbon(); ribbonFx = readFx(); }
-    else if (++waveFrame % 15 === 0) {
-      const rb = readRibbon(); if (rb !== accent) accent = rb;
-      const fx = readFx();
-      if (fx.glow !== ribbonFx.glow || fx.sat !== ribbonFx.sat ||
-          fx.alpha !== ribbonFx.alpha) ribbonFx = fx;
-    }
-    // self-heal size: the tab starts hidden, so the first measure was 0x0
-    const r = cv.getBoundingClientRect();
-    if (Math.round(r.width * devicePixelRatio) !== W || Math.round(r.height * devicePixelRatio) !== H) resize();
-    ctx.clearRect(0, 0, W, H);
-    const time = t - start;
-    ctx.save();
-    ctx.scale(ratio, ratio);
-    const w = W / ratio, h = H / ratio;
-    // Bound path segments so a wide window does not multiply the CPU cost.
-    const step = Math.max(12, Math.ceil(w / 220));
-    for (const b of bands) {
-      const path = () => {
-        ctx.beginPath();
-        const yBase = h * b.yOff;
-        for (let x = -20; x <= w + 20; x += step) {
-          const y = yBase
-            + Math.sin(x * 0.006 + time * b.speed * 2 + b.phase) * b.amp
-            + Math.sin(x * 0.0021 - time * b.speed * 1.4 + b.phase * 2) * b.amp * 0.45;
-          if (x <= 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-      };
-      const ribbonColor = vividColor(accent, ribbonFx.sat);
-      // FX (halo + breathing) ONLY when the theme actually tunes glow/sat —
-      // defaults render exactly like the original plain ribbons
-      const fxOn = (ribbonFx.glow !== 1 || ribbonFx.sat !== 1);
-      // same glow fade in/out as the llama-swap core (flow-core-pulse):
-      // each band breathes on the same 2.4s rhythm, staggered by phase
-      const breathe = (!fxOn || ribbonFx.glow === 0)
-        ? 1 : (0.7 + 0.3 * Math.sin(time * (2 * Math.PI / 2400) + b.phase));
-      // glow 0 = halo off but core stays full plain brightness
-      const glowBoost = ribbonFx.glow === 0 ? 1 : (0.75 + 0.25 * ribbonFx.glow);
-      // Opacity control: 1 = original ribbon, >1 ramps aggressively so
-      // the high end actually becomes opaque instead of barely shifting.
-      const alphaMult = ribbonFx.alpha <= 1
-        ? ribbonFx.alpha : 1 + (ribbonFx.alpha - 1) * 10;
-      const baseAlpha = Math.min(
-        1, b.alpha * alphaScale * alphaMult *
-        (fxOn ? glowBoost * breathe : 1));
-      // pass 1 — glow fade: nested soft shells (wide→narrow, faint→less
-      // faint) so the halo FADES out instead of ending in a hard edge.
-      // No shadowBlur (it tanks the frame rate); layered round strokes
-      // approximate the same blurred falloff, like the visualizer halos.
-      if (fxOn && ribbonFx.glow > 0.02) {
-        const shells = [[7, 0.10], [4.5, 0.20], [2.5, 0.32]];
-        for (const [wm, am] of shells) {
-          path();
-          ctx.strokeStyle = ribbonColor;
-          ctx.shadowBlur = 0;
-          ctx.globalAlpha = Math.min(0.5, baseAlpha * am * ribbonFx.glow * breathe);
-          ctx.lineWidth = b.width * wm;
-          ctx.lineCap = "round";
-          ctx.stroke();
-        }
-      }
-      // pass 2 — crisp core line
-      path();
-      ctx.shadowBlur = 0;
-      ctx.lineCap = "round";
-      ctx.strokeStyle = ribbonColor;
-      ctx.globalAlpha = baseAlpha;
-      ctx.lineWidth = b.width;
-      ctx.stroke();
-    }
-    ctx.restore();
-  };
-  // requestAnimationFrame instead of setInterval: no queued callbacks and
-  // the browser can naturally slow us down on a loaded machine. Ambient
-  // background ribbons run at 30fps; the visualizer stays at 60fps.
-  const minInterval = requireVisualizerTab ? 1000 / 60 : 1000 / 30;
-  let last = 0;
-  let raf = 0;
-  const frame = (t) => {
-    if (!cv._wavesStarted) { raf = 0; return; }
-    raf = requestAnimationFrame(frame);
-    if (t - last < minInterval) return;
-    last = t;
-    tick(t);
-  };
-  cv._wavesStop = () => {
-    cv._wavesStarted = false;
-    cancelAnimationFrame(raf);
-    raf = 0;
-  };
-  raf = requestAnimationFrame(frame);
-  return raf;
-}
-const CHAT_HLJS_AUTO = [
-  "xml", "javascript", "typescript", "python", "bash", "shell", "json", "yaml",
-  "css", "sql", "go", "rust", "java", "cpp", "c", "csharp", "php", "ruby",
-  "markdown", "ini", "diff", "dockerfile", "powershell", "kotlin", "swift",
-];
-function _mermaidEnsure() {
-  if (window.mermaid) return Promise.resolve(true);
-  if (_mermaidLoadPromise) return _mermaidLoadPromise;
-  _mermaidLoadPromise = new Promise((resolve) => {
-    const s = document.createElement("script");
-    s.src = "/static/vendor/mermaid/mermaid.min.js";
-    s.async = true;
-    s.onload = () => resolve(!!window.mermaid);
-    s.onerror = () => { _mermaidLoadPromise = null; resolve(false); };
-    document.head.appendChild(s);
-  });
-  return _mermaidLoadPromise;
-}
-function _mermaidInit() {
-  const m = window.mermaid;
-  if (!m) return false;
-  if (_mermaidReady) return true;
-  try {
-    m.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: "dark",
-      fontFamily: getComputedStyle(document.body).fontFamily || "sans-serif",
-    });
-    _mermaidReady = true;
-  } catch (_) {}
-  return _mermaidReady;
-}
-function _hostDepRow(d) {
-  const ok = !!d.satisfied;
-  const badge = ok
-    ? '<span class="status-ok"><i class="fa-solid fa-circle-check"></i> ok</span>'
-    : '<span class="status-warn"><i class="fa-solid fa-triangle-exclamation"></i> missing</span>';
-  const ver = d.version ? ` <span class="hint">${escHtml(String(d.version))}</span>` : "";
-  let action = "";
-  if (!ok && d.installable) {
-    action = `<button type="button" class="small" data-host-dep-install="${escHtml(d.id)}"><i class="fa-solid fa-download"></i> Install</button>`;
-  } else if (!ok && d.url) {
-    action = `<a class="small" href="${escHtml(d.url)}" target="_blank" rel="noopener">Guide</a>`;
-  }
-  const reason = (!ok && d.reason)
-    ? `<div class="hint" style="margin:2px 0 0">${escHtml(d.reason)}${d.install_command ? ` <code>${escHtml(d.install_command)}</code>` : ""}</div>`
-    : "";
-  return `<div data-host-dep-row="${escHtml(d.id)}" style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
-    <div style="min-width:0"><div><b>${escHtml(d.name)}</b> ${badge}${ver}</div>${reason}</div>
-    <div style="flex:none;display:flex;gap:6px;align-items:center">${action}</div>
-  </div>`;
-}
-const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-function currentRibbonMode() {
-  let mode = localStorage.getItem("ui-ribbons-mode");
-  if (!mode) mode = localStorage.getItem("ui-ribbons") === "0" ? "none" : "ribbons";
-  return RIBBON_MODES.some(m => m.id === mode) ? mode : "ribbons";
-}
-const RIBBON_MODES = [
-  { id: "ribbons", name: "Ribbons" },
-  { id: "starfield", name: "Starfield" },
-  { id: "network", name: "Point Map" },
-  { id: "topography", name: "Topography" },
-  { id: "dotmatrix", name: "Dot Matrix" },
-  { id: "hexmesh", name: "Hex Mesh" },
-  { id: "floatinghex", name: "Floating Shapes" },
-  { id: "voronoi", name: "Voronoi" },
-  { id: "circuit", name: "Circuit Board" },
-  { id: "none", name: "None" },
-];
-function applyRibbons() {
-  paintRibbonMode();
-  const mode = currentRibbonMode();
-  const cv = document.getElementById("bg-waves");
-  stopBackground();
-  if (!cv) return;
-  if (mode === "none") { cv.style.display = "none"; return; }
-  cv.style.display = "";
-  if (mode === "starfield" || mode === "network" || mode === "topography" ||
-      mode === "dotmatrix" || mode === "hexmesh" ||
-      mode === "floatinghex" || mode === "voronoi" || mode === "circuit") {
-    bgWavesRAF = startParticleBackdrop(mode);
-    return;
-  }
-  bgWavesRAF = startWaveRenderer("bg-waves", 0.55, false);
-}
-function armed(btn, label) {
-  if (!btn.dataset.armed) {
-    btn.dataset.armed = "1";
-    btn.textContent = "Sure?";
-    toast(`${label}: click again to confirm`, "warn");
-    setTimeout(() => {
-      delete btn.dataset.armed;
-      if (!btn.disabled) btn.textContent = label;
-    }, 6000);
-    return false;
-  }
-  delete btn.dataset.armed;
-  return true;
-}
-function _fmtReset(sec) {
-  sec = Math.max(0, Number(sec) || 0);
-  if (sec >= 86400) return `${Math.ceil(sec / 86400)}d`;
-  if (sec >= 3600) return `${Math.ceil(sec / 3600)}h`;
-  if (sec >= 60) return `${Math.ceil(sec / 60)}m`;
-  return `${Math.max(1, Math.round(sec))}s`;
-}
-let appSettings = null;
-function chatCodeHtml(code, lang) {
-  const hl = window.hljs;
-  const l = String(lang || "").trim().split(/\s+/)[0].toLowerCase();
-  // Mermaid fences become diagram containers; mermaid.run() turns the text
-  // into an SVG after the block is in the DOM (see renderMermaidIn).
-  if (l === "mermaid" || l === "mmd") {
-    return `<pre class="mermaid">${escHtml(String(code))}</pre>`;
-  }
-  // Safety cap: a pathologically large block is escaped, not highlighted.
-  if (String(code).length > 160000) {
-    const langClsBig = l ? ` language-${escHtml(l)}` : "";
-    return `<pre class="chat-code"><code class="hljs${langClsBig}">${escHtml(String(code))}</code></pre>`;
-  }
-  let inner;
-  try {
-    if (hl && l && hl.getLanguage(l)) {
-      inner = hl.highlight(String(code), { language: l, ignoreIllegals: true }).value;
-    } else if (hl) {
-      inner = hl.highlightAuto(String(code), CHAT_HLJS_AUTO).value;
-    } else {
-      inner = escHtml(code);
-    }
-  } catch (_) {
-    inner = escHtml(code);
-  }
-  const langCls = l ? ` language-${escHtml(l)}` : "";
-  return `<pre class="chat-code"><code class="hljs${langCls}">${inner}</code></pre>`;
-}
-function chatMd(src) {
-  const parts = String(src || "").split("```");
-  let out = "";
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 1) {
-      const nl = parts[i].indexOf("\n");
-      const info = (nl >= 0 ? parts[i].slice(0, nl) : "").trim();
-      const code = (nl >= 0 ? parts[i].slice(nl + 1) : parts[i]).replace(/\n$/, "");
-      out += chatCodeHtml(code, info);
-    } else {
-      out += escHtml(parts[i])
-        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .split(/\n{2,}/).map(p => p.trim() ? `<p>${p.replace(/\n/g, "<br>")}</p>` : "").join("");
-    }
-  }
-  return out || "<p></p>";
-}
-async function renderMermaidIn(root) {
-  if (!root || !root.querySelector("pre.mermaid:not([data-processed])")) return;
-  if (!(await _mermaidEnsure()) || !_mermaidInit()) return;
-  const nodes = root.querySelectorAll("pre.mermaid:not([data-processed])");
-  if (!nodes.length) return;
-  try {
-    await window.mermaid.run({ nodes: Array.from(nodes) });
-  } catch (_) {
-    nodes.forEach(n => {
-      if (!n.getAttribute("data-processed")) n.setAttribute("data-processed", "error");
-    });
-  }
-}
-let _hostDepsCache = {};
-function audioBufferToWav(buffer, targetRate){
-  // mixdown to mono + linear resample to targetRate + 16-bit PCM WAV.
-  // Pure JS (no OfflineAudioContext) — Firefox renders empty buffers for
-  // OfflineAudioContext on some configs, which produced silent WAVs.
-  const src = buffer.getChannelData(0);
-  const srcRate = buffer.sampleRate;
-  // mixdown other channels if present
-  let mono;
-  if(buffer.numberOfChannels > 1){
-    mono = new Float32Array(src.length);
-    for(let c = 0; c < buffer.numberOfChannels; c++){
-      const d = buffer.getChannelData(c);
-      for(let i = 0; i < d.length; i++) mono[i] += d[i] / buffer.numberOfChannels;
-    }
-  } else {
-    mono = src;
-  }
-  const n = Math.max(1, Math.round(mono.length * targetRate / srcRate));
-  const res = new Float32Array(n);
-  for(let i = 0; i < n; i++){
-    const j = Math.floor(i * (mono.length - 1) / (n - 1 || 1));
-    res[i] = mono[Math.min(j, mono.length - 1)];
-  }
-  const buf = new ArrayBuffer(44 + n * 2);
-  const v = new DataView(buf);
-  const ws = (o, s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
-  ws(0, "RIFF"); v.setUint32(4, 36 + n*2, true); ws(8, "WAVE");
-  ws(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-  v.setUint32(24, targetRate, true); v.setUint32(28, targetRate*2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  ws(36, "data"); v.setUint32(40, n*2, true);
-  let o = 44;
-  for(let i=0;i<n;i++, o+=2){ const x = Math.max(-1, Math.min(1, res[i])); v.setInt16(o, x < 0 ? x*0x8000 : x*0x7FFF, true); }
-  return Promise.resolve(new Blob([buf], { type: "audio/wav" }));
-}
-async function loadHostDepsPanel(sel) {
-  const box = typeof sel === "string" ? $(sel) : sel;
-  if (!box) return;
-  try {
-    const data = await api("GET", "/api/host-deps");
-    const deps = (data && data.deps) || [];
-    _hostDepsCache = Object.fromEntries(deps.map(d => [d.id, d]));
-    box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
-    if (sel === "#asst-local-host-deps" && _asst.cfg) _asstRenderDesktopState(_asst.cfg);
-  } catch (e) {
-    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
-  }
-}
-function stopBackground() {
-  cancelAnimationFrame(bgWavesRAF);
-  bgWavesRAF = 0;
-  const cv = document.getElementById("bg-waves");
-  if (!cv) return;
-  cv._wavesStarted = false;
-  if (cv._wavesStop) cv._wavesStop();
-}
-function loadingSpinner(label) {
-  return `<div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i><span>${escHtml(label || "Loading…")}</span></div>`;
-}
-/* Llama Harness UI */
+/* Llama RPC Farm UI */
+const API_STATS = "/api/" + "stats";
+const API_SWAP_STATUS = "/api/" + "swap/status";
+const API_MACHINES = "/api/" + "machines";
 const $ = (sel) => document.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 /* Safe binder: one missing/stale element must never kill the rest of
    the UI (a stale cached index.html used to throw here and left every
@@ -1204,17 +46,57 @@ let _farmReconnectEl = null, _farmReconnectTimer = 0, _farmReconnectAt = 0;
 /* Don't flash the reconnect overlay on transient failures in the first
    seconds after a page load/restart-reload; the app may still be settling. */
 let _farmBootQuietUntil = Date.now() + 4000;
+let _farmReloadedAt = 0;
+try { _farmReloadedAt = Number(sessionStorage.getItem("farm_reloaded_at") || 0); } catch (_) {}
+if (Date.now() - _farmReloadedAt < 20000) {
+  // Just came back from the reconnect screen: give the app real boot time
+  // instead of flashing the overlay on the first failed fetch.
+  _farmBootQuietUntil = Math.max(_farmBootQuietUntil, Date.now() + 12000);
+}
+let _farmLastFail = null;
+function _farmDiag(event, data) {
+  try {
+    const item = {
+      event: String(event || "event"), at: Date.now(),
+      perf: Math.round(performance.now()),
+      href: location.pathname,
+      sinceReload: _farmReloadedAt ? (Date.now() - _farmReloadedAt) : null,
+      sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+      vis: document.visibilityState, readyState: document.readyState,
+      lastFail: _farmLastFail, data: data || null,
+    };
+    const body = JSON.stringify(item);
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/client-log",
+        new Blob([body], { type: "application/json" }));
+      return;
+    }
+    fetch("/client-log", { method: "POST", body,
+      headers: { "content-type": "application/json" }, keepalive: true })
+      .catch(() => {});
+  } catch (_) {}
+}
+try {
+  const nav = (performance.getEntriesByType &&
+    performance.getEntriesByType("navigation")[0]) || {};
+  _farmDiag("boot", { navType: nav.type || "", reloadedAt: _farmReloadedAt || 0 });
+} catch (_) {}
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
+  if (n === "AbortError" || n === "TimeoutError") return false;
   const m = String((e && e.message) || e || "");
   return n === "TypeError" ||
     /NetworkError|Failed to fetch|Load failed|Network request failed|connection (refused|reset)|ERR_CONNECTION|ERR_NETWORK/i.test(m);
 }
 
+function _farmSwitching() {
+  return Date.now() < (window._farmSwitchGuardUntil || 0);
+}
 function _farmShowReconnect(opts) {
   opts = opts || {};
   if (_farmReconnectEl) return;
+  if (!opts.restarting && _farmSwitching()) return;
   if (!opts.restarting && Date.now() < _farmBootQuietUntil) return;
   const el = document.createElement("div");
   el.id = "farm-reconnect";
@@ -1258,21 +140,26 @@ function _farmShowReconnect(opts) {
   document.body.appendChild(el);
   _farmReconnectEl = el;
   _farmReconnectAt = Date.now();
+  _farmDiag("overlay_show", { opts: opts, at: _farmReconnectAt });
   const restarting = !!opts.restarting;
   let sawDown = false, upStreak = 0;
   const tick = async () => {
     let up = false;
     try {
       const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });
-      up = !!(r && (r.ok || r.status < 500));
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      const ready = !(data && data.ready === false);
+      up = !!(r && (r.ok || r.status < 500) && ready);
     } catch (_) { up = false; }
+    _farmDiag("health_poll", { up: up, streak: upStreak,
+      elapsed: Date.now() - _farmReconnectAt });
     if (up) {
       upStreak++;
       // Require two consecutive healthy polls: one can catch uvicorn mid-boot
       // and reload straight back into a starting process (a second overlay).
       // For a restart, also wait until the old process actually died.
-      if (upStreak >= 2 &&
-          (!restarting || sawDown || Date.now() - _farmReconnectAt > 7000)) {
+      if (upStreak >= 3 && (!restarting || sawDown)) {
         // Drop the service worker for this one navigation: its offline
         // "starting" page would otherwise race the reload and show a second
         // reconnect screen. The reloaded page re-registers it immediately.
@@ -1280,6 +167,9 @@ function _farmShowReconnect(opts) {
           const regs = await navigator.serviceWorker?.getRegistrations?.();
           await Promise.all((regs || []).map(r => r.unregister()));
         } catch (_) {}
+        _farmDiag("overlay_reload", { upStreak: upStreak,
+          elapsed: Date.now() - _farmReconnectAt });
+        try { sessionStorage.setItem("farm_reloaded_at", String(Date.now())); } catch (_) {}
         location.reload(); return;
       }
     } else {
@@ -1306,6 +196,7 @@ function _farmHideReconnect() {
 let _farmReconnectProbe = 0;
 function _farmScheduleReconnect() {
   if (_farmReconnectEl || _farmReconnectProbe) return;
+  if (_farmSwitching()) return;
   _farmReconnectProbe = setTimeout(async () => {
     _farmReconnectProbe = 0;
     if (_farmReconnectEl) return;
@@ -1313,26 +204,46 @@ function _farmScheduleReconnect() {
     const ac = new AbortController();
     const t = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 2500);
     try {
-      await fetch("/health?probe=" + Date.now(),
-                  { cache: "no-store", signal: ac.signal });
-      ok = true;   // reachable (even a 5xx) — the app is up, don't reconnect
-    } catch (_) { ok = false; }   // refused/reset/timeout — genuinely down
+      const r = await fetch("/health?probe=" + Date.now(),
+                            { cache: "no-store", signal: ac.signal });
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      ok = r.status < 500 && !(data && data.ready === false);
+    } catch (_) { ok = false; }
     finally { clearTimeout(t); }
+    _farmDiag("probe", { ok: ok, ms: Math.round(performance.now()) });
     if (!ok) _farmShowReconnect();
   }, 1200);
 }
 
 /* Cover every fetch (including the streaming chat path), not just api(). */
 try {
+  const _isFarmOrigin = (input) => {
+    try {
+      const u = new URL(typeof input === "string" ? input
+                        : (input && input.url) || "", location.href);
+      return u.origin === location.origin;
+    } catch (_) { return true; }
+  };
   const _origFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
     try { return await _origFetch(...args); }
     catch (e) {
-      // only our own server going away raises the overlay; a failed
-      // cross-origin fetch (a catalog, a model host) must not
-      let same = true;
-      try { same = new URL(String((args[0] && args[0].url) || args[0]), location.href).origin === location.origin; } catch (_) {}
-      if (same && _isNetworkError(e)) _farmScheduleReconnect();
+      const u = String((args[0] && (args[0].url || args[0])) || "");
+      const isDiag = u.indexOf("/client-log") >= 0;
+      // Only a failure to the farm's own origin means the UI is down.
+      // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
+      // page) fail for mixed-content reasons and must not raise the
+      // reconnect overlay.
+      if (_isNetworkError(e) && _isFarmOrigin(args[0])) {
+        _farmLastFail = { url: u, method: String((args[1] && args[1].method) ||
+          "GET"), name: String((e && e.name) || ""),
+          message: String((e && e.message) || e || "").slice(0, 300),
+          at: Date.now() };
+        if (!isDiag) _farmDiag("fetch_fail", _farmLastFail);
+        const isStream = /\/stream(\?|$)/.test(u) || u.indexOf("/ws/") >= 0;
+        if (!isDiag && !isStream && !_farmSwitching()) _farmScheduleReconnect();
+      }
       throw e;
     }
   };
@@ -1341,7 +252,15 @@ try {
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
-  if (_isNetworkError(e)) { _farmScheduleReconnect(); return; }
+  try {
+    _farmDiag("ui_error", { name: String((e && e.name) || ""),
+      message: String((e && e.message) || e || "").slice(0, 500),
+      stack: String((e && e.stack) || "").slice(0, 1500) });
+  } catch (_) {}
+  if (_isNetworkError(e)) {
+    if (!_farmSwitching()) _farmScheduleReconnect();
+    return;
+  }
   try {
     const now = Date.now();
     if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
@@ -1373,19 +292,6 @@ let _farmSession = null;
 try {
   _accessKey = localStorage.getItem("farm-access-key") || null;
   _farmSession = localStorage.getItem("farm-session") || null;
-} catch (_) {}
-// /?key=<launch token>: adopt it before the first request (each launch has a
-// new token, so a stored one is stale) and clean the address bar. No reload.
-try {
-  const qs = new URLSearchParams(window.location.search);
-  const k = (qs.get("key") || "").trim();
-  if (k) {
-    _accessKey = k;
-    try { localStorage.setItem("farm-access-key", k); } catch (_) {}
-    qs.delete("key");
-    const clean = qs.toString();
-    history.replaceState(null, "", window.location.pathname + (clean ? "?" + clean : ""));
-  }
 } catch (_) {}
 
 const _VENDOR_ASSET_V = (() => {
@@ -1423,6 +329,13 @@ function loadVendor(name) {
   return _vendorLoads[name];
 }
 
+function setFarmSession(s) {
+  _farmSession = (s || "").trim() || null;
+  try {
+    if (_farmSession) localStorage.setItem("farm-session", _farmSession);
+    else localStorage.removeItem("farm-session");
+  } catch (_) {}
+}
 
 async function copyText(text) {
   text = String(text == null ? "" : text);
@@ -1470,52 +383,20 @@ async function api(method, url, body, signal) {
     throw e;
   }
   if (!res.ok) {
+    // Session expired / not signed in: surface the login modal instead of a
+    // wall of failing calls. (Don't loop on the login call's own 401.)
+    if (res.status === 401 && url !== "/api/auth/login") {
+      const lm = $("#login-modal");
+      if (!lm || lm.classList.contains("hidden")) {
+        try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+      }
+    }
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
     const err = new Error(detail.detail || res.statusText);
     err.status = res.status;
     throw err;
   }
   return res.json();
-}
-
-/* EventSource cannot send headers, and the Harness accepts its launch token
-   only in the Authorization header. This drop-in streams Server-Sent Events
-   over fetch with the same headers api() uses (onopen/onmessage/onerror,
-   readyState, close()). */
-class AuthEventSource {
-  constructor(url) {
-    this.url = url; this.readyState = 0; this.onopen = null; this.onmessage = null; this.onerror = null;
-    this._ctl = new AbortController();
-    this._run();
-  }
-  close() { this.readyState = 2; try { this._ctl.abort(); } catch (_) {} }
-  async _run() {
-    const headers = { "Accept": "text/event-stream", "X-Assistant-Client": _assistantClientId };
-    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
-    try {
-      const res = await fetch(this.url, { headers, cache: "no-store", signal: this._ctl.signal });
-      if (!res.ok || !res.body) throw new Error("stream HTTP " + res.status);
-      this.readyState = 1;
-      if (this.onopen) this.onopen();
-      const reader = res.body.getReader(); const dec = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let i;
-        while ((i = buf.search(/\r?\n\r?\n/)) >= 0) {
-          const block = buf.slice(0, i); buf = buf.slice(i).replace(/^\r?\n\r?\n/, "");
-          const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:"))
-            .map((l) => l.slice(5).replace(/^ /, "")).join("\n");
-          if (data && this.onmessage) this.onmessage({ data });
-        }
-      }
-    } catch (_) { /* aborted or network error */ }
-    if (this.readyState === 2 && this._ctl.signal.aborted) return;
-    this.readyState = 2;
-    if (this.onerror) this.onerror(new Event("error"));
-  }
 }
 
 const fmtBytes = (b) => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB";
@@ -1530,6 +411,56 @@ async function loadArchPersisted() {
   try { archPersisted = await api("GET", "/api/accordion"); }
   catch (_) { archPersisted = {}; }
   archPersistLoaded = true;
+}
+function archIsOpen(container, key) {
+  if (container && container._archOpen && key in container._archOpen) {
+    return !!container._archOpen[key];
+  }
+  // fall back to persisted state
+  return !!archPersisted[key];
+}
+function archToggle(container, key) {
+  if (!container) { container = {}; }
+  if (!container._archOpen) container._archOpen = {};
+  const current = archIsOpen(container, key);
+  container._archOpen[key] = !current;
+  // persist to backend (fire-and-forget)
+  archPersisted[key] = container._archOpen[key];
+  api("POST", "/api/accordion", { key, open: container._archOpen[key] }).catch(() => {});
+  return container._archOpen[key];
+}
+function makeArchSection(container, key, title, count) {
+  const sec = document.createElement("div");
+  sec.classList.add("arch-section");
+  const header = document.createElement("button");
+  header.type = "button";
+  header.classList.add("arch-header");
+  const open = archIsOpen(container, key);
+  header.setAttribute("aria-expanded", open ? "true" : "false");
+  header.innerHTML = `<span class="arch-chevron"><i class="fa-solid fa-chevron-right"></i></span><span class="arch-title">${escHtml(title)}</span><span class="arch-count">${count}</span>`;
+  const archBody = document.createElement("div");
+  archBody.classList.add("arch-body");
+  archBody.hidden = !open;
+  header.addEventListener("click", () => {
+    const now = archToggle(container, key);
+    if (now) {
+      // opening: unhide + opt into the slide-fade (poll rebuilds never animate)
+      archBody.classList.remove("arch-closing");
+      archBody.hidden = false;
+      archBody.classList.add("arch-anim");
+    } else {
+      // closing: play the fade, then hide (mirrors the details interceptor)
+      archBody.classList.add("arch-closing");
+      setTimeout(() => {
+        archBody.classList.remove("arch-closing");
+        archBody.hidden = true;
+      }, 170);
+    }
+    header.setAttribute("aria-expanded", now ? "true" : "false");
+  });
+  sec.appendChild(header);
+  sec.appendChild(archBody);
+  return { sec, archBody };
 }
 
 function _toastHost() {
@@ -1576,6 +507,58 @@ function uiConfirm(message, okLabel = "Continue") {
   });
 }
 
+/* Non-blocking advisory dialog (configuration warnings). No native alert. */
+function uiNotice(title, lines) {
+  return new Promise((resolve) => {
+    const back = document.createElement("div");
+    back.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:20px";
+    const box = document.createElement("div");
+    box.style.cssText = "max-width:560px;width:100%;max-height:80vh;overflow:auto;background:var(--surface,#1b1f2a);color:var(--text,#e6e9ef);border:1px solid var(--border-soft,#333);border-radius:12px;padding:18px;box-shadow:0 12px 48px #000a";
+    const h = document.createElement("div");
+    h.style.cssText = "font-weight:600;font-size:1.05em;margin-bottom:10px";
+    h.textContent = title;
+    const list = document.createElement("div");
+    list.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-bottom:16px";
+    for (const ln of (lines || [])) {
+      const row = document.createElement("div");
+      row.style.cssText = "white-space:pre-line;line-height:1.4;padding-left:10px;border-left:3px solid var(--warn,#c60)";
+      row.textContent = String(ln);
+      list.appendChild(row);
+    }
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;justify-content:flex-end";
+    const ok = document.createElement("button");
+    ok.type = "button"; ok.className = "small"; ok.textContent = "Got it";
+    const onkey = (e) => { if (e.key === "Escape") done(); };
+    const done = () => { document.removeEventListener("keydown", onkey); back.remove(); resolve(); };
+    ok.onclick = done;
+    back.onclick = (e) => { if (e.target === back) done(); };
+    document.addEventListener("keydown", onkey);
+    row.appendChild(ok); box.append(h, list, row); back.append(box);
+    document.body.appendChild(back);
+    ok.focus();
+  });
+}
+
+/* Toast: replaces native alert()/confirm(), which browsers block or
+   suppress (that silently killed the delete/status buttons). */
+function loadedNotice(key, label) {
+  const el = stickyNotice(
+    `✓ ${label} loaded — serving via the farm API (:8090)`,
+    "ok", `loaded:${key}`,
+    "Model is loaded on the swap host and available to API clients.");
+  el.classList.add("toast-loaded");
+  // long enough to notice from any tab, still self-clears
+  setTimeout(() => { if (el && el.isConnected) el.remove(); }, 20000);
+  return el;
+}
+
+function clearLoadedNotice(key) {
+  const host = _toastHost();
+  [...host.children].forEach(c => {
+    if (c.dataset && c.dataset.noticeKey === `loaded:${key}`) c.remove();
+  });
+}
 
 function toast(msg, kind = "info", ms = 6000) {
   const host = _toastHost();
@@ -1591,6 +574,85 @@ function toast(msg, kind = "info", ms = 6000) {
   console.log("[ui]", kind, msg);
 }
 
+/* Persistent top-right notice (load failures). Same key updates in place
+   (with a ×N counter) instead of stacking duplicate cards; only the X
+   button clears it. */
+function stickyNotice(msg, kind = "bad", key = "", detail = "") {
+  const host = _toastHost();
+  let el = key ? [...host.children].find(
+    c => c.dataset.noticeKey === key && c.classList.contains("toast-persistent")
+  ) : null;
+  if (el) {
+    el._count = (el._count || 1) + 1;
+    const body = el.querySelector(".toast-body");
+    if (body) body.textContent = msg;
+    const cnt = el.querySelector(".toast-count");
+    if (cnt) cnt.textContent = el._count > 1 ? ` ×${el._count}` : "";
+    if (detail) el.title = detail;
+    return el;
+  }
+  el = document.createElement("div");
+  el.className = `toast toast-${kind} toast-persistent`;
+  el.dataset.noticeKey = key || "";
+  el._count = 1;
+  if (detail) el.title = detail;
+  const body = document.createElement("span");
+  body.className = "toast-body";
+  body.textContent = msg;
+  const cnt = document.createElement("span");
+  cnt.className = "toast-count";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Dismiss notification");
+  close.textContent = "×";
+  close.onclick = () => el.remove();
+  el.append(body, cnt, close);
+  host.appendChild(el);
+  return el;
+}
+
+/* Keep a global socket open for load-failure notices, independent of the
+   active tab. The backend tails llama-swap's proxy+upstream logs, primes
+   history, and emits one event per model/failure cooldown. */
+let faultWs = null;
+let faultWsRetry = 0;
+function faultDisconnect() {
+  const ws = faultWs;
+  faultWs = null;
+  if (ws) {
+    ws.onclose = null;
+    try { ws.close(); } catch (_) {}
+  }
+}
+
+function initFaultWatch() {
+  if (document.hidden) return;
+  if (faultWs && (faultWs.readyState === 0 || faultWs.readyState === 1)) return;
+  try {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    faultWs = new WebSocket(`${proto}://${location.host}/ws/swap/faults`);
+    faultWs.onmessage = (e) => {
+      let ev;
+      try { ev = JSON.parse(e.data); } catch (_) { return; }
+      if (!ev || ev.type !== "load_failure") return;
+      const prefix = ev.model ? `${ev.model}: ` : "";
+      stickyNotice(`${prefix}${ev.reason}`, "bad",
+        `load:${ev.model || "?"}`,
+        ev.detail || "");
+    };
+    faultWs.onopen = () => { faultWsRetry = 0; };
+    faultWs.onclose = (e) => {
+      faultWs = null;
+      if (e && e.code === 1008) return;   // unauthenticated/scoped: no retry loop
+      const delay = Math.min(30000, 2000 + faultWsRetry++ * 3000);
+      setTimeout(initFaultWatch, delay);
+    };
+    faultWs.onerror = () => {};
+  } catch (_) {
+    setTimeout(initFaultWatch, 5000);
+  }
+}
 
 /* ---------------- tabs ---------------- */
 function triggerTabEnter(tabEl) {
@@ -1605,6 +667,47 @@ function triggerTabEnter(tabEl) {
 function switchToTab(name) {
   const btn = document.querySelector(`nav button[data-tab="${name}"]`);
   if (btn) btn.click();
+}
+
+const _SWAP_TABS = new Set(["assistant", "chat", "vision", "audio",
+                           "tts", "embeddings", "decision"]);
+let _swapStarting = null;
+
+function _reloadSwapTab(name) {
+  if (name === "assistant") return loadAssistant();
+  if (name === "chat") return loadChat();
+  if (name === "vision") return loadVisionModels();
+  if (name === "audio") return loadAudioModels();
+  if (name === "tts") return loadTtsModels();
+  if (name === "embeddings") return loadEmbeddingModels();
+  if (name === "decision") return loadDecisionModels();
+}
+
+async function ensureSwapUp() {
+  if (_swapStarting) return _swapStarting;
+  _swapStarting = (async () => {
+    let st = {};
+    try { st = await api("GET", API_SWAP_STATUS); } catch (_) {}
+    if (st && st.running) return true;
+    toast("llama-swap is down — starting it…", "ok");
+    try {
+      await api("POST", "/api/swap/launch", {});
+    } catch (e) {
+      toast("llama-swap failed to start: " + (e.message || e), "bad");
+      return false;
+    }
+    for (let i = 0; i < 90; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      try { st = await api("GET", API_SWAP_STATUS); } catch (_) {}
+      if (st && st.running) {
+        toast("llama-swap is up", "ok");
+        return true;
+      }
+    }
+    toast("llama-swap did not come up", "bad");
+    return false;
+  })().finally(() => { _swapStarting = null; });
+  return _swapStarting;
 }
 
 document.querySelectorAll("nav button").forEach((btn) => {
@@ -1623,33 +726,6339 @@ document.querySelectorAll("nav button").forEach((btn) => {
     btn.classList.add("active");
     tabEl.classList.add("active");
     triggerTabEnter(tabEl);
-    if (tabName === "assistant") { loadAssistant(); _asstLoadBackendPicker(); loadUsageSummary(); }
-    if (tabName === "addons-mcp") loadAddonsMcp();
-    if (tabName === "addons-skills") loadAddonsSkills();
-    if (tabName === "addons-prompts") loadAddonsPrompts();
-    if (tabName === "addons-agents") { loadAddonsAgents(); _asstLoadBackendPicker(); }
-    if (tabName === "addons-plugins") loadAddonsPlugins();
-    if (tabName === "addons-rag") {
+    if (tabName === "assistant") {
+      // The Harness may run entirely on a cloud harness; never force-start
+      // llama-swap just for opening it (that failed with "llama-swap failed to
+      // start" while using Claude Code).
+      try { loadAssistant(); } catch (_) {}
+    } else if (_SWAP_TABS.has(tabName)) {
+      ensureSwapUp().then(ok => {
+        if (!ok) return;
+        if ($(`#tab-${tabName}`)?.classList.contains("active")) {
+          try { _reloadSwapTab(tabName); } catch (_) {}
+        }
+      });
+    }
+    if (btn.dataset.tab === "dashboard") startAutoRefresh();
+    else stopAutoRefresh();
+    if (btn.dataset.tab === "machines") { loadMachines(); discoverInit(); }
+    if (btn.dataset.tab === "groups") { loadGroups(); renderGroupMachines([]); }
+    if (btn.dataset.tab === "visualizer") { initFlowVisualizer(); }
+    else { stopFlowVisualizer(); }
+    if (btn.dataset.tab === "logs") { initLogsTab(); }
+    else { logsDisconnect(); }
+    if (btn.dataset.tab === "swapmetrics") smStart(); else smStop();
+    if (btn.dataset.tab === "perf") perfStart(); else perfStop();
+    if (btn.dataset.tab === "models") {
+      loadModels();
+      getAppSettings().then(s => {
+        $("#scan-path").value = s.model_dir || "store://llm-models";
+        const lbl = $("#scan-path-label");
+        if (lbl) lbl.textContent = `scanning ${s.model_dir || "store://llm-models"}`;
+        if (scanDirty || !$("#scan-results").querySelector(".scan-model")) runScan(scanDirty);
+        scanDirty = false;
+      });
+      startScanRefresh();
+    }
+    else stopScanRefresh();
+    if (btn.dataset.tab === "downloads") {
+      initHfBrowse();
+      loadDownloads();
+    }
+    if (btn.dataset.tab === "dljobs") loadDownloads();
+    if (btn.dataset.tab !== "downloads" && btn.dataset.tab !== "dljobs") {
+      clearInterval(downloadsTimer);
+      downloadsTimer = null;
+    }
+    if (btn.dataset.tab === "chat") loadChat();
+    if (btn.dataset.tab === "assistant") { loadAssistant(); _asstLoadBackendPicker(); loadUsageSummary(); }
+    if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
+    if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
+    if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
+    if (btn.dataset.tab === "addons-agents") { loadAddonsAgents(); _asstLoadBackendPicker(); }
+    if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
+    if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();
       if (document.getElementById("memory-viz-canvas")?._vizRaf) startVizActivityPolling();
     } else {
       stopVizActivityPolling();
     }
-    if (tabName === "addons-terminal") loadTerminalAddon();
-    if (tabName.startsWith("addons-")) loadAddonCompatibility(tabEl);
-    if (tabName === "settings") { loadSettings(); renderThemeGrid(); }
+    if (btn.dataset.tab === "addons-terminal") loadTerminalAddon();
+    if (btn.dataset.tab && btn.dataset.tab.startsWith("addons-")) {
+      loadAddonCompatibility(tabEl);
+    }
+    if (btn.dataset.tab === "terminal") initTerminalTab();
+    if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
+    if (btn.dataset.tab === "launch") loadLaunch();
+    if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
+    if (btn.dataset.tab === "access") loadAccess();
+    if (btn.dataset.tab === "client-config") loadEndpoints();
+    if (btn.dataset.tab === "user") {
+      loadUser();
+      clearInterval(_userTimer);
+      _userTimer = setInterval(_userRefreshVisible, 10000);
+    } else {
+      clearInterval(_userTimer);
+      _userTimer = null;
+    }
   });
 });
+
+let _userTimer = null;
+
+/* ---------------- user page (session + logins) ---------------- */
+async function loadUser() {
+  const me = window.__me || await api("GET", "/api/auth/me").catch(() => null);
+  const line = $("#user-session-line");
+  const heroName = $("#user-hero-name");
+  const heroSub = $("#user-hero-sub");
+  const roleBadge = $("#user-hero-role");
+  if (heroName) heroName.textContent = me?.user || me?.name || "console";
+  if (heroSub) heroSub.textContent = !me
+    ? "not signed in"
+    : (me.trust_via === "session-cookie"
+        ? `cookie session as "${me.user}"`
+        : me.trust_via === "key"
+          ? "access key identity (Bearer header)"
+          : (me.trust_via === "loopback" ? "console — loopback, no login" : "unauthenticated"));
+  if (roleBadge) {
+    if (me?.admin) {
+      roleBadge.textContent = "admin";
+      roleBadge.style.display = "";
+      roleBadge.style.background = "var(--accent-dim)";
+      roleBadge.style.color = "var(--accent)";
+      roleBadge.title = "admin identity — control surfaces open";
+    } else if (me?.name && me?.name !== "console") {
+      roleBadge.textContent = me.scoped ? "strict user" : "user";
+      roleBadge.style.display = "";
+      roleBadge.style.background = "var(--surface-dim,#0001)";
+      roleBadge.style.color = "var(--muted)";
+      roleBadge.title = "identity without admin rights";
+    } else roleBadge.style.display = "none";
+  }
+  // my-model-access card: the LIST AS THIS IDENTITY SEES IT — the strict
+  // posture live (admins in strict mode see exactly their grants here)
+  try {
+    const vis = me ? await api("GET", "/api/models") : [];
+    const all = (me && me.admin)
+      ? await api("GET", "/api/models?full=1").catch(() => vis) : vis;
+    const card = $("#user-models");
+    const lineA = $("#user-access-line");
+    const hiddenCount = (all.length || 0) - (vis.length || 0);
+    if (lineA) lineA.innerHTML = me
+      ? `you see <b>${vis.length}</b> of <b>${all.length}</b> catalog models` +
+        (hiddenCount > 0 ? ` — <span style="color:var(--muted)">${hiddenCount} hidden by your key's grants / strict chip</span>` : "")
+      : "no identity — no models";
+    if (card) {
+      card.innerHTML = (vis && vis.length)
+        ? vis.map(m => `
+        <div class="server-chip" title="${escHtml(m.model_id)}">
+          <span class="chip-name">${escHtml((m.name || m.model_id || "").slice(0, 24))}</span>
+          ${m.decision_type ? '<span class="badge badge-master">dec</span>' : ""}
+        </div>`).join("")
+        : '<span class="hint">no models granted</span>';
+    }
+  } catch (err) {
+    const lineA = $("#user-access-line");
+    if (lineA) lineA.textContent = "model list failed: " + err.message;
+  }
+  // usage cards (all-time totals + series graph)
+  loadUserQuota();
+  loadUsageTotals();
+  loadUsageSeries("day");
+
+  // my API key card (only when the session resolves to a real key)
+  loadMyKey();
+  // admin extras (logins CRUD) — hidden unless identity says so
+}
+
+async function loadUsageByModel(light = false) {
+  /* per-model deep view: one card per model — dial = compute hours
+     (de-duplicated vs the decode-speed tab's tok/s dial); totals,
+     true avg tok/s, 30-day bars, last-used. light: patch in place. */
+  const host = $("#ubm-cards");
+  if (!host) return;
+  const grid = host.querySelector(".launch-grid");
+  if (light && grid && grid.children.length) {
+    try {
+      const r = await api("GET", "/api/usage/by-model?days=30");
+      const mods = {};
+      for (const [k, v] of Object.entries(r)) {
+        if (k !== "identity" && v && (v.days || v.total)) mods[k] = v;
+      }
+      const cards = Object.entries(mods).sort((a, b) =>
+        (b[1].total?.requests || 0) - (a[1].total?.requests || 0));
+      // same count → patch by MODEL ID (not DOM index: sort order can
+      // change between polls, which used to write model A's values into
+      // model B's card). Count/identity change → full rebuild.
+      if (cards.length === grid.children.length) {
+        const maxH = Math.max(0.01, ...cards.map(([, x]) =>
+          x.total?.hours || 0)) * 1.15;
+        let ok = true;
+        for (const [m, d] of cards) {
+          const card = grid.querySelector(
+            `[data-model="${CSS.escape(m)}"]`);
+          if (!card) { ok = false; break; }
+          const hours = d.total?.hours || 0;
+          const sub = card.querySelectorAll(".hint")[0];
+          if (sub) sub.innerHTML = _ubmSub(d);
+          if (!_gaugePatch(card, hours, maxH, _fmtHours, "total")) {
+            ok = false; break;
+          }
+          const nameEl = card.firstElementChild;
+          if (nameEl) nameEl.title = m;
+        }
+        if (ok) return;
+      }
+    } catch (err) { /* fall through to full render */ }
+  }
+  host.innerHTML = "loading…";
+  try {
+    const r = await api("GET", "/api/usage/by-model?days=30");
+    const mods = {};
+    for (const [k, v] of Object.entries(r)) {
+      if (k === "identity") continue;
+      if (v && (v.days || v.total)) mods[k] = v;
+    }
+    const cards = Object.entries(mods).sort((a, b) =>
+      (b[1].total?.requests || 0) - (a[1].total?.requests || 0));
+    if (!cards.length) {
+      host.innerHTML = '<div class="card gauge-card accent"><span class="hint">no usage recorded yet — every model you use through the gateway gets a card here</span></div>';
+      return;
+    }
+    const maxH = Math.max(0.01, ...cards.map(([, x]) =>
+      x.total?.hours || 0)) * 1.15;
+    host.innerHTML = `<div class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:var(--s-3); align-items:stretch">` +
+      cards.map(([m, d]) => {
+        const t = d.total || {};
+        const hours = t.hours || 0;
+        return `<div class="card gauge-card accent" data-model="${escHtml(m)}" style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding:8px 10px">
+          <div style="font-size:0.95em; font-weight:600; width:100%; text-align:center; overflow:hidden; text-overflow:ellipsis" title="${escHtml(m)}">${escHtml(m.length > 30 ? m.slice(0,29) + "…" : m)}</div>
+          ${_gaugeSkel(hours, maxH, "accent", _fmtHours, "compute time", "", "total")}
+          <div class="hint" style="width:100%; text-align:center; margin-top:2px">${_ubmSub(d)}</div>
+        </div>`;
+      }).join("") + `</div>`;
+  } catch (err) {
+    host.textContent = "by-model failed: " + err.message;
+  }
+}
+
+function _ubmSub(d) {
+  const t = d.total || {};
+  const spd = d.avg_spd
+    ? ` · <b>${d.avg_spd} tok/s avg</b>${d.peak_spd ? ` · peak ${d.peak_spd} tok/s` : ""}`
+    : (d.peak_spd ? ` · peak ${d.peak_spd} tok/s` : "");
+  return `${t.requests||0} req · ${_fmtTok(t.tok_out||0)} out · ` +
+    `${_fmtTok(t.tok_in||0)} in${spd}` +
+    `${t.errors ? ` · <span style="color:var(--warn)">${t.errors} err</span>` : ""}`;
+}
+
+function _fmtReset(sec) {
+  sec = Math.max(0, Number(sec) || 0);
+  if (sec >= 86400) return `${Math.ceil(sec / 86400)}d`;
+  if (sec >= 3600) return `${Math.ceil(sec / 3600)}h`;
+  if (sec >= 60) return `${Math.ceil(sec / 60)}m`;
+  return `${Math.max(1, Math.round(sec))}s`;
+}
+
+async function loadUserQuota() {
+  const grid = $("#user-quota-grid");
+  const line = $("#user-quota-line");
+  if (!grid) return;
+  try {
+    const r = await api("GET", "/api/usage/quota");
+    const lim = r.limits || {};
+    const hasLimits = ["day", "week", "month"].some(p => (lim[p] || 0) > 0);
+    if (line) line.textContent = hasLimits ? "enforced per access key" : "unlimited";
+    grid.innerHTML = ["day", "week", "month"].map(p => {
+      const w = (r.windows || {})[p] || {};
+      const used = w.used || 0;
+      const max = w.limit || 0;
+      const pct = max > 0 ? Math.min(100, 100 * used / max) : 0;
+      const color = max > 0 && used >= max ? "var(--bad,#d33)"
+        : max > 0 && used >= max * 0.8 ? "var(--warn,#c60)"
+        : "var(--accent,#08f)";
+      const bar = max > 0
+        ? `<div style="height:6px;border-radius:99px;background:var(--surface-dim,#0003);overflow:hidden;margin:8px 0 5px"><div style="height:100%;width:${pct.toFixed(1)}%;background:${color}"></div></div>`
+        : `<div style="height:6px;border-radius:99px;background:var(--surface-dim,#0003);margin:8px 0 5px"></div>`;
+      return `<div class="card" style="padding:10px 12px">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
+          <strong style="text-transform:capitalize">${p}</strong>
+          <span class="hint">${max > 0 ? `${used} / ${max}` : `${used} / ∞`}</span>
+        </div>
+        ${bar}
+        <div class="hint">${max > 0 ? (used >= max ? "limit reached" : `${max - used} remaining`) : "unlimited"}${w.reset_in != null ? ` · resets in ${_fmtReset(w.reset_in)}` : ""}</div>
+      </div>`;
+    }).join("");
+  } catch (err) {
+    grid.innerHTML = `<span class="hint">limits unavailable: ${escHtml(err.message)}</span>`;
+  }
+}
+
+function _userRefreshVisible() {
+  if (document.hidden || !document.querySelector("#tab-user")?.classList.contains("active"))
+    return;
+  const which = {
+    speed: () => loadUsageTotals(true),
+    alltime: () => loadUsageTotals(true),
+    overtime: () => loadUsageSeries(usagePeriod, true),
+    bymodel: () => loadUsageByModel(true),
+  };
+  for (const [n, fn] of Object.entries(which)) {
+    const p = $("#user-pane-" + n);
+    if (p && !p.hidden) { fn(); break; }
+  }
+  loadUserAccessChipsLite();
+  loadUserQuota();
+}
+
+/* LIGHT update = write into EXISTING nodes only (textContent/attrs);
+   the caller's full renderer keeps building first time. To keep this
+   maintainable each renderer owns its light path: same data, then
+   patch values via data-field hooks. Gauge cards carry data-field
+   markers on the value text/arc/peak/sub nodes. */
+function _gaugePatch(card, value, max, fmt, note) {
+  const svg = card.querySelector("svg");
+  if (!svg) return false;
+  // value text (3rd text node class gauge-val)
+  const val = svg.querySelector("text.gauge-val");
+  if (val) val.textContent = fmt(value ?? 0);
+  // arc path = 2nd path (track first). A gauge first rendered at value 0
+  // has ONLY the track path — create the value path on the first nonzero
+  // patch, or fresh usage would never draw an arc until a full rebuild.
+  const paths = svg.querySelectorAll("path");
+  let arcPath = paths[1];
+  if (!arcPath && paths[0]) {
+    arcPath = paths[0].cloneNode(false);
+    paths[0].parentNode.insertBefore(arcPath, paths[0].nextSibling);
+  }
+  if (arcPath) {
+    const frac = Math.max(0, Math.min(1, value / Math.max(max, 1e-9)));
+    // recompute d for the 270° sweep
+    const W = 300, H = 175, cx = W/2, cy = H*0.78, R = 105;
+    const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+    const r1 = a0 + (a1 - a0) * frac;
+    const x1 = cx + R * Math.cos(r1), y1 = cy + R * Math.sin(r1);
+    const large = (r1 - a0) > Math.PI ? 1 : 0;
+    const x0 = cx + R * Math.cos(a0), y0 = cy + R * Math.sin(a0);
+    if (frac <= 0) {
+      arcPath.setAttribute("opacity", "0");
+    } else {
+      arcPath.setAttribute("opacity", "0.95");
+      arcPath.setAttribute("d", `M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${R} ${R} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`);
+    }
+  }
+  let noteEl = svg.querySelector("text.gauge-note");
+  if (!noteEl) noteEl = [...svg.querySelectorAll("text")].find(
+    t => t.textContent.startsWith("peak"));
+  if (noteEl) {
+    let noteText;
+    if (note === undefined) noteText = `peak ${fmt(max)}`;
+    else if (note === null) noteText = "";
+    else noteText = typeof note === "function" ? note(max) : String(note);
+    noteEl.textContent = noteText;
+  }
+  return true;
+}
+
+async function loadUserAccessChipsLite() {
+  try {
+    const vis = await api("GET", "/api/models");
+    const line = $("#user-access-line");
+    if (line) line.textContent =
+      `${vis.length} models granted`;
+    const grid = $("#user-models");
+    if (grid) {
+      const want = new Set(vis.map(m => m.model_id));
+      const have = new Set([...grid.querySelectorAll("[data-acc-model]")
+        .map(c => c.dataset.accModel)]);
+      const same = want.size === have.size &&
+        [...want].every(x => have.has(x));
+      if (!same) {   // grants changed: rebuild chips only (no flicker)
+        grid.innerHTML = vis.map(m => `
+        <div class="server-chip" data-acc-model="${escHtml(m.model_id)}" title="${escHtml(m.model_id)}">
+          <span class="chip-name">${escHtml((m.name || m.model_id || "").slice(0, 24))}</span>
+          ${m.decision_type ? '<span class="badge badge-master">dec</span>' : ""}
+        </div>`).join("") || '<span class="hint">no models granted</span>';
+      }
+    }
+  } catch (_) {}
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) _userRefreshVisible();
+});
+
+function userSubTab(name) {
+  for (const n of ["info", "speed", "alltime", "overtime", "bymodel"]) {
+    const btn = document.querySelector(`#user-subtabs [data-utab="${n}"]`);
+    if (btn) btn.classList.toggle("active", n === name);
+    const pane = $("#user-pane-" + n);
+    if (pane) pane.hidden = n !== name;
+  }
+  // lazy per-pane loads on first open
+  if (name === "speed" || name === "alltime") loadUsageTotals();
+  if (name === "speed") loadDecodeSpeed();
+  if (name === "overtime") loadUsageSeries(usagePeriod);
+  if (name === "bymodel") loadUsageByModel();
+}
+document.querySelectorAll("#user-subtabs [data-utab]").forEach(b => {
+  b.addEventListener("click", () => userSubTab(b.dataset.utab));
+});
+
+on("#user-pair-qr", "click", async () => {
+  const box = $("#user-pair-box");
+  try {
+    const r = await api("POST", "/api/companion/pair", {});
+    $("#user-pair-img").src = `/api/companion/pair/${encodeURIComponent(r.code)}/qr.svg`;
+    $("#user-pair-link").textContent = r.pair_url || "";
+    $("#user-pair-open").href = r.pair_url || "#";
+    box.hidden = false;
+  } catch (e) {
+    toast("Could not create pairing QR: " + (e.message || e), "bad");
+  }
+});
+on("#user-logout", "click", doLogout);
+
+/* ---------------- access (per-IP model visibility) ----------------
+   My-key card: the admin session's raw access key + copy button — the
+   list endpoints mask tokens by design, so this is the one sanctioned
+   copy path (server refuses console-only/non-admin asks with 404). */
+async function loadMyKey() {
+  const card = $("#acc-my-key-card");
+  if (!card) return;
+  try {
+    const k = await api("GET", "/api/auth/my-key");
+    const url = `http://${location.hostname}:8090/v1`;
+    card.dataset.credKey = k.key;
+    card.dataset.credUrl = url;
+    card.hidden = false;
+    if (window.__renderCred) window.__renderCred();
+  } catch (_) {
+    // console-only session or non-admin: the raw key isn't yours to copy
+    card.hidden = true;
+  }
+}
+
+on("#acc-edit-key-copy", "click", async () => {
+  try {
+    await copyText($("#acc-edit-key").textContent);
+    toast("key copied", "ok");
+  } catch (_) { toast("select the key and Ctrl+C", "bad"); }
+});
+
+
+   // selected model tokens (model_id for whole-model, model_id--variant
+// for a single variant) — mirrors the launch-grid card selection idiom
+let accessModelSel = new Set();
+
+function renderAccessModelGrid(models, selectedTokens) {
+  const grid = $("#acc-model-grid");
+  if (!grid) return;
+  accessModelSel = new Set(selectedTokens || []);
+  const cells = [];
+  for (const m of models) {
+    // EXACT-grant semantics: the model card grants the base entry ONLY;
+    // each variant card grants that exact variant (variants visible to
+    // the view iff their own token is in the allowlist)
+    const mid = m.model_id;
+    const on = accessModelSel.has(mid);
+    cells.push(`
+    <div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-model="${escHtml(mid)}"${!m.variants?.length ? '' : ' data-has-variants="1"'}>
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <span class="chip-name">${escHtml(m.name || mid)}</span>
+        <span class="chip-sub">${escHtml((m.base_path||"").split("/").pop().slice(0, 22))}${(m.variants||[]).length ? ` · ${(m.variants).length} variants` : ""}</span>
+    </div>`);
+    for (const v of (m.variants||[])) {
+      const lab = (v.label||"").trim(); if (!lab) continue;
+      const tok = `${mid}--${lab}`;
+      const von = accessModelSel.has(tok);
+      cells.push(`
+      <div class="server-chip acc-model-card${von ? " sel" : ""}" data-acc-variant="${escHtml(tok)}" style="margin-left:14px; opacity:0.9">
+        <input type="checkbox" ${von ? "checked" : ""} tabindex="-1">
+        <span class="chip-name" title="${escHtml(tok)}">${escHtml(v.name || tok)}</span>
+        <span class="chip-sub">variant · ${escHtml(lab)}</span>
+      </div>`);
+    }
+  }
+  grid.innerHTML = cells.join("") || '<span class="hint">no models configured</span>';
+  grid.querySelectorAll("[data-acc-model]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accModel;
+      const cb = card.querySelector("input");
+      // EXACT grants now: toggling the model card does NOT touch its
+      // variant picks — each card is its own independent grant
+      if (cb.checked) { accessModelSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
+      else { accessModelSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+  grid.querySelectorAll("[data-acc-variant]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accVariant;
+      const cb = card.querySelector("input");
+      // EXACT grants: variant toggle only adds/removes its own token —
+      // the base model card is unaffected either way
+      if (cb.checked) {
+        accessModelSel.delete(tok); cb.checked = false; card.classList.remove("sel");
+      } else {
+        accessModelSel.add(tok); cb.checked = true; card.classList.add("sel");
+      }
+    };
+  });
+}
+
+function accessViewPayload() {
+  const ips = $("#acc-vw-ips").value.split("\n").map(s => s.trim()).filter(Boolean);
+  return { ips, models: [...accessModelSel] };
+}
+
+let accessLoaded = false;
+async function loadAccess() {
+  const who = $("#access-whoami");
+  let w = null;
+  try { w = await api("POST", "/api/views/whoami", {}); } catch (_) {}
+  if (w) {
+    who.innerHTML = w.admin
+      ? `key <b>${escHtml(w.name || "?")}</b> — admin (control access${w.scoped ? `, scoped to ${(w.models||[]).length} models` : ", unscoped"})`
+      : w.scoped
+        ? `key <b>${escHtml(w.name || "?")}</b> — scoped to ${(w.models||[]).length} models`
+        : w.name
+          ? `key <b>${escHtml(w.name)}</b> — unscoped (sees everything)`
+          : `no key — ${w.trusted ? "console (loopback)" : "open access"}`;
+  } else who.textContent = "whoami failed";
+  // reveal the tab for trusted consoles AND admin keys
+  const btn = $("#tab-btn-access");
+  if (btn) btn.hidden = !(w && (w.trusted || w.admin));
+  const kr = await api("GET", "/api/views").catch(() => ({ keys: [] }));
+  accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
+  accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
+    .catch(() => ({ servers: [] }))).servers || [];
+  accessSkills = (await api("GET", "/api/addons/skills")
+    .catch(() => ({ skills: [] }))).skills || [];
+  accessPlugins = (await api("GET", "/api/addons/plugins")
+    .catch(() => ({ plugins: [] }))).plugins || [];
+  accessPrompts = (await api("GET", "/api/addons/prompts")
+    .catch(() => ({ prompts: [] }))).prompts || [];
+  accessAgents = (await api("GET", "/api/addons/agents")
+    .catch(() => ({ agents: [] }))).agents || [];
+  accessHarnessBackends = ((await api("GET", "/api/assistant/harness-backends")
+    .catch(() => ({ definitions: [] }))).definitions || [])
+    .filter(d => d && d.id && d.id !== "farm");
+  try {
+    renderAccessHarnessGrid(accessHarnessBackends, []);
+    syncHarnessAccessChips();
+  } catch (_) {}
+  accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
+    .catch(() => ({ collections: [] }))).collections || [];
+  accessMemoryPools = (accessQdrant || []).map(n => ({
+    id: "qdrant:" + n, label: "Qdrant · " + n, kind: "qdrant" }));
+  try {
+    const obs = await api("GET", "/api/addons/graph/obsidian/status");
+    const v = String((obs && obs.vault_dir) || "");
+    if (v) {
+      const base = v.split(/[\\/]/).filter(Boolean).pop() || "vault";
+      accessMemoryPools.push({ id: "obsidian:" + base,
+        label: "Obsidian · " + base, kind: "obsidian" });
+    }
+  } catch (_) {}
+  await renderAccessKeys(kr.keys || []);
+  loadAccessGroups();
+  loadMyKey();
+  loadSsoConfig();
+  accessLoaded = true;
+}
+
+// ---- Single sign-on admin (Access tab) --------------------------------
+// Config round-trips through /api/auth/sso/config (admin only). Client
+// secrets are write-only: the API reports client_secret_set, and a blank
+// secret field keeps the stored one.
+const SSO_PRESETS = {
+  google: { id: "google", label: "Google", type: "oidc", issuer: "https://accounts.google.com" },
+  microsoft: { id: "microsoft", label: "Microsoft", type: "oidc",
+    issuer: "https://login.microsoftonline.com/YOUR-TENANT-ID/v2.0",
+    require_verified_email: false },
+  github: { id: "github", label: "GitHub", type: "github" },
+  okta: { id: "okta", label: "Okta", type: "oidc", issuer: "https://YOUR-ORG.okta.com" },
+  authentik: { id: "authentik", label: "Authentik", type: "oidc",
+    issuer: "https://auth.example.com/application/o/llama-farm" },
+  keycloak: { id: "keycloak", label: "Keycloak", type: "oidc",
+    issuer: "https://keycloak.example.com/realms/YOUR-REALM" },
+  oidc: { id: "sso", label: "Single sign-on", type: "oidc", issuer: "" },
+};
+let _ssoCfg = null;
+
+async function loadSsoConfig() {
+  const card = $("#sso-card");
+  if (!card) return;
+  try {
+    _ssoCfg = await api("GET", "/api/auth/sso/config");
+  } catch (_) { card.hidden = true; return; }   // not admin
+  card.hidden = false;
+  _ssoRender();
+}
+
+function _ssoLines(v) { return (v || []).join("\n"); }
+function _ssoSplit(v) { return String(v || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean); }
+
+function _ssoRender() {
+  const c = _ssoCfg || { providers: [] };
+  $("#sso-enabled").checked = !!c.enabled;
+  $("#sso-public-url").value = c.public_url || "";
+  $("#sso-redirect-base").textContent = c.public_url || c.redirect_base || location.origin;
+  const groups = c.groups || [];
+  const host = $("#sso-providers");
+  if (!c.providers.length) {
+    host.innerHTML = '<p class="hint">No providers yet. Add one below, register the redirect URL with the provider, then paste its client ID and secret here.</p>';
+    return;
+  }
+  host.innerHTML = c.providers.map((p, i) => {
+    const gh = p.type === "github";
+    const opt = (v, sel) => `<option value="${escHtml(v)}"${v === sel ? " selected" : ""}>${escHtml(v || "(none: only mapped groups or admins)")}</option>`;
+    const gmap = Object.entries(p.group_map || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+    const base = c.public_url || c.redirect_base || location.origin;
+    return `<div class="sso-prov" data-sso-i="${i}">
+      <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px">
+        <b style="flex:1">${escHtml(p.label || p.id)} <span class="hint">${gh ? "GitHub" : "OpenID Connect"} · ${escHtml(p.id)}</span></b>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="enabled"${p.enabled ? " checked" : ""}> On</label>
+        <button class="small" data-sso-test="${escHtml(p.id)}"${p._new ? " disabled title=\"Save first\"" : ""}>Test</button>
+        <button class="small danger" data-sso-del="${i}">Remove</button>
+      </div>
+      <p class="hint" style="margin:0 0 6px">Redirect / callback URL: <code>${escHtml(base)}/api/auth/sso/${escHtml(p.id)}/callback</code></p>
+      <div class="sso-grid">
+        <label>ID (in the URL)<input data-f="id" value="${escHtml(p.id)}"${p._new ? "" : " readonly"}></label>
+        <label>Button label<input data-f="label" value="${escHtml(p.label || "")}"></label>
+        ${gh ? "" : `<label>Issuer URL<input data-f="issuer" value="${escHtml(p.issuer || "")}" placeholder="https://…"></label>`}
+        <label>Client ID<input data-f="client_id" value="${escHtml(p.client_id || "")}" autocomplete="off"></label>
+        <label>Client secret<input data-f="client_secret" type="password" autocomplete="new-password" placeholder="${p.client_secret_set ? "stored — leave blank to keep" : "paste secret"}"></label>
+        <label>Default access group<select data-f="default_group">${opt("", p.default_group)}${groups.map(g => opt(g, p.default_group)).join("")}</select></label>
+        <label>Allowed email domains<input data-f="allowed_domains" value="${escHtml((p.allowed_domains || []).join(", "))}" placeholder="example.com"></label>
+        <label>Allowed emails<input data-f="allowed_emails" value="${escHtml((p.allowed_emails || []).join(", "))}"></label>
+        <label>Admin emails<input data-f="admin_emails" value="${escHtml((p.admin_emails || []).join(", "))}"></label>
+        <label>${gh ? "Admin orgs/teams (org or org/team)" : "Admin provider groups"}<input data-f="admin_groups" value="${escHtml((p.admin_groups || []).join(", "))}"></label>
+        <label>Blocked emails<input data-f="blocked_emails" value="${escHtml((p.blocked_emails || []).join(", "))}"></label>
+        ${gh ? "" : `<label>Groups claim<input data-f="groups_claim" value="${escHtml(p.groups_claim || "groups")}"></label>`}
+        <label style="grid-column: 1 / -1">${gh ? "Org/team → access group" : "Provider group → access group"} (one per line: <code>${gh ? "my-org/my-team" : "provider-group"} = ${escHtml(groups[0] || "group-id")}</code>)<textarea data-f="group_map" rows="2">${escHtml(gmap)}</textarea></label>
+      </div>
+      <div class="row" style="gap:12px; flex-wrap:wrap; margin-top:6px">
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="require_verified_email"${p.require_verified_email !== false ? " checked" : ""}> Require verified email</label>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="sync_on_login"${p.sync_on_login !== false ? " checked" : ""}> Update group/admin on every sign-in</label>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="allow_any"${p.allow_any ? " checked" : ""}> Allow any account from this provider</label>
+        ${gh ? "" : `<label class="auto-refresh" style="margin:0">Token auth <select data-f="token_auth">${["post", "basic"].map(v => `<option${v === (p.token_auth || "post") ? " selected" : ""}>${v}</option>`).join("")}</select></label>`}
+      </div>
+      <ul class="sso-checks" id="sso-checks-${escHtml(p.id)}" hidden></ul>
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-sso-del]").forEach(b => b.onclick = () => {
+    _ssoCollect();
+    _ssoCfg.providers.splice(Number(b.dataset.ssoDel), 1);
+    _ssoRender();
+  });
+  host.querySelectorAll("[data-sso-test]").forEach(b => b.onclick = () => _ssoTest(b.dataset.ssoTest));
+}
+
+function _ssoCollect() {
+  const c = _ssoCfg;
+  c.enabled = $("#sso-enabled").checked;
+  c.public_url = $("#sso-public-url").value.trim();
+  document.querySelectorAll("#sso-providers [data-sso-i]").forEach(el => {
+    const p = c.providers[Number(el.dataset.ssoI)];
+    const f = (k) => el.querySelector(`[data-f="${k}"]`);
+    for (const k of ["id", "label", "issuer", "client_id", "default_group", "groups_claim", "token_auth"]) {
+      if (f(k)) p[k] = f(k).value.trim();
+    }
+    for (const k of ["allowed_domains", "allowed_emails", "admin_emails", "admin_groups", "blocked_emails"]) {
+      if (f(k)) p[k] = _ssoSplit(f(k).value);
+    }
+    for (const k of ["enabled", "require_verified_email", "sync_on_login", "allow_any"]) {
+      if (f(k)) p[k] = f(k).checked;
+    }
+    const sec = f("client_secret")?.value || "";
+    if (sec) p.client_secret = sec; else delete p.client_secret;
+    const gm = {};
+    for (const line of String(f("group_map")?.value || "").split("\n")) {
+      const i = line.indexOf("=");
+      if (i > 0) {
+        const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+        if (k && v) gm[k] = v;
+      }
+    }
+    p.group_map = gm;
+  });
+  return c;
+}
+
+async function _ssoTest(id) {
+  const ul = $("#sso-checks-" + id);
+  try {
+    const r = await api("POST", `/api/auth/sso/${encodeURIComponent(id)}/test`, {});
+    if (ul) {
+      ul.innerHTML = (r.checks || []).map(x => `<li>${escHtml(x)}</li>`).join("") +
+        `<li>Redirect URI: <code>${escHtml(r.redirect_uri)}</code></li>` +
+        (r.client_secret_set ? "" : "<li>No client secret stored.</li>");
+      ul.hidden = false;
+    }
+    toast(r.ok ? `${id}: provider reachable` : `${id}: check failed`, r.ok ? "ok" : "bad");
+  } catch (e) { toast(e.message || "test failed", "bad"); }
+}
+
+on("#sso-save", "click", async () => {
+  if (!_ssoCfg) return;
+  const c = _ssoCollect();
+  const body = { enabled: c.enabled, public_url: c.public_url,
+    providers: c.providers.map(p => { const o = Object.assign({}, p); delete o._new; delete o.client_secret_set; return o; }) };
+  try {
+    _ssoCfg = await api("POST", "/api/auth/sso/config", body);
+    _ssoRender();
+    toast("single sign-on saved", "ok");
+  } catch (e) { toast(e.message || "save failed", "bad"); }
+});
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest && ev.target.closest("[data-sso-add]");
+  if (!b || !_ssoCfg) return;
+  _ssoCollect();
+  const pre = Object.assign({ enabled: false, allowed_domains: [], allowed_emails: [],
+    admin_emails: [], admin_groups: [], blocked_emails: [], group_map: {},
+    default_group: (_ssoCfg.groups || [])[0] || "", require_verified_email: true,
+    sync_on_login: true, allow_any: false, groups_claim: "groups", token_auth: "post",
+    client_id: "", _new: true }, SSO_PRESETS[b.dataset.ssoAdd] || SSO_PRESETS.oidc);
+  let id = pre.id, n = 2;
+  while (_ssoCfg.providers.some(p => p.id === id)) id = `${pre.id}-${n++}`;
+  pre.id = id;
+  _ssoCfg.providers.push(pre);
+  _ssoRender();
+});
+
+let accessAllModels = [];
+let accessMcpServers = [];
+let accessMcpSel = new Set();
+let accessSkills = [];
+let accessSkillsSel = new Set();
+let accessAgents = [];
+let accessAgentsSel = new Set();
+let accessHarnessBackends = [];
+let accessHarnessSel = new Set();
+let accessPlugins = [];
+let accessPluginsSel = new Set();
+let accessPrompts = [];
+let accessPromptsSel = new Set();
+let accessQdrant = [];
+let accessQdrantSel = new Set();
+let accessMemoryPools = [];
+let accessMemorySel = new Set();
+let accessKeysByMask = {};
+
+async function renderAccessKeys(keys) {
+  accessKeysByMask = {};
+  for (const k of (keys || [])) accessKeysByMask[k.token_masked] = k;
+  const host = $("#acc-views");
+  if (!host) return;
+  const limText = (lim) => {
+    const parts = [];
+    for (const p of ["day", "week", "month"]) {
+      if (lim && lim[p] > 0) parts.push(`${p[0].toUpperCase()}${p.slice(1)} ${lim[p]}`);
+    }
+    return parts.length ? parts.join(" · ") : "unlimited";
+  };
+  host.innerHTML = (keys || []).length
+    ? keys.map(k => `
+    <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
+      <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
+      <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="" data-k-pools="${escHtml((k.memory_pools||[]).join(","))}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
+    </div>`).join("")
+    : '<span class="hint">no keys yet — generate one per person/service</span>';
+  host.querySelectorAll("[data-k-id]").forEach(btn => {
+    btn.onclick = async () => {
+      accessLoadIntoEditor({
+        token_masked: btn.dataset.kId, name: btn.dataset.kName,
+        admin: btn.dataset.kAdmin === "1",
+        models: (btn.dataset.kModels || "").split(",").filter(Boolean),
+        mcp_servers: btn.dataset.kMcpRestrict === "1"
+          ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
+        skills: btn.dataset.kSkillsRestrict === "1"
+          ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
+        agents: (accessKeysByMask[btn.dataset.kId] || {}).agents,
+        plugins: (accessKeysByMask[btn.dataset.kId] || {}).plugins,
+        qdrant: btn.dataset.kQdrantRestrict === "1"
+          ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
+        mcp_tools: (accessKeysByMask[btn.dataset.kId] || {}).mcp_tools || null,
+        mcp_destructive: (accessKeysByMask[btn.dataset.kId] || {}).mcp_destructive !== false,
+        obsidian: btn.dataset.kObsidian === "1",
+        pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
+        memory_scopes: (accessKeysByMask[btn.dataset.kId] || {}).memory_scopes,
+        unrestricted: btn.dataset.kUnrestricted !== "0",
+        limits: {
+          day: Number(btn.dataset.kDay || 0) || 0,
+          week: Number(btn.dataset.kWeek || 0) || 0,
+          month: Number(btn.dataset.kMonth || 0) || 0,
+        },
+      });
+      // reveal + copy affordance (admins hand keys to users/rotate)
+      try {
+        const r = await api("POST", "/api/views/keys/reveal",
+                            {name: btn.dataset.kName});
+        const el = $("#acc-edit-key");
+        const row = $("#acc-edit-key-row");
+        if (el) el.textContent = r.key;
+        if (row) row.classList.remove("hidden");
+      } catch (_) {}
+    };
+  });
+  host.querySelectorAll("[data-k-revoke]").forEach(btn => {
+    btn.onclick = async () => {
+      if (!armed(btn, "Revoke")) return;
+      try {
+        await api("POST", "/api/views/keys/revoke", { name: btn.dataset.kRevoke });
+        toast(`key ${btn.dataset.kName} revoked — its clients lose access on next request`, "ok");
+        try { sessionStorage.setItem("acc-mode-saved", "1"); } catch (_) {}
+        setTimeout(() => window.location.reload(), 600);
+      } catch (err) { toast(err.message, "bad"); }
+    };
+  });
+}
+
+/* editing state: masked token "" = new key */
+let accessEditingMasked = "";
+let accessGroupMode = false;
+let accessEditingGroup = "";
+let _accGroupIdManual = false;
+
+function _splitToolPatterns(text) {
+  return String(text || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function _loadAccessTools(mcpTools, destructiveAllowed) {
+  let allow = [], deny = [];
+  if (Array.isArray(mcpTools)) allow = mcpTools;
+  else if (mcpTools && typeof mcpTools === "object") {
+    allow = Array.isArray(mcpTools.allow) ? mcpTools.allow : [];
+    deny = Array.isArray(mcpTools.deny) ? mcpTools.deny : [];
+  }
+  const a = $("#acc-mcp-tools-allow");
+  const d = $("#acc-mcp-tools-deny");
+  if (a) a.value = allow.join(", ");
+  if (d) d.value = deny.join(", ");
+  const cb = $("#acc-mcp-destructive");
+  if (cb) {
+    cb.checked = destructiveAllowed !== false;
+    cb.closest(".hw-chip")?.classList.toggle("active", cb.checked);
+  }
+}
+
+function _readAccessTools() {
+  const allow = _splitToolPatterns($("#acc-mcp-tools-allow")?.value);
+  const deny = _splitToolPatterns($("#acc-mcp-tools-deny")?.value);
+  const destructive = $("#acc-mcp-destructive")?.checked !== false;
+  const mcp_tools = (allow.length || deny.length)
+    ? { allow: allow.length ? allow : null, deny }
+    : null;
+  return { mcp_tools, mcp_destructive: destructive };
+}
+
+const _ADDON_GRANTS = [
+  ["mcp", "MCP", "Keyed tools endpoint"],
+  ["skills", "Skills", "Agent Skills"],
+  ["prompts", "Prompts", "Slash-command library"],
+  ["agents", "Agents", "Private custom roles"],
+  ["plugins", "Plugins", "Desktop plugins"],
+  ["memory", "Memory", "Qdrant + Obsidian"],
+  ["terminal", "Terminals", "Sandbox shell"],
+];
+const _CATALOG_GRANTS = [
+  ["mcp", "MCP registry", "Search/install servers"],
+  ["skills", "Skills catalog", "Search/install Skills"],
+  ["prompts", "Prompt catalog", "PromptMD search/install"],
+  ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
+];
+const _SURFACE_GRANTS = [
+  ["tests", "Tests", "Chat · vision · audio · speech · embeddings · decision"],
+  ["serve", "Serve", "Launch · serve groups · activity · performance"],
+  ["logs", "Logs", "Live proxy and upstream log stream"],
+  ["code_terminals", "Code terminals", "Admin embedded terminal"],
+  ["machines", "Machines", "Fleet hardware and agent operations"],
+  ["groups", "Groups", "Fleet machine groups"],
+];
+
+function _renderGrantChecks(hostId, items, selected, prefix) {
+  const host = $("#" + hostId);
+  if (!host) return;
+  const all = selected == null;
+  const sel = new Set(all ? items.map(x => x[0]) : selected);
+  host.innerHTML = items.map(([id, name, sub]) => `
+    <div class="server-chip acc-model-card${sel.has(id) ? " sel" : ""}" data-${prefix}="${escHtml(id)}">
+      <input type="checkbox" tabindex="-1" ${sel.has(id) ? "checked" : ""}>
+      <span class="chip-name">${escHtml(name)}</span>
+      <span class="chip-sub">${escHtml(sub || "")}</span>
+    </div>`).join("");
+  host.querySelectorAll(`[data-${prefix}]`).forEach(card => {
+    card.addEventListener("click", () => {
+      const on = !card.classList.contains("sel");
+      card.classList.toggle("sel", on);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = on;
+      _syncCatalogChecks();
+    });
+  });
+}
+
+function _renderAppGrants(k) {
+  const asst = $("#acc-assistant-grid");
+  if (asst) {
+    const on = k.assistant === undefined ? true : !!k.assistant;
+    asst.innerHTML = `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-feature-assistant>
+      <input type="checkbox" tabindex="-1" ${on ? "checked" : ""}>
+      <span class="chip-name">Harness</span>
+      <span class="chip-sub">Chat tab + Harness API</span>
+    </div>`;
+    asst.querySelector("[data-feature-assistant]")?.addEventListener("click", (e) => {
+      const card = e.currentTarget;
+      const next = !card.classList.contains("sel");
+      card.classList.toggle("sel", next);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = next;
+    });
+  }
+  _renderGrantChecks("acc-addons-grid", _ADDON_GRANTS, k.addons, "addon");
+  _renderGrantChecks("acc-catalogs-grid", _CATALOG_GRANTS, k.catalogs, "catalog");
+  _renderGrantChecks("acc-surfaces-grid", _SURFACE_GRANTS, k.surfaces, "surface");
+  _syncCatalogChecks();
+}
+
+function _syncCatalogChecks() {
+  const addons = new Set([...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")]
+    .map(x => x.dataset.addon));
+  document.querySelectorAll("#acc-catalogs-grid .acc-model-card").forEach(card => {
+    const allowed = addons.has(card.dataset.catalog);
+    card.classList.toggle("disabled", !allowed);
+    if (!allowed) {
+      card.classList.remove("sel");
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = false;
+    }
+  });
+}
+
+function _collectAppGrants() {
+  return {
+    assistant: !!document.querySelector("[data-feature-assistant]")?.classList.contains("sel"),
+    addons: [...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")].map(x => x.dataset.addon),
+    catalogs: [...document.querySelectorAll("#acc-catalogs-grid .acc-model-card.sel")].map(x => x.dataset.catalog),
+    surfaces: [...document.querySelectorAll("#acc-surfaces-grid .acc-model-card.sel")].map(x => x.dataset.surface),
+  };
+}
+
+function accessApplyGroupDefaults() {
+  const gids = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
+  if (!gids.length) { toast("Enter a group id first", "bad"); return; }
+  const g = (window._accessGroups || {})[gids[0]];
+  if (!g) { toast("Group not loaded; reopen Access and try again", "bad"); return; }
+  const grants = g.grants || {};
+  accessLoadIntoEditor(Object.assign({}, grants, {
+    token_masked: accessEditingMasked,
+    name: $("#acc-vw-name")?.value || "",
+    groups: gids,
+    pools: grants.memory_pools || ["*"],
+  }));
+  toast("group defaults applied — adjust anything before saving", "ok");
+}
+
+function accessLoadIntoEditor(k) {
+  const isGroup = !!k.__group;
+  accessGroupMode = isGroup;
+  accessEditingGroup = isGroup ? String(k.id || "") : "";
+  accessEditingMasked = isGroup ? "" : (k.token_masked || "");
+  $("#acc-edit-key-row")?.classList.add("hidden");
+  $("#acc-group-id-row").hidden = !isGroup;
+  $("#acc-key-groups-row").hidden = isGroup;
+  const showLogin = !isGroup && !accessEditingMasked;
+  $("#acc-group-defaults-row").hidden = isGroup;
+  $("#acc-web-login-row").hidden = !showLogin;
+  $("#acc-web-login-hint").hidden = !showLogin;
+  if (showLogin) {
+    if ($("#acc-web-username")) $("#acc-web-username").value = "";
+    if ($("#acc-web-password")) $("#acc-web-password").value = "";
+  }
+  if (isGroup && $("#acc-group-id")) $("#acc-group-id").value = k.id || "";
+  _accGroupIdManual = !!(isGroup && k.id);
+  $("#acc-vw-name").value = k.name || "";
+  const groupsEl = $("#acc-key-groups");
+  if (groupsEl) {
+    const kk = accessKeysByMask[k.token_masked] || {};
+    groupsEl.value = (kk.groups || k.groups || []).join(", ");
+  }
+  $("#acc-key-admin").value = k.admin ? "true" : "false";
+  $("#acc-key-unrestricted").value =
+    (k.unrestricted === undefined ? true : !!k.unrestricted) ? "true" : "false";
+  const lim = k.limits || {};
+  for (const p of ["day", "week", "month"]) {
+    const el = $("#acc-limit-" + p);
+    if (el) el.value = lim[p] > 0 ? lim[p] : "";
+  }
+  syncKeyEditorChips();
+  renderAccessModelGrid(accessAllModels, k.models || []);
+  const mrestrict = $("#acc-mcp-restrict");
+  if (mrestrict) mrestrict.value = k.mcp_servers != null ? "true" : "false";
+  accessMcpSel = new Set(k.mcp_servers || []);
+  renderAccessMcpGrid(accessMcpServers, k.mcp_servers || []);
+  syncMcpAccessChips();
+  _loadAccessTools(k.mcp_tools, k.mcp_destructive !== false);
+  const srestrict = $("#acc-skills-restrict");
+  if (srestrict) srestrict.value = k.skills != null ? "true" : "false";
+  accessSkillsSel = new Set(k.skills || []);
+  renderAccessSkillsGrid(accessSkills, k.skills || []);
+  syncSkillsAccessChips();
+  const prestrict = $("#acc-plugins-restrict");
+  if (prestrict) prestrict.value = k.plugins != null ? "true" : "false";
+  accessPluginsSel = new Set(k.plugins || []);
+  renderAccessPluginsGrid(accessPlugins, k.plugins || []);
+  syncPluginsAccessChips();
+  const prrestrict = $("#acc-prompts-restrict");
+  if (prrestrict) prrestrict.value = k.prompts != null ? "true" : "false";
+  accessPromptsSel = new Set(k.prompts || []);
+  renderAccessPromptsGrid(accessPrompts, k.prompts || []);
+  syncPromptsAccessChips();
+  const agrestrict = $("#acc-agents-restrict");
+  if (agrestrict) agrestrict.value = k.agents != null ? "true" : "false";
+  accessAgentsSel = new Set(k.agents || []);
+  renderAccessAgentsGrid(accessAgents, k.agents || []);
+  syncAgentsAccessChips();
+  const hbRestrict = $("#acc-harness-restrict");
+  if (hbRestrict) hbRestrict.value = k.harness_backends != null ? "true" : "false";
+  accessHarnessSel = new Set(k.harness_backends || []);
+  renderAccessHarnessGrid(accessHarnessBackends, k.harness_backends || []);
+  syncHarnessAccessChips();
+  const qAll = !k.qdrant || k.qdrant.includes("*");
+  const poolsAll = !k.pools || k.pools.includes("*");
+  const memRestrict = $("#acc-memory-restrict");
+  if (memRestrict) memRestrict.value = poolsAll ? "false" : "true";
+  const psel = poolsAll ? [] : (k.pools || []);
+  accessMemorySel = new Set(psel);
+  renderAccessMemoryGrid(accessMemoryPools, psel);
+  syncMemoryAccessChips();
+  const scopesEl = $("#acc-key-scopes");
+  if (scopesEl) {
+    const sc = (k.memory_scopes || []).filter((x) => x !== "*");
+    scopesEl.value = sc.join(", ");
+  }
+  _renderAppGrants(k);
+  $("#acc-key-generate").textContent = isGroup ? "Save group"
+    : (accessEditingMasked ? "Save changes" : "Generate key");
+  $("#acc-key-generate").hidden = false;
+  toast(isGroup ? `editing group ${k.id || "(new)"}`
+    : (accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate"), "ok");
+}
+
+const _ACC_STEPS = ["basic", "apps", "models", "tools", "memory"];
+let _accStep = "basic";
+
+function _accOpenEditor(title) {
+  const card = $("#acc-editor-card");
+  const body = $("#acc-key-modal-body");
+  if (!card || !body) return;
+  if (card.parentElement !== body) body.appendChild(card);
+  card.hidden = false;
+  const actions = card.querySelector(".actions");
+  if (actions) actions.style.display = "none";
+  $("#acc-key-modal-title").innerHTML =
+    `<i class="fa-solid fa-key"></i> ${escHtml(title || "Edit key")}`;
+  $("#acc-key-modal")?.classList.remove("hidden");
+  $("#acc-key-modal")?.setAttribute("aria-hidden", "false");
+  _accShowStep("basic");
+  setTimeout(() => $("#acc-vw-name")?.focus(), 0);
+}
+
+function _accCloseEditor() {
+  const m = $("#acc-key-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+}
+
+function _accShowStep(step) {
+  _accStep = _ACC_STEPS.includes(step) ? step : "basic";
+  const show = {
+    basic: ["#acc-basic-fields"],
+    apps: ["#acc-apps-card"],
+    models: ["#acc-models-card"],
+    tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
+            "#acc-prompts-card", "#acc-plugins-card"],
+    memory: ["#acc-memory-card"],
+  }[_accStep];
+  const all = ["#acc-basic-fields", "#acc-apps-card", "#acc-models-card",
+    "#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
+    "#acc-prompts-card", "#acc-plugins-card", "#acc-memory-card"];
+  all.forEach((sel) => { const el = $(sel); if (el) el.hidden = true; });
+  show.forEach((sel) => { const el = $(sel); if (el) el.hidden = false; });
+  document.querySelectorAll("#acc-key-steps [data-acc-step]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.accStep === _accStep));
+  const i = _ACC_STEPS.indexOf(_accStep);
+  const prev = $("#acc-key-prev"), next = $("#acc-key-next");
+  if (prev) prev.disabled = i <= 0;
+  if (next) {
+    next.disabled = i >= _ACC_STEPS.length - 1;
+    next.textContent = i >= _ACC_STEPS.length - 1 ? "Done" : "Next";
+  }
+}
+
+/* key editor chip pairs — Admin/User + Unrestricted/Strict, the 2x2
+   identity grid; hidden inputs carry the state for save */
+function syncKeyEditorChips() {
+  const admin = $("#acc-key-admin")?.value === "true";
+  const unres = $("#acc-key-unrestricted")?.value !== "false";
+  document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (admin ? "admin" : "user")));
+  document.querySelectorAll("#chips-key-visibility .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (unres ? "unrestricted" : "strict")));
+  // relevance hint: model grants only matter in strict mode
+  const grantsCard = $("#acc-model-grid")?.closest(".card");
+  if (grantsCard) grantsCard.style.opacity = (unres && !admin) || (!unres) ? "" : "0.45";
+}
+
+function syncMcpAccessChips() {
+  const restricted = $("#acc-mcp-restrict")?.value === "true";
+  document.querySelectorAll("#chips-mcp-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-mcp-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncSkillsAccessChips() {
+  const restricted = $("#acc-skills-restrict")?.value === "true";
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-skills-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncAgentsAccessChips() {
+  const restricted = $("#acc-agents-restrict")?.value === "true";
+  document.querySelectorAll("#chips-agents-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-agents-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncPluginsAccessChips() {
+  const restricted = $("#acc-plugins-restrict")?.value === "true";
+  document.querySelectorAll("#chips-plugins-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-plugins-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncPromptsAccessChips() {
+  const restricted = $("#acc-prompts-restrict")?.value === "true";
+  document.querySelectorAll("#chips-prompts-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-prompts-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncQdrantAccessChips() {
+  const restricted = $("#acc-qdrant-restrict")?.value === "true";
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-qdrant-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function wireKeyEditorChips() {
+  document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-key-admin");
+      if (el) el.value = b.dataset.value === "admin" ? "true" : "false";
+      syncKeyEditorChips();
+    });
+  });
+  document.querySelectorAll("#chips-key-visibility .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-key-unrestricted");
+      if (el) el.value = b.dataset.value === "unrestricted" ? "true" : "false";
+      syncKeyEditorChips();
+    });
+  });
+  document.querySelectorAll("#chips-mcp-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-mcp-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncMcpAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-skills-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncSkillsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-plugins-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-plugins-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncPluginsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-prompts-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-prompts-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncPromptsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-memory-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncMemoryAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-qdrant-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncQdrantAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-agents-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-agents-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncAgentsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-harness-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-harness-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncHarnessAccessChips();
+    });
+  });
+}
+/* EXACT-grant grid: model card = base entry token; variant card = its
+   own token; independent selections, no cascading */
+function renderAccessModelGrid(models, selectedTokens) {
+  const grid = $("#acc-model-grid");
+  if (!grid) return;
+  accessModelSel = new Set(selectedTokens || []);
+  const cells = [];
+  for (const m of models) {
+    const mid = m.model_id;
+    const on = accessModelSel.has(mid);
+    cells.push(`
+    <div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-model="${escHtml(mid)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <span class="chip-name">${escHtml(m.name || mid)}</span>
+        <span class="chip-sub">${escHtml((m.base_path||"").split("/").pop().slice(0, 22))}${(m.variants||[]).length ? ` · ${(m.variants).length} variants` : ""}</span>
+    </div>`);
+    for (const v of (m.variants||[])) {
+      const lab = (v.label||"").trim(); if (!lab) continue;
+      const tok = `${mid}--${lab}`;
+      const von = accessModelSel.has(tok);
+      cells.push(`
+      <div class="server-chip acc-model-card${von ? " sel" : ""}" data-acc-variant="${escHtml(tok)}" style="margin-left:14px; opacity:0.9">
+        <input type="checkbox" ${von ? "checked" : ""} tabindex="-1">
+        <span class="chip-name" title="${escHtml(tok)}">${escHtml(v.name || tok)}</span>
+        <span class="chip-sub">variant · ${escHtml(lab)}</span>
+      </div>`);
+    }
+  }
+  grid.innerHTML = cells.join("") || '<span class="hint">no models configured</span>';
+  grid.querySelectorAll("[data-acc-model]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accModel;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessModelSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
+      else { accessModelSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+  grid.querySelectorAll("[data-acc-variant]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accVariant;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessModelSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
+      else { accessModelSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+on("#acc-key-new", "click", () => {
+  accessLoadIntoEditor({});
+  _accOpenEditor("New key");
+});
+on("#acc-key-modal-close", "click", _accCloseEditor);
+on("#acc-key-modal-backdrop", "click", _accCloseEditor);
+on("#acc-key-prev", "click", () => {
+  const i = _ACC_STEPS.indexOf(_accStep);
+  if (i > 0) _accShowStep(_ACC_STEPS[i - 1]);
+});
+on("#acc-key-next", "click", () => {
+  const i = _ACC_STEPS.indexOf(_accStep);
+  if (i < _ACC_STEPS.length - 1) _accShowStep(_ACC_STEPS[i + 1]);
+});
+on("#acc-key-save", "click", () => $("#acc-key-generate")?.click());
+document.querySelectorAll("#acc-key-steps [data-acc-step]").forEach((b) =>
+  b.addEventListener("click", () => _accShowStep(b.dataset.accStep)));
+async function _accessEditKeyFromMask(mask, name) {
+  const k = accessKeysByMask[mask];
+  if (!k) return;
+  accessLoadIntoEditor({
+    token_masked: mask, name: name || k.name,
+    admin: !!k.admin, models: k.models || [],
+    mcp_servers: k.mcp_servers ?? null,
+    skills: k.skills ?? null,
+    prompts: k.prompts ?? null,
+    plugins: k.plugins ?? null,
+    qdrant: k.qdrant ?? null,
+    mcp_tools: k.mcp_tools || null,
+    mcp_destructive: k.mcp_destructive !== false,
+    pools: k.memory_pools || [],
+    groups: k.groups || [],
+    assistant: k.assistant !== false,
+    addons: k.addons ?? null,
+    catalogs: k.catalogs ?? null,
+    surfaces: k.surfaces ?? null,
+    unrestricted: k.unrestricted !== false,
+    limits: k.limits || {},
+  });
+  _accOpenEditor("Edit key " + (name || k.name || ""));
+  try {
+    const r = await api("POST", "/api/views/keys/reveal", {name: name || k.name});
+    if ($("#acc-edit-key")) $("#acc-edit-key").textContent = r.key;
+    $("#acc-edit-key-row")?.classList.remove("hidden");
+  } catch (_) {}
+}
+
+async function _accessRevokeKey(mask, name) {
+  if (!(await window.farmConfirm({ title: "Revoke key?", body: "Revoke " + (name || mask) + "? Its clients lose access on the next request.", ok: "Revoke", danger: true }))) return;
+  try {
+    await api("POST", "/api/views/keys/revoke", {name: mask});
+    toast("key revoked", "ok");
+    setTimeout(() => window.location.reload(), 500);
+  } catch (e) { toast(e.message || "revoke failed", "bad"); }
+}
+
+function _accessKeyRow(k) {
+  return `<div class="server-chip" style="display:flex; gap:8px; align-items:center; margin:6px 0">
+    <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
+    <span class="chip-sub">${escHtml(k.token_masked)} · ${(k.models || []).length ? (k.models.length + " model grants") : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b></span>
+    <span style="flex:1"></span>
+    <button class="small" data-key-edit="${escHtml(k.token_masked)}" data-key-name="${escHtml(k.name)}">Edit</button>
+    <button class="small danger" data-key-revoke="${escHtml(k.token_masked)}" data-key-name="${escHtml(k.name)}">Revoke</button>
+  </div>`;
+}
+
+async function loadAccessGroups() {
+  try {
+    const r = await api("GET", "/api/views/groups");
+    const groups = r.groups || [];
+    window._accessGroups = Object.fromEntries(groups.map(g => [g.id, g]));
+    const keys = Object.values(accessKeysByMask || {});
+    const host = $("#acc-groups");
+    if (host) {
+      const groupHtml = groups.map(g => {
+        const members = keys.filter(k => (k.groups || []).includes(g.id));
+        return `<div class="card" style="margin:8px 0; padding:12px">
+          <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+            <div style="flex:1"><b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)} · ${members.length} member${members.length === 1 ? "" : "s"}</span></div>
+            <button class="small" data-group-add-key="${escHtml(g.id)}">New key here</button>
+            <button class="small" data-group-edit="${escHtml(g.id)}">Edit group</button>
+            <button class="small danger" data-group-delete="${escHtml(g.id)}">Delete</button>
+          </div>
+          <div>${members.length ? members.map(_accessKeyRow).join("") : '<span class="hint">No keys in this group.</span>'}</div>
+        </div>`;
+      }).join("");
+      const grouped = new Set();
+      for (const g of groups) for (const k of keys) if ((k.groups || []).includes(g.id)) grouped.add(k.token_masked);
+      const loose = keys.filter(k => !grouped.has(k.token_masked));
+      host.innerHTML = groupHtml + `<div class="card" style="margin:8px 0; padding:12px">
+        <div class="row" style="align-items:center; gap:8px"><b style="flex:1">Ungrouped keys</b></div>
+        <div>${loose.length ? loose.map(_accessKeyRow).join("") : '<span class="hint">None.</span>'}</div>
+      </div>`;
+      host.querySelectorAll("[data-key-edit]").forEach(b => b.onclick = () => _accessEditKeyFromMask(b.dataset.keyEdit, b.dataset.keyName));
+      host.querySelectorAll("[data-key-revoke]").forEach(b => b.onclick = () => _accessRevokeKey(b.dataset.keyRevoke, b.dataset.keyName));
+      host.querySelectorAll("[data-group-edit]").forEach(b => {
+        b.onclick = () => {
+          const g = (window._accessGroups || {})[b.dataset.groupEdit];
+          if (!g) return;
+          const grants = g.grants || {};
+          accessLoadIntoEditor(Object.assign({}, grants, {
+            __group: true, id: g.id, name: g.name || g.id,
+            pools: grants.memory_pools || ["*"],
+          }));
+          _accOpenEditor("Edit group " + g.id);
+        };
+      });
+      host.querySelectorAll("[data-group-delete]").forEach(b => {
+        b.onclick = async () => {
+          if (!(await window.farmConfirm({ title: "Delete group?", body: "Delete group " + b.dataset.groupDelete + "? This cannot be undone.", ok: "Delete", danger: true }))) return;
+          try {
+            await api("DELETE", "/api/views/groups/" + encodeURIComponent(b.dataset.groupDelete));
+            toast("group deleted", "ok");
+            loadAccessGroups();
+          } catch (e) { toast(e.message || "group delete failed", "bad"); }
+        };
+      });
+      host.querySelectorAll("[data-group-add-key]").forEach(b => {
+        b.onclick = () => {
+          const gid = b.dataset.groupAddKey;
+          const g = (window._accessGroups || {})[gid] || {};
+          const grants = g.grants || {};
+          accessLoadIntoEditor(Object.assign({}, grants, {
+            groups: [gid],
+            pools: grants.memory_pools || ["*"],
+            name: "",
+          }));
+          _accOpenEditor("New key in " + gid);
+        };
+      });
+    }
+    return groups;
+  } catch (_) { return []; }
+}
+
+on("#acc-group-new", "click", () => {
+  accessLoadIntoEditor({
+    __group: true, id: "", name: "", models: [], mcp_servers: null,
+    skills: null, prompts: null, plugins: null, memory_pools: ["*"],
+    assistant: true, addons: null, catalogs: null,
+    admin: false, limits: {},
+  });
+  _accOpenEditor("New group");
+});
+
+on("#acc-group-id", "input", () => { _accGroupIdManual = true; });
+on("#acc-vw-name", "input", () => {
+  if (!accessGroupMode || _accGroupIdManual) return;
+  const slug = String($("#acc-vw-name")?.value || "")
+    .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  if ($("#acc-group-id")) $("#acc-group-id").value = slug;
+});
+on("#acc-apply-group-defaults", "click", accessApplyGroupDefaults);
+on("#acc-key-generate", "click", async () => {
+  const name = $("#acc-vw-name").value.trim();
+  if (accessGroupMode) {
+    const gid = String($("#acc-group-id")?.value || "").trim();
+    if (!gid) { toast("group id required", "bad"); return; }
+    const limits = {};
+    for (const p of ["day", "week", "month"]) {
+      const n = Number($("#acc-limit-" + p)?.value || 0) || 0;
+      if (n > 0) limits[p] = n;
+    }
+    const { mcp_tools, mcp_destructive } = _readAccessTools();
+    const appGrants = _collectAppGrants();
+    const grants = {
+      name,
+      ...appGrants,
+      models: [...accessModelSel],
+      mcp_servers: $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null,
+      mcp_tools,
+      mcp_destructive,
+      skills: $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null,
+      agents: $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null,
+      harness_backends: $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null,
+      prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
+      plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
+      memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
+      memory_scopes: String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean),
+      admin: $("#acc-key-admin")?.value === "true",
+      limits,
+    };
+    try {
+      await api("POST", "/api/views/groups/" + encodeURIComponent(gid), grants);
+      toast("group saved", "ok");
+      _accCloseEditor();
+      loadAccessGroups();
+    } catch (e) { toast(e.message || "group save failed", "bad"); }
+    return;
+  }
+  const models = [...accessModelSel];
+  const admin = $("#acc-key-admin")?.value === "true";
+  const unrestricted = $("#acc-key-unrestricted")?.value !== "false";
+  const limits = {};
+  for (const p of ["day", "week", "month"]) {
+    const n = Number($("#acc-limit-" + p)?.value || 0) || 0;
+    if (n > 0) limits[p] = n;
+  }
+  const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
+  const { mcp_tools, mcp_destructive } = _readAccessTools();
+  const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
+  const agentsSel = $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null;
+  const harnessBackendsSel = $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null;
+  const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
+  const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
+  const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
+  const memory_scopes = String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean);
+  const groups = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
+  const appGrants = _collectAppGrants();
+  try {
+    if (accessEditingMasked) {
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      toast(`key ${name} updated — refreshing…`, "ok");
+    } else {
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      const loginUser = String($("#acc-web-username")?.value || "").trim();
+      const loginPass = String($("#acc-web-password")?.value || "");
+      let loginMsg = "";
+      if (loginUser && loginPass) {
+        try {
+          await api("POST", "/api/users", {
+            username: loginUser, password: loginPass,
+            access_key_name: r.name, admin: false,
+          });
+          loginMsg = ` Web login ${loginUser} created.`;
+        } catch (e) {
+          loginMsg = ` Web login failed: ${e.message || e}`;
+        }
+      }
+      // the ONE time the raw token is shown — modal with copy button
+      $("#acc-new-token").textContent = r.token;
+      $("#acc-token-modal").classList.remove("hidden");
+      $("#acc-vw-name").value = r.name;
+      toast(`key ${r.name} generated.${loginMsg}`, loginMsg.includes("failed") ? "bad" : "ok");
+    }
+    try { sessionStorage.setItem("acc-mode-saved", "1"); } catch (_) {}
+    setTimeout(() => window.location.reload(), accessEditingMasked ? 600 : 60);
+  } catch (err) { toast(err.message, "bad"); }
+});
+
+on("#acc-token-copy", "click", async () => {
+  try { await copyText($("#acc-new-token").textContent); toast("token copied", "ok"); }
+  catch (_) { toast("clipboard unavailable — select and copy manually", "bad"); }
+});
+
+on("#acc-token-close", "click", () => $("#acc-token-modal").classList.add("hidden"));
+
+/* key modal: paste an existing key to adopt it into this browser */
+on("#acc-key-set", "click", () => {
+  const el = document.getElementById("acc-key-input");
+  setAccessKey(el ? el.value : "");
+  toast("key stored in this browser", "ok");
+  setTimeout(() => window.location.reload(), 400);
+});
+
+on("#acc-test-go", "click", async () => {
+  const tok = $("#acc-test-ip").value.trim();
+  const out = $("#acc-test-out");
+  if (!tok) { toast("key required", "bad"); return; }
+  out.hidden = false;
+  out.textContent = "checking…";
+  try {
+    // exact visibility decision server-side for that KEY: whoami's
+    // X-Diag-IP header now carries a key to simulate (never forwarded)
+    const r = await fetch("/api/views/whoami", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Diag-IP": tok },
+      body: "{}",
+    });
+    const j = await r.json();
+    if (j.unknown_key) {
+      out.textContent = `key ${tok.slice(0, 8)}… → unknown (client gets: private gate closed, all non-private models visible)`;
+    } else if (j.admin) {
+      const grants = j.scoped
+        ? ` (visibility scoped to:\n${(j.models||[]).map(m => "    - " + m).join("\n")})`
+        : ", unscoped";
+      out.textContent = `key ${j.name} → admin${grants}`;
+    } else if (j.scoped) {
+      const list = (j.models || []).map(m => "    - " + m).join("\n");
+      out.textContent = `key ${j.name} → scoped:\n  sees ONLY:\n${list || "    (nothing)"}`;
+    } else {
+      out.textContent = `key ${j.name || tok.slice(0, 8) + "…"} → unscoped (sees everything)`;
+    }
+  } catch (err) { out.textContent = "ERR " + err.message; }
+});
+
+/* ── sidebar section accordions ─────────────────────────────────
+   Collapse any nav section; state persists per section (localStorage).
+   The section holding the ACTIVE tab is always auto-expanded. */
+function navCollapseInit() {
+  document.querySelectorAll(".nav-sec.collapsible").forEach(sec => {
+    const btn = sec.querySelector(".nav-collapse-btn");
+    if (!btn) return;
+    const label = sec.querySelector(".nav-label")?.textContent.trim() || "";
+    const KEY = "nav-sec-" + label;
+    let open = (localStorage.getItem(KEY) ?? "1") === "1";
+    if ([...document.querySelectorAll("nav .nav-sec.collapsible")]
+        .some(s => s.contains(
+          document.querySelector("nav button[data-tab].active"))))
+      if (sec.querySelector("button[data-tab].active")) open = true;
+    const body = sec.querySelector(".nav-sec-body");
+    const paint = () => {
+      body.style.display = open ? "" : "none";
+      const chev = btn.querySelector(".nav-chev");
+      if (chev) chev.style.transform = open ? "" : "rotate(180deg)";
+      btn.setAttribute("aria-expanded", String(open));
+    };
+    paint();
+    btn.addEventListener("click", (e) => {
+      open = !open;
+      localStorage.setItem(KEY, open ? "1" : "0");
+      paint();
+    });
+  });
+  // when a nav tab activates, force its section open (never trap a view)
+  document.querySelectorAll("nav button[data-tab]").forEach(b => {
+    b.addEventListener("click", () => {
+      const sec = b.closest(".nav-sec.collapsible");
+      if (!sec) return;
+      const body = sec.querySelector(".nav-sec-body");
+      if (getComputedStyle(body).display === "none") {
+        sec.querySelector(".nav-collapse-btn")?.click();
+      }
+    }, true);   // capture: run before the tab-switch handler
+  });
+}
+navCollapseInit();
+
+/* ---------------- dashboard ---------------- */
+function barColor(pct) { return pct >= 90 ? "red" : pct >= 70 ? "yellow" : "green"; }
+function valColor(pct) { return pct >= 90 ? "var(--bad)" : pct >= 70 ? "var(--warn)" : "var(--ok)"; }
+
+/* "NVIDIA GeForce RTX 5060 Laptop GPU" -> "RTX 5060 Laptop": the vendor
+   prefix and trailing "GPU" add width, not information, on a narrow card
+   (the full name stays in the cell's title). */
+function shortGpuName(name) {
+  return String(name || "")
+    .replace(/^(NVIDIA\s+(GeForce\s+)?|AMD\s+(Radeon\s+)?|Intel(\(R\))?\s+)/i, "")
+    .replace(/\s+GPU$/i, "")
+    .trim() || String(name || "");
+}
+
+function statCardHTML(m) {
+  const online = m.status === "online";
+  const gpus = m.gpus || [];
+  const usedVram = gpus.reduce((a, g) => a + g.mem_used_gb, 0);
+  const totalVram = gpus.reduce((a, g) => a + g.mem_total_gb, 0);
+  const ramPct = m.ram_total_gb ? Math.round(m.ram_used_gb / m.ram_total_gb * 100) : 0;
+  const vramPct = totalVram ? Math.round(usedVram / totalVram * 100) : 0;
+  const osLabel = (m.os || "linux").charAt(0).toUpperCase() + (m.os || "linux").slice(1);
+  const gpuRows = gpus.map((g) => {
+    const gpuPct = g.mem_total_gb
+      ? Math.max(0, Math.min(100, Math.round(g.mem_used_gb / g.mem_total_gb * 100)))
+      : 0;
+    const tempClass = g.temp >= 80 ? "hot" : g.temp >= 70 ? "warm" : "";
+    const utilClass = g.util >= 90 ? "hot" : g.util >= 70 ? "warm" : "";
+    return `
+      <tr>
+        <td class="gpu-idx">${g.index}</td>
+        <td class="gpu-name" title="${escHtml(g.name)}">${escHtml(shortGpuName(g.name))}</td>
+        <td class="gpu-util ${utilClass}">${g.util}%</td>
+        <td class="gpu-vram"><span class="gpu-vram-cell" style="--vram-pct:${gpuPct}%;--vram-color:${valColor(gpuPct)}">${g.mem_used_gb}/${g.mem_total_gb}GB</span></td>
+        <td class="gpu-temp ${tempClass}">${g.temp}°C</td>
+      </tr>`;
+  }).join("");
+  return `
+    <div class="machine-status-card ${online ? "online" : "offline"}" data-machine="${escHtml(m.name)}" title="Click for details">
+      <div class="card-header">
+        <span class="card-label machine-identity">
+          <span class="machine-glyph">${machineGlyph(m)}</span>
+          <span class="machine-ident">
+            <span class="machine-name-row">
+              <span class="card-name">${escHtml(m.name)}</span>
+              ${m.is_master ? '<span class="badge badge-master">master</span>' : ""}
+              ${m.link_type === "wifi" ? `<span class="badge" title="Wi-Fi link${(m.network && m.network.signal_dbm) ? ` · ${m.network.signal_dbm} dBm` : ""}${(m.network && m.network.speed_mbps) ? ` · ${m.network.speed_mbps} Mbps` : ""} — slower/lossier">wifi</span>` : ""}
+            </span>
+            <span class="machine-state-row">
+              <span class="status-dot ${online ? "on" : "off"}"></span>
+              <span class="machine-state-text">${online ? "online" : "offline"}</span>
+              <span class="machine-sep">·</span>
+              <span class="machine-os">${osIcon(m)} ${escHtml(osLabel)}</span>
+            </span>
+          </span>
+        </span>
+        <div class="card-actions">
+          ${connectionBadge(m)}
+        </div>
+      </div>
+      <div class="machine-meta">
+        <span class="machine-chip machine-chip-ip" title="IP address"><i class="fa-solid fa-network-wired"></i>${escHtml(m.ip)}</span>
+        <span class="machine-chip ${m.rpc_running ? "is-ok" : "is-warn"}"><i class="fa-solid fa-tower-broadcast"></i>RPC ${m.rpc_running ? "up" : "down"}</span>
+        <span class="machine-chip"><i class="fa-solid ${m.rdma ? "fa-bolt" : "fa-plug"}"></i>${m.rdma ? "RDMA" : "TCP"}</span>
+        ${m.load ? `<span class="machine-chip"><i class="fa-solid fa-wave-square"></i>load ${escHtml(String(m.load))}</span>` : ""}
+      </div>
+      <div class="gpu-area">
+        ${gpus.length ? `
+        <table class="gpu-table">
+          <thead><tr><th class="gpu-idx">Idx</th><th>GPU</th><th>Util</th><th>VRAM</th><th>Temp</th></tr></thead>
+          <tbody>${gpuRows}</tbody>
+        </table>` : `<div class="no-gpus"><i class="fa-solid fa-circle-info"></i> no GPUs</div>`}
+      </div>
+      <div class="card-metrics">
+        <div class="card-metric">
+          <div class="card-metric-label"><i class="fa-solid fa-gauge-high"></i> CPU</div>
+          <div class="card-metric-value" style="color:${valColor(m.cpu_pct)}">${Math.round(m.cpu_pct || 0)}%</div>
+          <div class="metric-bar"><div class="metric-fill" style="width:${m.cpu_pct || 0}%; background:${valColor(m.cpu_pct)}"></div></div>
+          ${m.cores ? `<div class="card-metric-sub">${((m.cpu_pct || 0) / 100 * m.cores).toFixed(1)} / ${m.cores} cores</div>` : ""}
+        </div>
+        <div class="card-metric">
+          <div class="card-metric-label"><i class="fa-solid fa-memory"></i> RAM</div>
+          <div class="card-metric-value" style="color:${valColor(ramPct)}">${m.ram_used_gb}/${m.ram_total_gb}GB</div>
+          <div class="metric-bar"><div class="metric-fill" style="width:${ramPct}%; background:${valColor(ramPct)}"></div></div>
+          <div class="card-metric-sub">${ramPct}% used</div>
+        </div>
+        <div class="card-metric">
+          <div class="card-metric-label"><i class="fa-solid fa-microchip"></i> VRAM</div>
+          <div class="card-metric-value" style="color:${valColor(vramPct)}">${usedVram.toFixed(1)}/${totalVram.toFixed(1)}GB</div>
+          <div class="metric-bar"><div class="metric-fill" style="width:${vramPct}%; background:${valColor(vramPct)}"></div></div>
+          <div class="card-metric-sub">${vramPct}% used</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ---- setup readiness: what each machine still needs ---- */
+let _readinessCache = { ts: 0, data: null };
+async function fetchReadiness(force = false) {
+  if (!force && _readinessCache.data &&
+      Date.now() - _readinessCache.ts < 8000) return _readinessCache.data;
+  const data = await api("GET", "/api/readiness");
+  _readinessCache = { ts: Date.now(), data };
+  return data;
+}
+function _readyPill(label, ok) {
+  return `<span class="${ok ? "status-ok" : "status-warn"}">${escHtml(label)} ${ok ? "✓" : "✗"}</span>`;
+}
+function readinessBadgeHTML(r) {
+  if (!r) return "";
+  const bits = [_readyPill("llama.cpp", !!(r.llama_cpp || {}).installed),
+                _readyPill("RPC", !!(r.llama_rpc || {}).installed)];
+  if (r.is_swap_host) bits.push(_readyPill("llama-swap", !!(r.llama_swap || {}).installed));
+  if (!(r.agent || {}).ok) bits.unshift('<span class="status-warn">agent ✗</span>');
+  return ` <small class="hint">${bits.join(" · ")}</small>`;
+}
+function _readinessIssues(data) {
+  const out = [];
+  for (const [name, r] of Object.entries((data && data.machines) || {})) {
+    const missing = [];
+    if (!(r.agent || {}).ok) missing.push("agent unreachable");
+    if (!(r.llama_cpp || {}).installed) missing.push("llama.cpp");
+    if (!(r.llama_rpc || {}).installed) missing.push("llama RPC");
+    if (r.is_swap_host && !(r.llama_swap || {}).installed) missing.push("llama-swap");
+    if (missing.length) out.push({ name, r, missing });
+  }
+  return out;
+}
+async function loadReadiness(force = false) {
+  const hosts = [$("#setup-readiness"), $("#setup-engines")].filter(Boolean);
+  if (!hosts.length) return;
+  try {
+    const data = await fetchReadiness(force);
+    const issues = _readinessIssues(data);
+    if (!issues.length) {
+      for (const host of hosts) {
+        host.style.display = "";
+        host.innerHTML = '<p class="status-ok" style="margin:0"><i class="fa-solid fa-circle-check"></i> Setup complete — every machine has its agent, llama.cpp, llama RPC, and llama-swap where needed.</p>';
+      }
+      return;
+    }
+    const rows = issues.map(({ name, r, missing }) => {
+      const acts = [];
+      if (!(r.agent || {}).ok) {
+        acts.push(`<button class="small" data-ready-act="agent" data-machine="${escHtml(name)}">Machines tab</button>`);
+      } else {
+        if (!(r.llama_cpp || {}).installed || !(r.llama_rpc || {}).installed) {
+          acts.push(`<button class="small" data-ready-act="engines" data-machine="${escHtml(name)}">Install engines</button>`);
+        }
+        if (r.is_swap_host && !(r.llama_swap || {}).installed) {
+          acts.push(`<button class="small" data-ready-act="swap" data-machine="${escHtml(name)}">Install llama-swap</button>`);
+        }
+      }
+      return `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-soft)">
+        <span class="status-warn"><i class="fa-solid fa-triangle-exclamation"></i></span>
+        <span style="flex:1"><strong>${escHtml(name)}</strong>
+          <small class="hint">needs ${escHtml(missing.join(", "))}</small></span>
+        ${acts.join(" ")}
+      </div>`;
+    }).join("");
+    for (const host of hosts) {
+      host.style.display = "";
+      host.innerHTML = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+        <strong><i class="fa-solid fa-list-check"></i> Setup needed</strong>
+        <small class="hint">install engines on each peer; llama-swap on the swap host</small>
+      </div>${rows}`;
+    }
+  } catch (_) {
+    for (const host of hosts) host.style.display = "none";
+  }
+}
+async function _readinessAction(e) {
+  const btn = e.target.closest("[data-ready-act]");
+  if (!btn) return;
+  const name = btn.dataset.machine;
+  const act = btn.dataset.readyAct;
+  if (act === "agent") {
+    document.querySelector('nav button[data-tab="machines"]')?.click();
+    return;
+  }
+  if (act === "engines") {
+    if (!await uiConfirm(`Install llama.cpp + llama RPC on ${name} through the peer agent?`)) return;
+    let prevBuild = null, expectedBuild = null;
+    try {
+      const v = await api("GET",
+        `/api/machines/${encodeURIComponent(name)}/llama-cpp-version`);
+      if (Number.isFinite(v.build)) prevBuild = v.build;
+      if (Number.isFinite(v.latest_build)) expectedBuild = v.latest_build;
+    } catch (_) {}
+    btn.disabled = true; btn.textContent = "Installing…";
+    try {
+      const job = await runLlamaCppUpdate(name, (state) => {
+        btn.textContent = state === "stopping" ? "Stopping…"
+          : state === "installing" ? "Installing…"
+          : state === "updating" ? "Rebuilding…" : btn.textContent;
+      });
+      if (job.state !== "done") {
+        toast(`install failed on ${name}: ${(job.result && job.result.detail) || "failed"}`, "bad");
+        btn.disabled = false;
+      } else {
+        btn.disabled = true;
+        btn.textContent = "Verifying… (up to 30 min)";
+        await waitForEngineVersion(name, expectedBuild, prevBuild, "install");
+        toast(`llama.cpp + RPC installed on ${name}`, "ok");
+      }
+    } catch (err) {
+      toast(err.message, "bad");
+      btn.disabled = false;
+    }
+    await loadReadiness(true); loadMachines(true); loadStatus();
+    return;
+  }
+  if (act === "swap") {
+    if (!await uiConfirm(`Install llama-swap on ${name}?`)) return;
+    btn.disabled = true; btn.textContent = "Installing…";
+    try {
+      const r = await api("POST", `/api/install-llama-swap?name=${encodeURIComponent(name)}`);
+      toast(r.detail || `llama-swap installed on ${name}`, "ok");
+    } catch (err) {
+      toast(`llama-swap install failed: ${err.message}`, "bad");
+    }
+    await loadReadiness(true); loadMachines(true); loadStatus();
+  }
+}
+on("#setup-readiness", "click", _readinessAction);
+on("#setup-engines", "click", _readinessAction);
+
+/* Lightweight live refresh for the Machines page: agent/app version
+   pills update in place every few seconds without re-rendering rows. */
+let _liveRefreshBusy = false;
+async function refreshLiveMachineState() {
+  if (_liveRefreshBusy) return;
+  if (document.hidden || !document.querySelector("#tab-machines.active")) return;
+  _liveRefreshBusy = true;
+  try {
+    const appPill = document.querySelector("[data-app-version]");
+    if (appPill) hydrateAppVersion(appPill);
+    document.querySelectorAll(".scan-model[data-machine-name]").forEach(tr => {
+      fillAgentUpdateState(tr, tr.dataset.machineName);
+      fillInlineUpdateState(tr, tr.dataset.machineName);
+    });
+  } finally {
+    _liveRefreshBusy = false;
+  }
+}
+setInterval(refreshLiveMachineState, 5000);
+
+/* ---- machine detail modal (dashboard card click) ---- */
+// per-machine detail cache: render the last result INSTANTLY on reopen,
+// then swap in fresh data when the fetch lands (same pattern the
+// overview cards use — no dead spinner on a repeat visit)
+const _detailCache = {};
+let _mdActiveTab = "resources";
+function _detailCacheGet(name) {
+  if (_detailCache[name]) return _detailCache[name];
+  try {
+    const raw = localStorage.getItem("machine-detail-" + name);
+    if (raw) { const d = JSON.parse(raw); _detailCache[name] = d; return d; }
+  } catch (_) { /* corrupt entry: treat as absent */ }
+  return null;
+}
+function _detailCachePut(name, d) {
+  _detailCache[name] = d;
+  try { localStorage.setItem("machine-detail-" + name, JSON.stringify(d)); }
+  catch (_) { /* storage full/private mode: memory cache still works */ }
+}
+
+function _mdBlank(v) {
+  if (v === undefined || v === null) return true;
+  if (typeof v === "string") return v.trim() === "";
+  if (Array.isArray(v)) return v.length === 0;
+  if (typeof v === "object") return Object.keys(v).length === 0;
+  return false;
+}
+
+function _diskBytes(v, osType) {
+  const s = String(v == null ? "" : v).trim();
+  if (!s) return null;
+  const m = s.match(/^([\d.]+)\s*(B|KB|MB|GB|TB|K|M|G|T)?$/i);
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  if (!Number.isFinite(n)) return null;
+  const unit = (m[2] || "").toUpperCase();
+  if (unit) {
+    const mult = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3,
+      TB: 1024 ** 4, K: 1024, M: 1024 ** 2, G: 1024 ** 3,
+      T: 1024 ** 4 }[unit] || 1;
+    return n * mult;
+  }
+  // Unitless values from the agent: Linux/macOS use df -k (KiB),
+  // Windows Get-PSDrive reports bytes.
+  return (osType === "windows" ? n : n * 1024);
+}
+function _fmtDiskBytes(bytes) {
+  if (bytes == null || !Number.isFinite(bytes)) return "";
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1024) return `${(gb / 1024).toFixed(1)} TB`;
+  if (gb >= 10) return `${gb.toFixed(0)} GB`;
+  return `${gb.toFixed(1)} GB`;
+}
+function _fmtDiskValue(v, osType) {
+  const s = String(v == null ? "" : v).trim();
+  if (!s) return "";
+  if (/[A-Za-z]/.test(s)) return s;
+  const bytes = _diskBytes(s, osType);
+  return bytes == null ? s : _fmtDiskBytes(bytes);
+}
+
+/* Detail polls are partial by design: different collectors can omit MAC,
+   uplink speed, or an IP on one pass. Keep the last known identity and
+   network values, but never resurrect hardware that can legitimately
+   disappear (GPUs, RAM, CPU). */
+function _mergeMachineDetail(prev, fresh) {
+  if (!prev || typeof prev !== "object") return fresh;
+  const out = { ...fresh };
+  for (const key of ["name", "ip", "os", "role", "kernel", "uptime",
+    "cpu_model", "board", "arch", "llama_version", "llama_bin", "mac",
+    "agent_port", "is_master", "is_local"]) {
+    if (_mdBlank(out[key]) && !_mdBlank(prev[key])) out[key] = prev[key];
+  }
+  out.net = { ...(prev.net || {}), ...(fresh.net || {}) };
+  for (const key of Object.keys(out.net)) {
+    if (_mdBlank(out.net[key]) && !_mdBlank((prev.net || {})[key]))
+      out.net[key] = prev.net[key];
+  }
+  if (_mdBlank(out.net.ip) && !_mdBlank(out.ip)) out.net.ip = out.ip;
+  if (_mdBlank(out.net.mac) && !_mdBlank(out.mac)) out.net.mac = out.mac;
+  if (_mdBlank(out.disk) && !_mdBlank(prev.disk)) {
+    out.disk = prev.disk;
+  } else if (out.disk && prev.disk) {
+    out.disk = { ...prev.disk, ...out.disk };
+    for (const key of ["free", "total", "mount"]) {
+      if (_mdBlank(out.disk[key]) && !_mdBlank(prev.disk[key]))
+        out.disk[key] = prev.disk[key];
+    }
+  }
+  if (out.rdma && prev.rdma) {
+    out.rdma = { ...prev.rdma, ...out.rdma };
+    for (const key of ["enabled", "transport", "ip", "dev", "gid"]) {
+      if (_mdBlank(out.rdma[key]) && !_mdBlank(prev.rdma[key]))
+        out.rdma[key] = prev.rdma[key];
+    }
+  }
+  // Stats are live hardware, not identity: take the fresh snapshot as-is.
+  out.stats = { ...(fresh.stats || {}) };
+  return out;
+}
+function openMachineDetail(name) {
+  _mdActiveTab = "resources";
+  const modal = $("#machine-detail-modal");
+  if (!modal) return;
+  const body = $("#machine-detail-body");
+  const cached = _detailCacheGet(name);
+  if (cached) {
+    renderMachineDetail(body, cached);          // instant paint from cache
+    body.classList.add("detail-refreshing");     // subtle "updating" hint
+  } else {
+    body.innerHTML = `<div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i><span>Loading machine details…</span></div>`;
+  }
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  api("GET", `/api/machines/${encodeURIComponent(name)}/detail`).then(d => {
+    const merged = _mergeMachineDetail(cached, d);
+    _detailCachePut(name, merged);
+    if ($("#machine-detail-modal")?.classList.contains("hidden")) return; // closed meanwhile
+    renderMachineDetail(body, merged);
+  }).catch(e => {
+    if (!body.classList.contains("detail-refreshing"))
+      body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    // fetch failed but cache shown: keep it, drop the hint
+  }).finally(() => {
+    body.classList.remove("detail-refreshing");
+  });
+}
+function closeMachineDetail() {
+  const modal = $("#machine-detail-modal");
+  if (modal) { modal.classList.add("hidden"); modal.setAttribute("aria-hidden", "true"); }
+}
+function renderMachineDetail(body, d) {
+  const s = d.stats || {};
+  const online = s.status === "online";
+  const gpus = s.gpus || [];
+  const usedVram = gpus.reduce((a, g) => a + g.mem_used_gb, 0);
+  const totalVram = gpus.reduce((a, g) => a + g.mem_total_gb, 0);
+  const ramPct = s.ram_total_gb ? Math.round(s.ram_used_gb / s.ram_total_gb * 100) : 0;
+  const vramPct = totalVram ? Math.round(usedVram / totalVram * 100) : 0;
+  const osLabel = (d.os || "linux").charAt(0).toUpperCase() + (d.os || "linux").slice(1);
+  const pctClass = (p) => p >= 90 ? "is-bad" : p >= 70 ? "is-warn" : "is-ok";
+  const kv = (k, v, cls = "") => `<div class="md-row"><span class="md-key">${k}</span><span class="md-val ${cls}">${v === null || v === undefined || v === "" ? "—" : escHtml(String(v))}</span></div>`;
+  const kpi = (label, value, cls = "", style = "") => `<div class="md-kpi"><span class="md-kpi-label">${label}</span><span class="md-kpi-value ${cls}"${style ? ` style="${style}"` : ""}>${escHtml(String(value))}</span></div>`;
+  const freeRam = Math.max(0, (Number(s.ram_total_gb) || 0) - (Number(s.ram_used_gb) || 0));
+  const gpuLines = gpus.length ? gpus.map(g => {
+    const tempClass = g.temp >= 80 ? "hot" : g.temp >= 70 ? "warm" : "";
+    const utilClass = g.util >= 90 ? "hot" : g.util >= 70 ? "warm" : "";
+    return `
+      <div class="md-gpu-line">
+        <span class="md-gpu-idx">${g.index}</span>
+        <span class="md-gpu-name" title="${escHtml(g.name)}">${escHtml(shortGpuName(g.name))}</span>
+        <span class="md-gpu-stat ${utilClass}">${g.util}%</span>
+        <span class="md-gpu-stat">${g.mem_used_gb}/${g.mem_total_gb}GB</span>
+        <span class="md-gpu-stat ${tempClass}">${g.temp}°C</span>
+      </div>`;
+  }).join("") : `<div class="md-gpu-empty">no GPUs</div>`;
+  const net = d.net || {};
+  const disk = d.disk || {};
+  const diskFreeBytes = _diskBytes(disk.free, d.os);
+  const diskTotalBytes = _diskBytes(disk.total, d.os);
+  const diskFreeLabel = _fmtDiskValue(disk.free, d.os);
+  const diskTotalLabel = _fmtDiskValue(disk.total, d.os);
+  const diskPct = (diskFreeBytes != null && diskTotalBytes > 0)
+    ? Math.round((1 - diskFreeBytes / diskTotalBytes) * 100)
+    : null;
+  const conn = (() => {
+    const caps = connCaps(d);
+    const extra = (caps.mode === "agent" || caps.mode === "both")
+      ? ` · agent :${d.agent_port || 8198}` : "";
+    return connectionLabel(d) + extra;
+  })();
+  const rdma = d.rdma || {};
+  const rdmaEnabled = !!rdma.enabled;
+  const activeTab = _mdActiveTab || "resources";
+  const diag = online ? "" : `<div class="diag-card">
+      <span class="diag-icon"><i class="fa-solid fa-triangle-exclamation"></i></span>
+      <div class="diag-main"><strong>${escHtml(d.name)} is offline</strong>
+        <p class="hint">The peer agent isn't responding. Check that the machine is powered on, the agent service is running, and TCP ${escHtml(String(d.agent_port || 8198))} is reachable over the LAN/VPN.</p></div>
+      <div class="diag-actions">
+        <button type="button" class="small" data-diag-retry="${escHtml(d.name)}"><i class="fa-solid fa-rotate"></i> Retry</button>
+        <button type="button" class="small" data-diag-machines>Machines tab</button>
+      </div></div>`;
+  body.innerHTML = `
+    ${diag}
+    <div class="md-hero">
+      <div class="md-hero-main">
+        <span class="md-hero-glyph">${machineGlyph(d)}</span>
+        <div class="md-hero-id">
+          <div class="md-hero-title">
+            <strong>${escHtml(d.name)}</strong>
+            ${d.is_master ? '<span class="badge badge-master">master</span>' : ""}
+            ${d.is_local ? '<span class="badge badge-local">this machine</span>' : ""}
+            <span class="md-status-pill ${online ? "is-on" : "is-off"}"><span class="status-dot ${online ? "on" : "off"}"></span>${online ? "online" : "offline"}</span>
+          </div>
+          <div class="md-hero-sub">${osIcon(d)}${escHtml(osLabel)} · ${escHtml(d.role || "peer")} · ${escHtml(d.ip || "—")}</div>
+        </div>
+      <div class="md-tabs" role="tablist" aria-label="Machine detail sections">
+        <button type="button" class="md-tab ${activeTab === "resources" ? "active" : ""}" data-md-tab="resources" role="tab" aria-selected="${activeTab === "resources"}" id="md-tab-resources" aria-controls="md-panel-resources">
+          <i class="fa-solid fa-layer-group"></i> Resources
+        </button>
+        <button type="button" class="md-tab ${activeTab === "system" ? "active" : ""}" data-md-tab="system" role="tab" aria-selected="${activeTab === "system"}" id="md-tab-system" aria-controls="md-panel-system">
+          <i class="fa-solid fa-server"></i> System info
+        </button>
+      </div>
+      </div>
+      <div class="md-hero-chips">
+        <span class="md-chip"><i class="fa-solid fa-network-wired"></i>${escHtml(d.ip || "—")}</span>
+        <span class="md-chip ${s.rpc_running ? "is-ok" : "is-warn"}"><i class="fa-solid fa-tower-broadcast"></i>RPC ${s.rpc_running ? "up" : "down"}</span>
+        <span class="md-chip"><i class="fa-solid fa-user-tag"></i>role: ${escHtml(d.role || "—")}</span>
+        <span class="md-chip"><i class="fa-solid fa-plug"></i>${escHtml(conn)}</span>
+      </div>
+    </div>
+    <div class="md-tab-panel" id="md-panel-resources" data-md-panel="resources" role="tabpanel" aria-labelledby="md-tab-resources" ${activeTab === "resources" ? "" : "hidden"}>
+      <div class="md-card md-card-wide md-resources">
+        <h4><i class="fa-solid fa-layer-group"></i> Resources <span class="md-card-hint">live utilisation</span></h4>
+        <div class="md-resource-grid">
+          <section class="md-resource md-resource-cpu">
+            <div class="md-resource-head">
+              <span class="md-resource-title"><i class="fa-solid fa-gauge-high"></i> CPU</span>
+              <span class="md-pct-pill ${pctClass(s.cpu_pct)}">${Math.round(s.cpu_pct || 0)}%</span>
+            </div>
+            <div class="md-resource-value">${Math.round(s.cpu_pct || 0)}%<small> · ${d.cores || s.cores || "—"} cores</small></div>
+            <div class="metric-bar"><div class="metric-fill" style="width:${Math.min(s.cpu_pct || 0, 100)}%; background:${valColor(s.cpu_pct)}"></div></div>
+            <div class="md-resource-meta">Load avg ${escHtml(String(s.load || "—"))}</div>
+            <div class="cpu-core-bars">
+              ${(d.cpu_cores || s.cpu_cores || []).map((c, i) => `
+                <div class="cpu-core" title="Core ${i}: ${c}%">
+                  <span class="cpu-core-label">${i}</span>
+                  <div class="cpu-core-bar"><div class="cpu-core-fill" style="width:${Math.min(c,100)}%; background:${valColor(c)}"></div></div>
+                </div>`).join("") || '<span class="hint">no per-core data</span>'}
+            </div>
+          </section>
+          <section class="md-resource md-resource-memory">
+            <div class="md-resource-head">
+              <span class="md-resource-title"><i class="fa-solid fa-memory"></i> Memory</span>
+              <span class="md-pct-pill ${pctClass(ramPct)}">${ramPct}%</span>
+            </div>
+            <div class="md-resource-value">${s.ram_used_gb}<small> / ${s.ram_total_gb} GB</small></div>
+            <div class="metric-bar"><div class="metric-fill" style="width:${ramPct}%; background:${valColor(ramPct)}"></div></div>
+            <div class="md-resource-meta">${freeRam.toFixed(1)} GB free</div>
+          </section>
+          <section class="md-resource md-resource-vram">
+            <div class="md-resource-head">
+              <span class="md-resource-title"><i class="fa-solid fa-microchip"></i> GPU VRAM</span>
+              <span class="md-pct-pill ${pctClass(vramPct)}">${vramPct}%</span>
+            </div>
+            <div class="md-resource-value">${usedVram.toFixed(1)}<small> / ${totalVram.toFixed(1)} GB</small></div>
+            <div class="metric-bar"><div class="metric-fill" style="width:${vramPct}%; background:${valColor(vramPct)}"></div></div>
+            <div class="md-resource-meta">${Math.max(0, totalVram - usedVram).toFixed(1)} GB free · ${gpus.length} GPU${gpus.length === 1 ? "" : "s"}</div>
+          </section>
+          <section class="md-resource md-resource-disk">
+            <div class="md-resource-head">
+              <span class="md-resource-title"><i class="fa-solid fa-hard-drive"></i> Disk</span>
+              ${diskPct != null ? `<span class="md-pct-pill ${pctClass(diskPct)}">${diskPct}%</span>` : ""}
+            </div>
+            <div class="md-resource-value">${diskFreeLabel ? escHtml(diskFreeLabel) : "—"}<small> free</small></div>
+            ${diskPct != null ? `<div class="metric-bar"><div class="metric-fill" style="width:${diskPct}%; background:${valColor(diskPct)}"></div></div>` : ""}
+            <div class="md-resource-meta">${diskTotalLabel ? `${escHtml(diskTotalLabel)} total` : "total unknown"}${disk.mount ? ` · ${escHtml(disk.mount)}` : ""}</div>
+          </section>
+        </div>
+        <div class="md-resource-lower">
+          <section class="md-subpanel md-gpu-panel">
+            <div class="md-subpanel-head">
+              <span class="md-subpanel-title"><i class="fa-solid fa-microchip"></i> GPUs</span>
+              <span class="md-subpanel-meta">${gpus.length} device${gpus.length === 1 ? "" : "s"} · ${usedVram.toFixed(1)} / ${totalVram.toFixed(1)} GB (${vramPct}%)</span>
+            </div>
+            <div class="md-gpu-list">${gpuLines}</div>
+          </section>
+          <section class="md-subpanel md-network-panel">
+            <div class="md-subpanel-head">
+              <span class="md-subpanel-title"><i class="fa-solid fa-network-wired"></i> Network</span>
+              <span class="md-transport-badge ${rdmaEnabled ? "is-rdma" : ""}">${rdmaEnabled ? "RDMA" : "TCP"}</span>
+            </div>
+            <div class="md-net-grid">
+              <div class="md-net-item"><span class="md-net-label">IP address</span><span class="md-net-value">${escHtml(net.ip || d.ip || "—")}</span></div>
+              <div class="md-net-item"><span class="md-net-label">MAC address</span><span class="md-net-value md-val-mono">${escHtml(d.mac || net.mac || "—")}</span></div>
+              <div class="md-net-item"><span class="md-net-label">Uplink speed</span><span class="md-net-value">${escHtml(net.speed || "—")}</span></div>
+              <div class="md-net-item md-net-item-wide"><span class="md-net-label">Mode</span><span class="md-net-value">${escHtml(rdmaEnabled ? (rdma.transport || "RDMA") : "TCP only (GGML_RPC_NO_RDMA)")}</span></div>
+              ${rdmaEnabled && rdma.ip ? `<div class="md-net-item"><span class="md-net-label">RoCE IP</span><span class="md-net-value">${escHtml(rdma.ip)}</span></div>` : ""}
+              ${rdmaEnabled && rdma.dev ? `<div class="md-net-item"><span class="md-net-label">Device</span><span class="md-net-value md-val-mono">${escHtml(rdma.dev)}</span></div>` : ""}
+              ${rdmaEnabled && rdma.gid ? `<div class="md-net-item"><span class="md-net-label">GID index</span><span class="md-net-value">${escHtml(rdma.gid)}</span></div>` : ""}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+    <div class="md-tab-panel" id="md-panel-system" data-md-panel="system" role="tabpanel" aria-labelledby="md-tab-system" ${activeTab === "system" ? "" : "hidden"}>
+      <div class="md-card md-card-system">
+        <h4><i class="fa-solid fa-server"></i> System <span class="md-card-hint">host &amp; runtime</span></h4>
+        ${kv("OS", osLabel)}
+        ${d.board ? kv("Board", d.board) : ""}
+        ${kv("Arch", d.arch, "md-val-mono")}
+        ${kv("Kernel", d.kernel, "md-val-mono")}
+        ${kv("CPU", d.cpu_model)}
+        ${kv("Cores", s.cores)}
+        ${kv("Uptime", d.uptime)}
+        ${kv("Connection", conn)}
+        ${kv("llama.cpp", d.llama_version, "md-val-mono")}
+        ${kv("llama bin", d.llama_bin, "md-val-mono")}
+        <div class="md-row md-row-action"><span class="md-key">update</span>
+          <span class="md-val">
+            <button class="small" id="md-update-llamacpp" data-mid="${escHtml(d.name)}">Update llama.cpp</button>
+            <span class="hint" id="md-update-latest"></span>
+          </span>
+        </div>
+      </div>
+    </div>`;
+  mdUpdateBadge(d);   // version badge needs the latest tag — async fill
+}
+
+/* ---- per-machine llama.cpp update (machine detail) ----
+   Badge: current llama_version build vs newest upstream release; the
+   button runs a polled background job that stops the machine's llama
+   processes first (Windows locks running exes), installs the newest
+   prebuilt, and resurrects llama-swap when the machine hosts it. */
+let _llamaLatestCache = { t: 0, v: null };
+function _llamaLatest() {
+  const now = Date.now();
+  if (_llamaLatestCache.v && now - _llamaLatestCache.t < 300000)
+    return Promise.resolve(_llamaLatestCache.v);
+  return api("GET", "/api/llama-cpp-latest").then(r => {
+    _llamaLatestCache = { t: now, v: r };
+    return r;
+  });
+}
+function mdUpdateBadge(d) {
+  const el = $("#md-update-latest");
+  const btn = $("#md-update-llamacpp");
+  if (!el || !btn || btn.dataset.mid !== d.name) return;
+  el.textContent = "";
+  btn.disabled = false;
+  btn.textContent = "Update llama.cpp";
+  _llamaLatest().then(latest => {
+    if (btn.dataset.mid !== d.name) return;    // modal re-rendered meanwhile
+    if (latest.latest_build == null) {
+      el.textContent = latest.detail ? "latest unknown" : "";
+      return;
+    }
+    const cur = String(d.llama_version || "").match(/build\s+(\d+)/);
+    const curN = cur ? parseInt(cur[1], 10) : null;
+    if (curN == null) { el.textContent = `latest: ${latest.latest}`; return; }
+    if (curN >= latest.latest_build) {
+      el.textContent = `up to date (${latest.latest})`;
+      btn.disabled = true;
+    } else {
+      el.innerHTML = `${curN} → ${latest.latest_build} <span class="status-warn">update available</span>`;
+    }
+  }).catch(() => { /* GitHub hiccup: badge stays empty, button still works */ });
+}
+/* Shared poll loop for the per-machine llama.cpp update job. setState
+   receives "stopping"/"installing" as the job progresses; resolves with
+   the finished job (state "done" or "failed"). Used by both the machine
+   grid's inline Update button and the detail modal's. */
+async function runLlamaCppUpdate(mid, setState = () => {}, force = false) {
+  const q = force ? "?force=true" : "";
+  const start = await api("POST", `/api/machines/${encodeURIComponent(mid)}/update-llama-cpp${q}`);
+  let job = { state: "stopping", log: [] };
+  for (;;) {
+    job = await api("GET", start.status_url);
+    if (["stopping", "installing", "updating"].includes(job.state)) {
+      setState(job.state, job);
+      await new Promise(r => setTimeout(r, 2000));
+    } else {
+      return job;
+    }
+  }
+}
+on("#machine-detail-body", "click", async (e) => {
+  const btn = e.target.closest("#md-update-llamacpp");
+  if (!btn) return;
+  const mid = btn.dataset.mid;
+  const hint = $("#md-update-latest");
+  if (!mid) return;
+  if (!await uiConfirm(`Update llama.cpp on ${mid}?\n\nSource builds are rebuilt in place (custom flags kept, running models keep serving); prebuilt installs stop that machine's llama processes first. Continue?`)) return;
+  btn.disabled = true;
+  try {
+    const job = await runLlamaCppUpdate(mid, (state, j) => {
+      btn.textContent = state === "stopping" ? "Stopping processes…"
+        : state === "installing" ? "Downloading & installing…"
+        : state === "updating" ? "Rebuilding from source…" : btn.textContent;
+      if (hint) hint.textContent = (j.log || []).length
+        ? String(j.log[j.log.length - 1]).slice(0, 90) : "";
+    });
+    if (job.state === "done") {
+      btn.textContent = "Updated";
+      toast(`llama.cpp updated on ${mid}`, "ok");
+      setTimeout(() => openMachineDetail(mid), 1200);  // repaint version row
+    } else {
+      btn.textContent = "Update failed";
+      if (hint) hint.innerHTML = `<span class="status-bad">${escHtml((job.result && job.result.detail) || "failed")}</span>`;
+      toast(`llama.cpp update failed on ${mid}`, "bad");
+      btn.disabled = false;
+    }
+  } catch (err) {
+    btn.textContent = "Update llama.cpp";
+    btn.disabled = false;
+    if (hint) hint.innerHTML = `<span class="status-bad">${escHtml(err.message)}</span>`;
+    toast(err.message, "bad");
+  }
+});
+on("#machine-detail-body", "click", (e) => {
+  const tab = e.target.closest("[data-md-tab]");
+  if (!tab) return;
+  _mdActiveTab = tab.dataset.mdTab || "resources";
+  document.querySelectorAll("#machine-detail-body [data-md-tab]").forEach((b) => {
+    const on = b === tab;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  document.querySelectorAll("#machine-detail-body [data-md-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.mdPanel !== _mdActiveTab;
+  });
+});
+on("#machine-detail-backdrop", "click", closeMachineDetail);
+on("#machine-detail-close", "click", closeMachineDetail);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#machine-detail-modal")?.classList.contains("hidden")) closeMachineDetail();
+});
+
+/* Reserve the same GPU-area height across a group: at least 3 rows, or
+   the tallest machine's GPU count. Metrics then line up across all cards. */
+function applyGpuAreaHeight(grid) {
+  if (!grid) return;
+  const cards = [...grid.querySelectorAll(".machine-status-card")];
+  if (!cards.length) return;
+  const counts = cards.map(c =>
+    c.querySelectorAll(".gpu-table tbody tr").length);
+  const maxRows = Math.max(3, ...counts);
+  const table = grid.querySelector(".gpu-table");
+  const rowH = table?.tBodies?.[0]?.rows?.[0]?.offsetHeight || 24;
+  const headH = table?.tHead?.offsetHeight || (table ? 24 : 0);
+  grid.style.setProperty("--gpu-area-h", `${headH + rowH * maxRows}px`);
+}
+
+function renderGroupedStats(machines, groups) {
+  const byName = Object.fromEntries(machines.map(m => [m.name, m]));
+  const claimed = new Set();
+  const container = $("#status-grid");
+  const frag = document.createDocumentFragment();
+  for (const g of groups || []) {
+    const members = (g.machines || []).map(n => byName[n]).filter(Boolean);
+    (g.machines || []).forEach(n => claimed.add(n));
+    const onlineCount = members.filter(m => m.status === "online").length;
+    const totVram = members.reduce((a, m) => a + (m.gpus || []).reduce((x, gpu) => x + gpu.mem_total_gb, 0), 0);
+    const sub = `${onlineCount}/${members.length} online · ${totVram ? totVram.toFixed(0) + " GB VRAM · " : ""}${g.description || ""}`;
+    const { sec, archBody } = makeArchSection(container, "dash:" + g.name, g.name, members.length);
+    const grid = document.createElement("div");
+    grid.className = "grid group-members";
+    grid.innerHTML = members.map(statCardHTML).join("");
+    applyGpuAreaHeight(grid);
+    archBody.appendChild(grid);
+    // append the online/sub line under the header
+    const subEl = document.createElement("div");
+    subEl.className = "group-card-sub";
+    subEl.textContent = sub;
+    sec.querySelector(".arch-header").appendChild(subEl);
+    frag.appendChild(sec);
+  }
+  const rest = machines.filter(m => !claimed.has(m.name));
+  if (rest.length) {
+    const sub = `${rest.filter(m => m.status === "online").length}/${rest.length} online`;
+    const { sec, archBody } = makeArchSection(container, "dash:Ungrouped", "Ungrouped", rest.length);
+    const grid = document.createElement("div");
+    grid.className = "grid group-members";
+    grid.innerHTML = rest.map(statCardHTML).join("");
+    applyGpuAreaHeight(grid);
+    archBody.appendChild(grid);
+    const subEl = document.createElement("div");
+    subEl.className = "group-card-sub";
+    subEl.textContent = sub;
+    sec.querySelector(".arch-header").appendChild(subEl);
+    frag.appendChild(sec);
+  }
+  return frag;
+}
+
+function loadingSpinner(label) {
+  return `<div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i><span>${escHtml(label || "Loading…")}</span></div>`;
+}
+
+// dashboard card click -> detail modal (delegated so it survives re-renders)
+on("#status-grid", "click", (e) => {
+  const card = e.target.closest(".machine-status-card");
+  if (card && card.dataset.machine) openMachineDetail(card.dataset.machine);
+});
+
+let _loadStatusInFlight = false;
+// last-good /api/stats payload: on the FIRST paint of a session (or after a
+// failed poll) we render from this cache instantly, then swap in fresh
+// data when the fetch lands — exactly what the overview totals already do.
+let _lastStats = null;
+try {
+  const raw = sessionStorage.getItem("last-stats");
+  if (raw) _lastStats = JSON.parse(raw);
+} catch (_) { /* corrupt: cold start */ }
+let _lastGroups = null;
+try {
+  const raw = sessionStorage.getItem("last-groups");
+  if (raw) _lastGroups = JSON.parse(raw);
+} catch (_) { /* corrupt: treat as cold start */ }
+
+async function loadStatus() {
+  if (_loadStatusInFlight) return; // never pile up overlapping polls
+  _loadStatusInFlight = true;
+  try {
+    await _loadStatusInner();
+  } finally {
+    _loadStatusInFlight = false;
+  }
+}
+
+function _paintStats(r, groups) {
+  const totals = r.totals;
+  $("#machine-count").textContent = r.data.length;
+  _paintTotals(totals);
+  const grid = $("#status-grid");
+  grid.innerHTML = "";
+  grid.appendChild(renderGroupedStats(r.data, groups || []));
+}
+
+function _paintMetricCard(cardId, pct, state) {
+  const card = $(`#${cardId}`);
+  if (!card) return;
+  card.dataset.state = state;
+  card.style.setProperty("--pct", String(Math.max(0, Math.min(100, Number(pct) || 0))));
+}
+
+function _paintTotals(totals) {
+  if (!totals) return;
+  for (const k of ["vram", "ram"]) {
+    const t = totals[k];
+    if (!t) continue;
+    $(`#ov-${k}-used`).textContent = `${t.used} GB`;
+    $(`#ov-${k}-total`).textContent = `${t.total} GB`;
+    $(`#ov-${k}-pct`).textContent = `${t.pct}%`;
+    const bar = $(`#ov-${k}-bar`);
+    const newWidth = `${Math.min(t.pct, 100)}%`;
+    const newColor = barColor(t.pct);
+    _paintMetricCard(`ov-card-${k}`, t.pct, newColor);
+    const meta = $(`#ov-${k}-meta`);
+    if (meta) {
+      const free = Math.max(0, Number(t.total) - Number(t.used));
+      meta.textContent = Number.isFinite(free) ? `${free.toFixed(1)} GB free` : "pooled";
+    }
+    // update color class without touching 'bar' base class
+    bar.classList.remove('green', 'yellow', 'red');
+    bar.classList.add(newColor);
+    // set width after class change to avoid transition fighting
+    bar.style.width = newWidth;
+  }
+  $("#ov-cpu-pct").textContent = `${totals.cpu.pct}%`;
+  $("#ov-cpu-sub").textContent = `${totals.cpu.busy} / ${totals.cpu.total} cores`;
+  _paintMetricCard("ov-card-cpu", totals.cpu.pct, barColor(totals.cpu.pct));
+  const cpuMeta = $("#ov-cpu-meta");
+  if (cpuMeta) {
+    const idle = Math.max(0, Number(totals.cpu.total) - Number(totals.cpu.busy));
+    cpuMeta.textContent = Number.isFinite(idle) ? `${idle.toFixed(1)} idle` : "cluster load";
+  }
+  const cpuBar = $("#ov-cpu-bar");
+  const cpuWidth = `${Math.min(totals.cpu.pct, 100)}%`;
+  const cpuColor = barColor(totals.cpu.pct);
+  cpuBar.classList.remove('green', 'yellow', 'red');
+  cpuBar.classList.add(cpuColor);
+  cpuBar.style.width = cpuWidth;
+}
+
+// per-card in-place refresh from the NDJSON stream: replace the one
+// card's markup, keeping it inside its group section. Nothing else
+// repaints — a slow host can't delay other cards' updates.
+let _paintedGrouping = null;
+function _upsertMachineCard(m) {
+  // keep the streamed machine in the local cache for fallback/repaint
+  if (!_streamedData[m.name] || JSON.stringify(_streamedData[m.name]) !== JSON.stringify(m))
+    _streamedData[m.name] = m;
+  const grid = $("#status-grid");
+  if (!grid) return;
+  const old = grid.querySelector(`.machine-status-card[data-machine="${CSS.escape(m.name)}"]`);
+  if (!old) {
+    // Grouping not painted yet, or the first streamed card: paint the whole
+    // board from what the stream has delivered so far.
+    if (_lastGroups !== null) {
+      _paintedGrouping = (_lastGroups || []).map(g => g.name).join(",");
+      _paintStats({ data: _streamedCards(),
+                    totals: _lastStats ? _lastStats.totals : null }, _lastGroups);
+    }
+    return;
+  }
+  const tmp = document.createElement("div");
+  tmp.innerHTML = statCardHTML(m);
+  const fresh = tmp.firstElementChild;
+  // bar animation: fresh nodes start at width 0 (or the OLD card's width)
+  // and glide to the new value — otherwise every poll is a jump-cut.
+  // Copy each old fill's width+color onto the fresh node, force a reflow
+  // so the browser registers the starting state, THEN apply the new
+  // widths. Works for metric bars, mini GPU bars, and the detail card's
+  // cpu-core bars alike (any .metric-fill/.mini-fill/.cpu-core-fill).
+  const oldFills = old.querySelectorAll(".metric-fill, .mini-fill, .cpu-core-fill");
+  const freshFills = fresh.querySelectorAll(".metric-fill, .mini-fill, .cpu-core-fill");
+  if (oldFills.length && oldFills.length === freshFills.length) {
+    for (let i = 0; i < oldFills.length; i++) {
+      freshFills[i].style.width = oldFills[i].style.width;
+      freshFills[i].style.background = oldFills[i].style.background;
+    }
+  }
+  old.replaceWith(fresh);
+  const groupGrid = fresh.closest(".grid.group-members");
+  if (groupGrid) requestAnimationFrame(() => applyGpuAreaHeight(groupGrid));
+  // next frame: glide to the new values (transition triggers on change)
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const vals = cardBarValues(m);
+    const fills = fresh.querySelectorAll(".metric-fill, .mini-fill, .cpu-core-fill");
+    fills.forEach((f, i) => {
+      const v = vals[i];
+      if (!v) return;
+      f.style.width = `${Math.min(v.pct, 100)}%`;
+      f.style.background = v.color;
+    });
+  }));
+}
+// bar values in the same order the fills appear in statCardHTML.
+// statCardHTML's GPU table has NO mini-bars (values-only cells), so this
+// must list ONLY the three .metric-fill bars: CPU, RAM, VRAM. Pushing
+// per-GPU values here shifted them onto CPU/RAM/VRAM fills — the card
+// briefly rendered 0%-width bars after every stream upsert.
+function cardBarValues(m) {
+  const gpus = m.gpus || [];
+  const vals = [];
+  const usedVram = gpus.reduce((a, g) => a + g.mem_used_gb, 0);
+  const totalVram = gpus.reduce((a, g) => a + g.mem_total_gb, 0);
+  const vramPct = totalVram ? Math.round(usedVram / totalVram * 100) : 0;
+  const ramPct = m.ram_total_gb ? Math.round(m.ram_used_gb / m.ram_total_gb * 100) : 0;
+  vals.push({ pct: m.cpu_pct || 0, color: valColor(m.cpu_pct) });
+  vals.push({ pct: ramPct, color: valColor(ramPct) });
+  vals.push({ pct: vramPct, color: valColor(vramPct) });
+  return vals;
+}
+const _streamedData = {};
+function _streamedCards() {
+  return Object.values(_streamedData);
+}
+
+async function _loadStatusInner() {
+  // Only run while the dashboard is the visible page.
+  if (document.hidden || !document.querySelector("#tab-dashboard.active")) return;
+  // Connection capability probes are cosmetic; never block the board.
+  refreshConnectionCaps().catch(() => {});
+  _firstPaint();
+  await _refreshGroups();
+  _ensureStatsStream();
+  await _refreshSwapMeta();
+}
+
+// Paint the last-good board from the session cache instantly (no spinner
+// flash) before the live stream delivers fresh cards.
+function _firstPaint() {
+  const grid = $("#status-grid");
+  if (!grid) return;
+  if (grid.querySelector(".arch-section, .machine-status-card")) return;
+  if (_lastStats && _lastGroups !== null) {
+    _paintedGrouping = (_lastGroups || []).map(g => g.name).join(",");
+    _paintStats(_lastStats, _lastGroups);
+  } else {
+    grid.innerHTML = loadingSpinner("Loading cluster status…");
+  }
+}
+
+// Grouping changes rarely; fetch and repaint only when it actually differs.
+async function _refreshGroups() {
+  const groups = await api("GET", "/api/groups").catch(() => null);
+  if (groups === null) return;
+  _lastGroups = groups;
+  try { sessionStorage.setItem("last-groups", JSON.stringify(groups)); } catch (_) {}
+  const wanted = (groups || []).map(g => g.name).join(",");
+  const grid = $("#status-grid");
+  const hasCards = !!grid?.querySelector(".arch-section, .machine-status-card");
+  if (wanted !== _paintedGrouping || !hasCards) {
+    _paintedGrouping = wanted;
+    const data = _streamedCards();
+    if (data.length || _lastStats) {
+      _paintStats({ data: data.length ? data : _lastStats.data,
+                    totals: _lastStats ? _lastStats.totals : null }, groups);
+    }
+  }
+}
+
+// Swap pill + loaded banner move much more slowly than hardware; keep them
+// off the live card path.
+async function _refreshSwapMeta() {
+  try {
+    const s = await api("GET", API_SWAP_STATUS);
+    const pill = $("#swap-pill");
+    if (pill) pill.innerHTML = `<span class="status-dot ${s.running ? "on" : "off"}"></span> swap: ${s.running ? `up (${s.host}:${s.port})` : "down"}`;
+  } catch (e) { /* keep last state */ }
+  try {
+    const l = await api("GET", "/api/swap/loaded");
+    renderLoadedBanner($("#ov-loaded-model"), l);
+  } catch (e) { /* keep last state */ }
+}
+
+/* Loaded-model banner: one chip per model, wrapped left->right then down.
+   5 rows max; anything below is folded into a measured "+N more" that
+   expands the banner in place (no internal scroll). */
+let _loadedBannerExpanded = false;
+let _loadedMeasure = null;
+let _loadedResizeHooked = false;
+
+function renderLoadedBanner(banner, l) {
+  if (!banner) return;
+  _loadedMeasure = null;
+  if (!(l && l.loaded && l.loaded.length)) {
+    _loadedBannerExpanded = false;
+    if (l && l.running) {
+      banner.className = "loaded-model-banner idle";
+      banner.innerHTML = '<i class="fa-solid fa-cube banner-icon"></i> no model loaded';
+    } else {
+      banner.className = "loaded-model-banner down";
+      banner.innerHTML = '<i class="fa-solid fa-cube banner-icon"></i> llama-swap down';
+    }
+    return;
+  }
+
+  banner.className = "loaded-model-banner";
+  banner.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "loaded-head";
+  const status = document.createElement("span");
+  const n = l.loaded.length;
+  status.textContent = `▶ ${n} model${n === 1 ? "" : "s"} loaded`;
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "loaded-more";
+  more.hidden = true;
+  head.append(status, more);
+
+  const chips = document.createElement("div");
+  chips.className = "loaded-chips";
+  for (const id of l.loaded) {
+    const chip = document.createElement("span");
+    chip.className = "loaded-chip";
+    chip.textContent = id;
+    chip.title = id;
+    chips.appendChild(chip);
+  }
+  banner.append(head, chips);
+
+  if (!_loadedResizeHooked) {
+    _loadedResizeHooked = true;
+    window.addEventListener("resize", () => { if (_loadedMeasure) _loadedMeasure(); });
+  }
+
+  const MAX_ROWS = 5;
+  const measure = () => {
+    if (!banner.isConnected || !chips.isConnected) return;
+    const chip = chips.firstElementChild;
+    if (!chip) return;
+    const cs = getComputedStyle(chips);
+    const gap = parseFloat(cs.rowGap || cs.gap || "6") || 6;
+    const rowH = chip.offsetHeight || 24;
+    const tops = [...new Set([...chips.children].map(c => c.offsetTop))]
+      .sort((a, b) => a - b);
+    const overflow = tops.length > MAX_ROWS;
+    more.hidden = !overflow;
+    if (!overflow) {
+      _loadedBannerExpanded = false;
+      chips.style.maxHeight = "none";
+      more.textContent = "";
+      more.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (_loadedBannerExpanded) {
+      chips.style.maxHeight = "none";
+      more.textContent = "Show less";
+      more.setAttribute("aria-expanded", "true");
+      return;
+    }
+    const cutoff = tops[MAX_ROWS];
+    const hidden = [...chips.children].filter(c => c.offsetTop >= cutoff).length;
+    more.textContent = `+${hidden} more`;
+    more.setAttribute("aria-expanded", "false");
+    chips.style.maxHeight = `${(rowH * MAX_ROWS) + (gap * (MAX_ROWS - 1))}px`;
+  };
+  _loadedMeasure = measure;
+  more.onclick = () => {
+    _loadedBannerExpanded = !_loadedBannerExpanded;
+    measure();
+  };
+  requestAnimationFrame(measure);
+}
+
+let statsTimer = null;
+let _groupsTimer = null;
+let _statsAbort = null;
+let _statsStreamActive = false;
+let _statsReconnectTimer = null;
+function _dashboardActive() {
+  return !document.hidden && !!document.querySelector("#tab-dashboard.active");
+}
+
+// Persistent live stream: the server pushes each machine as its background
+// collection lands, so the board stays live without re-running a full
+// collection every poll. Blank keepalive lines are ignored.
+function _ensureStatsStream() {
+  if (!_dashboardActive() || _statsStreamActive) return;
+  _statsStreamActive = true;
+  _statsStreamRun();
+}
+
+async function _statsStreamRun() {
+  if (!_dashboardActive()) { _statsStreamActive = false; return; }
+  _statsAbort = new AbortController();
+  const signal = _statsAbort.signal;
+  try {
+    const resp = await fetch(API_STATS + "/stream", { signal });
+    if (!resp.ok || !resp.body) throw new Error("stream unavailable");
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!_dashboardActive()) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.totals) {
+          _paintTotals(ev.totals);
+          _lastStats = { data: _streamedCards(), totals: ev.totals };
+          try { sessionStorage.setItem("last-stats", JSON.stringify(_lastStats)); } catch (_) {}
+          const mc = $("#machine-count");
+          if (mc) mc.textContent = _streamedCards().length;
+          continue;
+        }
+        if (ev.name) _upsertMachineCard(ev);
+      }
+    }
+  } catch (e) {
+    if (signal.aborted) return;
+  }
+  if (signal.aborted) return;
+  if (_dashboardActive()) {
+    // Reconnect with a little jitter; never busy-loop.
+    _statsStreamActive = true;
+    _statsReconnectTimer = setTimeout(() => {
+      if (_dashboardActive()) _statsStreamRun();
+      else _statsStreamActive = false;
+    }, Math.min(8000, 700 + Math.random() * 800));
+  } else {
+    _statsStreamActive = false;
+  }
+}
+
+function _stopStatsStream() {
+  _statsStreamActive = false;
+  clearTimeout(_statsReconnectTimer);
+  _statsReconnectTimer = null;
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = null;
+}
+
+function startAutoRefresh() {
+  clearInterval(statsTimer);
+  statsTimer = null;
+  clearInterval(_groupsTimer);
+  _groupsTimer = null;
+  if (!_dashboardActive()) return;
+  // Instant cache paint + live stream; slow metadata on its own timers so
+  // the cards never wait on swap/grouping requests.
+  loadStatus();
+  _groupsTimer = setInterval(() => { if (_dashboardActive()) _refreshGroups(); }, 15000);
+  statsTimer = setInterval(() => { if (_dashboardActive()) _refreshSwapMeta(); }, 5000);
+  loadReadiness();
+}
+function stopAutoRefresh() {
+  clearInterval(statsTimer);
+  statsTimer = null;
+  clearInterval(_groupsTimer);
+  _groupsTimer = null;
+  _stopStatsStream();
+}
+// Pause polling/streams while the page is hidden or off their tab. Background
+// tabs otherwise kept rebuilding DOM and holding log/sched WebSockets forever.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopAutoRefresh();
+    logsDisconnect();
+    faultDisconnect();
+    stopVizActivityPolling();
+    stopFlowVisualizer();
+    smStop();
+    perfStop();
+    clearInterval(_userTimer);
+    _userTimer = null;
+  } else {
+    initFaultWatch();
+    if (_dashboardActive()) startAutoRefresh();
+    if ($("#tab-logs")?.classList.contains("active")) logsConnect();
+    if ($("#tab-visualizer")?.classList.contains("active")) initFlowVisualizer();
+    if ($("#tab-addons-rag")?.classList.contains("active") &&
+        document.getElementById("memory-viz-canvas")?._vizRaf)
+      startVizActivityPolling();
+    if ($("#tab-swapmetrics")?.classList.contains("active")) smStart();
+    if ($("#tab-perf")?.classList.contains("active")) perfStart();
+    if ($("#tab-user")?.classList.contains("active")) {
+      loadUser();
+      clearInterval(_userTimer);
+      _userTimer = setInterval(_userRefreshVisible, 10000);
+    }
+  }
+});
+function dashStatus(msg) {
+  console.log("[ui]", msg);
+  const el = $("#dash-action-status");
+  if (el) el.textContent = msg;
+}
+function armed(btn, label) {
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = "1";
+    btn.textContent = "Sure?";
+    dashStatus(`${label}: click again to confirm`);
+    setTimeout(() => {
+      delete btn.dataset.armed;
+      if (!btn.disabled) btn.textContent = label;
+    }, 6000);
+    return false;
+  }
+  delete btn.dataset.armed;
+  return true;
+}
+
+on("#stop-swap", "click", async (e) => {
+  const btn = e.currentTarget;
+  dashStatus("stop-all clicked");
+  if (!armed(btn, "Stop All")) return;
+  btn.disabled = true; btn.textContent = "evicting…";
+  dashStatus("stopping llama-swap + all RPC…");
+  try {
+    const r = await api("POST", "/api/swap/stop", {});
+    dashStatus(`swap stop response: ${JSON.stringify(r)}`);
+    let msg = `${r.host}: ${r.stopped ? "stopped" : "STILL RUNNING"}`;
+    try {
+      const q = await api("POST", "/api/rpc/stop-all");
+      dashStatus(`rpc stop-all response: ${JSON.stringify(q)}`);
+      const failed = q.filter(x => !x.killed).map(x => x.machine);
+      msg += failed.length
+        ? ` || rpc FAILED on: ${failed.join(", ")}`
+        : ` || rpc: ${q.map(x => `${x.machine}: cleared`).join(" | ")}`;
+    } catch (e2) { msg += ` || rpc stop failed: ${e2.message}`; }
+    dashStatus(msg);
+  } catch (err) {
+    console.error("[ui] stop-all failed:", err);
+    dashStatus(`Stop All failed: ${err.message}`);
+  }
+  btn.disabled = false; btn.textContent = "Stop All";
+  loadStatus();
+});
+
+on("#restart-app", "click", async (e) => {
+  const btn = e.currentTarget;
+  _farmDiag("restart_click", { armed: true });
+  dashStatus("restart-app clicked");
+  if (!armed(btn, "Restart App")) return;
+  btn.disabled = true; btn.textContent = "restarting…";
+  dashStatus("stopping llama-swap + RPC, restarting web app…");
+  // Cover the UI immediately: otherwise the page sits frozen for the few
+  // seconds between the click and the first failed request.
+  _farmShowReconnect({
+    restarting: true,
+    title: "Restarting Llama RPC Farm…",
+    msg: "Restarting the farm — llama-swap and RPC come back with it.",
+  });
+  try {
+    const r = await api("POST", "/api/restart", {});
+    dashStatus(r.message || "restarting…");
+    _farmDiag("restart_response", { status: r.status || "", message: r.message || "" });
+    if (r && r.status === "already_restarting") {
+      // Another restart is in progress. If the app is still healthy after
+      // 45s, that lock was stale: drop the overlay instead of waiting forever.
+      setTimeout(() => {
+        fetch("/health?t=" + Date.now(), { cache: "no-store" })
+          .then((x) => x.json().catch(() => ({})))
+          .then((d) => {
+            if (d && d.ready) {
+              _farmHideReconnect();
+              btn.disabled = false; btn.textContent = "Restart App";
+              dashStatus("A restart was already in progress; app is up.");
+            }
+          }).catch(() => {});
+      }, 45000);
+    }
+  } catch (err) {
+    console.error("[ui] restart-app failed:", err);
+    // A network error means the app is already going down — the overlay will
+    // bring it back. Anything else is a real failure: restore the button.
+    if (!_isNetworkError(err)) {
+      _farmHideReconnect();
+      btn.disabled = false; btn.textContent = "Restart App";
+      dashStatus(`Restart failed: ${err.message}`);
+    }
+  }
+});
+
+on("#start-all", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true; btn.dataset.busy = "1"; btn.textContent = "starting…";
+  dashStatus("starting RPC on all machines + llama-swap (takes a minute+)…");
+  try {
+    const r = await api("POST", "/api/start-all");
+    dashStatus(`start-all raw: ${JSON.stringify(r)}`);
+    const rpcPart = (r.rpc || [])
+      .map(x => `${x.machine}: ${x.running ? `up (:${x.port})` : "DOWN"}`)
+      .join(" | ");
+    const sw = r.swap || {};
+    dashStatus(`rpc: ${rpcPart} || swap: `
+      + (sw.failed ? `FAILED (${sw.error || "see Launch tab"})`
+                   : `live on :${sw.port} (${sw.host})`));
+  } catch (err) {
+    console.error("[ui] start-all failed:", err);
+    dashStatus(`Start All failed: ${err.message}`);
+  }
+  // While the daemon is up the button stays disabled (re-launch would pile
+  // up another instance) — sync from live status, not from intent.
+  delete btn.dataset.busy;
+  btn.textContent = "Start All";
+  try {
+    const st = await api("GET", API_SWAP_STATUS);
+    syncStartAll(st);
+    if (!st.running) { btn.disabled = false; }
+    else btn.textContent = "Start All";
+  } catch (_) { btn.disabled = false; }
+  loadStatus();
+});
+
+/* ---------------- machines ---------------- */
+const EMPTY_MACHINE = { name: "", ip: "", username: "", password: "", port: 1, transport: "agent", agent_port: 8198, agent_token: "", role: "peer", os: "linux", rpc_port: 50052, gpu: "", llama_bin: "", model_dir: "", rdma: false, rdma_ip: "", rdma_dev: "", rdma_gid: "", rdma_cm: false };
+
+async function defaultLlamaBin() {
+  const s = await getAppSettings();
+  return s.llama_bin || "~/llama.cpp/build/bin";
+}
+
+function syncTransportFields() {
+  // Agent-only: legacy login fields are retired. Keep the hidden inputs
+  // for payload compatibility but never show or require them.
+  for (const id of ["m-username-label", "m-password-label", "m-port-label"]) {
+    const el = $("#" + id);
+    if (el) el.style.display = "none";
+  }
+  for (const id of ["m-agent-port-label", "m-agent-token-label", "m-pairing-code-label"]) {
+    const el = $("#" + id);
+    if (el) el.style.display = "";
+  }
+  const user = $("#m-username");
+  if (user) user.required = false;
+  const tr = $("#m-transport");
+  if (tr) tr.value = "agent";
+}
+
+function syncRoleFields() {
+  const master = ($("#m-role")?.value || "peer") === "master";
+  for (const id of ["m-agent-port-label", "m-agent-token-label", "m-pairing-code-label"]) {
+    const el = $("#" + id);
+    if (el) el.style.display = master ? "none" : "";
+  }
+}
+
+function syncRdmaFields() {
+  const on = Boolean($("#m-rdma")?.checked);
+  const box = $("#m-rdma-options");
+  if (box) box.hidden = !on;
+  const toggle = $("#m-rdma-toggle");
+  if (toggle) toggle.setAttribute("aria-pressed", on ? "true" : "false");
+  const label = $("#m-rdma-label");
+  if (label) label.textContent = on ? "RDMA on" : "RDMA off";
+  for (const id of ["m-rdma-ip", "m-rdma-dev", "m-rdma-gid", "m-rdma-cm"]) {
+    const el = $("#" + id);
+    if (el) el.disabled = !on;
+  }
+}
+
+function machineFormLoad(m, isEdit) {
+  // isEdit=true only when opening a SAVED machine via Edit. Discovery fills
+  // (discoveredFill) also carry a suggested name but are still a new machine —
+  // conflating the two hid the wizard on step 3 (the reported bug).
+  // Resets the edit-wizard override; callers that need it set it afterwards.
+  wizForceWizard = false;
+  const editing = isEdit ?? Boolean(m.name);
+  $("#machine-original-name").value = editing ? (m.name || "") : "";
+  $("#m-name").value = m.name || "";
+  $("#m-ip").value = m.ip || "";
+  $("#m-username").value = "";
+  $("#m-password").value = "";
+  $("#m-agent-token").value = ""; // write-only: stored in the vault
+  const pc = $("#m-pairing-code");
+  if (pc) pc.value = "";          // one-time; never stored
+  const atHint = $("#m-agent-token-hint");
+  if (atHint) atHint.textContent = (editing && m.agent_token_set)
+    ? "Token saved in vault — leave blank to keep, type to replace."
+    : (editing ? "No agent token saved — type one to set it." : "Stored encrypted in the vault, never YAML.");
+  const pwHint = $("#m-password-hint");
+  if (pwHint) pwHint.textContent = (editing && m.password_set)
+    ? "Password saved in vault — leave blank to keep, type to replace."
+    : (editing ? "No password saved — type one to set it." : "Stored encrypted in the vault (.env).");
+  $("#m-port").value = 1;
+  $("#m-transport").value = "agent";
+  $("#m-agent-port").value = m.agent_port ?? 8198;
+  syncTransportFields();
+  $("#m-role").value = m.role || "peer";
+  syncRoleFields();
+  $("#m-os").value = m.os || "linux";
+  $("#m-gpu-vendor").value = m.gpu_vendor || "nvidia";
+  $("#m-rpc-port").value = m.rpc_port ?? 50052;
+  $("#m-gpu").value = m.gpu || "";
+  $("#m-ram").value = m.ram_total_gb || "";
+  $("#m-llama-bin").value = m.llama_bin || "";
+  $("#m-model-dir").value = m.model_dir || "";
+  // hint shows global default when no override — machine-specific wins when set
+  defaultLlamaBin().then(d => {
+    const hint = $("#m-llama-bin-hint");
+    if (hint) hint.textContent = m.llama_bin ? `override — will use this, not global (${d})` : `empty → inherits global default: ${d}`;
+    if (!m.llama_bin) $("#m-llama-bin").placeholder = d + " (global default)";
+    else $("#m-llama-bin").placeholder = d + " (global)";
+  });
+  const ex = m.expose || {};
+  $("#m-expose-mode").value = ex.mode || "both";
+  $("#m-expose-gpus").value = (ex.gpus || []).join(",");
+  const avail = (m.gpu || "").split(",").filter(Boolean);
+  $("#m-expose-gpus").placeholder = avail.length ? `available: ${avail.join(",")}` : "all (not detected)";
+  $("#m-rdma").checked = Boolean(m.rdma);
+  $("#m-rdma-ip").value = m.rdma_ip || "";
+  $("#m-rdma-dev").value = m.rdma_dev || "";
+  $("#m-rdma-gid").value = m.rdma_gid || "";
+  $("#m-rdma-cm").checked = Boolean(m.rdma_cm);
+  syncRdmaFields();
+  $("#machine-cancel").hidden = !editing;
+  // add mode = 3-step wizard (Scan → Select → Configure), one step at a
+  // time; edit mode skips the wizard and shows Configure directly
+  wizShow(editing ? 3 : 1);
+  if (!editing) {
+    discoverInit();
+  }
+}
+
+/* ---- add-machine wizard: Scan → Select → Configure ---- */
+let wizStep = 1;
+let wizSelection = null;  // ip picked in step 2 (row click or Select →)
+let wizForceWizard = false;  // edit flow: keep wizard chrome visible even with original-name set
+function wizEditing() { return Boolean($("#machine-original-name").value) && !wizForceWizard; }
+function wizShow(n) {
+  wizStep = Math.min(3, Math.max(1, n));
+  const editing = wizEditing();
+  for (const s of [1, 2, 3]) {
+    const el = $("#wiz-step-" + s);
+    if (el) el.hidden = editing ? (s !== 3) : (s !== wizStep);
+  }
+  document.querySelectorAll("#wiz-indicator li").forEach(li => {
+    const s = parseInt(li.dataset.s, 10);
+    li.classList.toggle("active", !editing && s === wizStep);
+    li.classList.toggle("done", !editing && s < wizStep);
+  });
+  $("#wiz-indicator").style.display = editing ? "none" : "";
+  $("#wiz-nav").style.display = editing ? "none" : "";
+  const editBar = $("#machine-edit-actions");
+  if (editBar) editBar.hidden = !editing;
+  $("#wiz-back").disabled = wizStep === 1;
+  // Continue on the last step acts as Save (the separate Save button is retired)
+  $("#wiz-next").hidden = false;
+  $("#wiz-next").textContent = wizStep === 3 ? "Save ✓" : "Continue →";
+  $("#wiz-save").hidden = true;
+  const origName = $("#machine-original-name").value;
+  if (!origName) $("#machine-form-title").textContent = `Add machine — step ${wizStep} of 3`;
+  else if (editing) $("#machine-form-title").textContent = `Edit ${origName}`;
+  else $("#machine-form-title").textContent = `Edit ${origName} — step ${wizStep} of 3`;
+  // fingerprint check every time Configure is reached (new machine: TOFU
+  // notice; known host: shows pinned key + mismatch warning)
+  if (wizStep === 3) showHostFingerprint();
+}
+function wizClearPick() {
+  wizSelection = null;
+  document.querySelectorAll("#d-results tr.wiz-selected").forEach(tr => tr.classList.remove("wiz-selected"));
+  const man = $("#wiz-manual-ip");
+  if (man) man.value = "";
+}
+function wizPickedIp() {
+  if (wizSelection) return wizSelection;
+  const man = ($("#wiz-manual-ip") || {}).value;
+  return (man || "").trim();
+}
+function wizNext() {
+  if (wizEditing()) return;
+  if (wizStep >= 3) { $("#machine-form").requestSubmit(); return; }
+  if (wizStep === 1) { wizShow(2); return; }
+  // step 2 → 3 needs one machine: a selected row or a manual IP
+  // (edit flow with no new pick just keeps the loaded values)
+  const ip = wizPickedIp();
+  if (!ip) {
+    if ($("#machine-original-name").value) { wizShow(3); return; }
+    toast("Select a discovered machine or enter an IP manually", "bad"); return;
+  }
+  const h = DISCOVERED[ip];
+  if (h) { discoveredFill(h); return; }  // fills form + advances to 3
+  $("#m-ip").value = ip;
+  wizShow(3);
+  toast("Verify the details, then Save (Save verifies the peer agent before storing)", "ok");
+}
+on("#m-pair-load", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = "Loading…";
+  try {
+    const r = await api("GET", "/api/onboarding/pairing-command");
+    $("#m-pair-unix").textContent = r.unix || "";
+    $("#m-pair-windows").textContent = r.windows || "";
+    $("#m-pair-box").hidden = false;
+    $("#m-pair-note").textContent = r.note || "";
+    const tokField = $("#m-agent-token");
+    if (tokField && r.token) {
+      tokField.value = r.token;
+      tokField.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  } catch (err) {
+    toast(err.message, "bad");
+  }
+  btn.disabled = false;
+  btn.textContent = "Show pairing command";
+});
+on("#wiz-next", "click", wizNext);
+on("#wiz-back", "click", () => { if (!wizEditing() && wizStep > 1) wizShow(wizStep - 1); });
+on("#wiz-cancel", "click", () => { wizClearPick(); machineFormLoad(EMPTY_MACHINE, false); });
+
+/* ---- peer-agent pre-save check ----
+   On entering Configure for a NEW machine, probe the peer agent and show
+   whether it is reachable before the machine is stored. */
+async function showHostFingerprint() {
+  const box = $("#m-fingerprint");
+  if (!box) return;
+  const ip = $("#m-ip").value.trim();
+  if (!ip) { box.textContent = ""; return; }
+  if (($("#m-role")?.value || "peer") === "master") {
+    box.innerHTML = '<span class="hint"><i class="fa-solid fa-server"></i> Local master — managed directly by the app; no peer agent needed.</span>';
+    return;
+  }
+  const tok = ($("#m-agent-token")?.value || "").trim();
+  const editing = Boolean($("#machine-original-name").value);
+  const tokHint = ($("#m-agent-token-hint")?.textContent || "");
+  const savedToken = editing && /leave blank to keep/i.test(tokHint);
+  if (!tok && !savedToken) {
+    box.innerHTML = '<span class="hint"><i class="fa-solid fa-plug"></i> Agent discovered — enter the pairing code shown on that machine (agent log, or llama-peer-agent-pairing-code.txt in its home folder), or its token. Tokens are never broadcast by discovery.</span>';
+    return;
+  }
+  box.innerHTML = '<span class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking peer agent…</span>';
+  try {
+    const a = await api("POST", API_MACHINES + "/agent-check", {
+      ip,
+      agent_port: parseInt($("#m-agent-port").value, 10) || 8198,
+      agent_token: $("#m-agent-token").value,
+      name: $("#machine-original-name").value || $("#m-name").value.trim(),
+    });
+    box.innerHTML = `<span class="status-ok"><i class="fa-solid fa-plug"></i> Peer agent connected — v${escHtml(a.agent_version || "?")} (protocol ${escHtml(String(a.protocol_version ?? "?"))})</span>`;
+  } catch (e) {
+    box.innerHTML = `<span class="status-bad"><i class="fa-solid fa-plug"></i> Peer agent check failed: ${escHtml(_friendlyError(e))}</span>`;
+  }
+}
+
+function machineFormRead() {
+  return {
+    name: $("#m-name").value.trim(),
+    ip: $("#m-ip").value.trim(),
+    username: "",
+    password: "",
+    port: 1,
+    transport: "agent",
+    agent_port: parseInt($("#m-agent-port").value, 10) || 8198,
+    agent_token: $("#m-agent-token").value,
+    pairing_code: ($("#m-pairing-code")?.value || "").trim(),
+    role: $("#m-role").value,
+    os: $("#m-os").value,
+    gpu_vendor: $("#m-gpu-vendor").value,
+    rpc_port: parseInt($("#m-rpc-port").value, 10),
+    gpu: $("#m-gpu").value.trim(),
+    ram_total_gb: parseFloat($("#m-ram").value) || null,
+    llama_bin: $("#m-llama-bin").value.trim(),
+    model_dir: $("#m-model-dir").value.trim(),
+    expose: {
+      mode: $("#m-expose-mode").value,
+      gpus: $("#m-expose-gpus").value.split(",").map(s => s.trim()).filter(Boolean),
+    },
+    rdma: $("#m-rdma").checked,
+    rdma_ip: $("#m-rdma-ip").value.trim(),
+    rdma_dev: $("#m-rdma-dev").value.trim(),
+    rdma_gid: $("#m-rdma-gid").value.trim(),
+    rdma_cm: $("#m-rdma-cm").checked,
+  };
+}
+
+async function loadMachines(skipCaps = false) {
+  const body = $("#machines-list");
+  if (!skipCaps) await refreshConnectionCaps();
+  if (body && !body.querySelector(".arch-section") && !body.querySelector(".scan-model"))
+    body.innerHTML = loadingSpinner("Loading machines…");
+  const machines = await api("GET", API_MACHINES);
+  if (!machines.length) {
+    body.innerHTML = emptyStateHTML("fa-server", "No machines yet",
+      "Add a machine to pool its GPU/RAM or run models on it.",
+      "Add a machine", "machines-add");
+    return;
+  }
+  let groups = [];
+  try { groups = await api("GET", "/api/groups"); } catch (_) {}
+  let readiness = {};
+  try { readiness = (await fetchReadiness()).machines || {}; } catch (_) {}
+  body.innerHTML = "";
+  // build machine -> groups map
+  const machineGroups = new Map();
+  for (const g of groups) {
+    for (const mn of (g.machines || [])) {
+      if (!machineGroups.has(mn)) machineGroups.set(mn, []);
+      machineGroups.get(mn).push(g.name);
+    }
+  }
+  // group machines by their group membership; ungrouped go in their own section
+  const sections = new Map();  // sectionTitle -> [machines]
+  for (const m of machines) {
+    const gs = machineGroups.get(m.name) || [];
+    if (gs.length) {
+      for (const g of gs) {
+        if (!sections.has(g)) sections.set(g, []);
+        sections.get(g).push(m);
+      }
+    } else {
+      if (!sections.has("Ungrouped")) sections.set("Ungrouped", []);
+      sections.get("Ungrouped").push(m);
+    }
+  }
+  const sortedTitles = Array.from(sections.keys()).sort((a, b) =>
+    a.toLowerCase().localeCompare(b.toLowerCase()));
+  for (const title of sortedTitles) {
+    const secMachines = sections.get(title).sort((a, b) =>
+      (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase()));
+    const { sec, archBody: secBody } = makeArchSection(body, "machines:" + title, title, secMachines.length);
+    for (const m of secMachines) {
+      const tr = document.createElement("div");
+      const rr = readiness[m.name];
+      const needsEngines = !!(rr && (!(rr.llama_cpp || {}).installed
+                                    || !(rr.llama_rpc || {}).installed));
+      const needsSwap = !!(rr && rr.is_swap_host
+                           && !(rr.llama_swap || {}).installed);
+      tr.innerHTML = `
+      <div class="scan-main"><div class="scan-title">${osIcon(m)}${m.name}${m.role === "master" ? ' <span class="badge badge-master">master</span>' : ""}</div>
+        <small>${m.ip} · ${m.role} (${m.os}) · GPUs: ${m.gpu || "-"} · ${exposeHTML(m)} · ${connectionBadge(m)}</small>${readinessBadgeHTML(rr)}
+        ${detectedHTML(m)}</div>
+      <div class="scan-model-actions">
+        <button class="small" data-act="edit">Edit</button>
+        <button class="small" data-act="detect">Detect</button>
+        <button class="small" data-act="engine-action" data-missing="${needsEngines ? "1" : "0"}" title="${needsEngines ? "Install llama.cpp + RPC" : "Reinstall llama.cpp + RPC"}">${needsEngines ? "Install engines" : "Reinstall engines"}</button>
+        <span class="badge" data-engine-kind title="Derived from the installed llama.cpp — informational">…</span>
+        ${needsSwap ? '<button class="small" data-act="install-swap">Install llama-swap</button>' : ""}
+        ${(m.role === "master" || m.is_local) ? '<button type="button" class="badge" data-app-version data-act="app-update" style="border:0;background:var(--accent-dim);color:var(--accent);cursor:pointer;font-family:inherit" title="Update farm app">app …</button>' : ""}
+        ${(m.role === "master" || m.is_local) ? "" : '<button class="small" data-act="agent-update" title="Install or update the peer agent on this machine">Agent ⟳</button>'}
+        <button class="small danger" data-act="delete">Delete</button>
+      </div>`;
+      tr.classList.add("scan-model");
+      tr.dataset.machineName = m.name;
+      if (m.role === "master" || m.is_local) {
+        const appPill = tr.querySelector('[data-app-version]');
+        hydrateAppVersion(appPill);
+        wireAppUpdate(appPill);
+      }
+      const engineBtn = tr.querySelector('[data-act="engine-action"]');
+      if (engineBtn) engineBtn.onclick = async (e) => {
+        const btn = e.currentTarget;
+        const mode = btn.dataset.mode || (btn.dataset.missing === "1" ? "install" : "reinstall");
+        const confirmMsg = mode === "install"
+          ? `Install llama.cpp + RPC on ${m.name} through the peer agent?`
+          : mode === "update"
+            ? `Update llama.cpp on ${m.name}?\n\nSource builds are rebuilt in place (custom flags kept); prebuilt installs stop that machine's llama processes first. Continue?`
+            : `Cleanly reinstall llama.cpp + RPC on ${m.name}?\n\nExisting binaries will be overwritten.`;
+        if (!await uiConfirm(confirmMsg)) return;
+        const prevRaw = parseInt(btn.dataset.build || "", 10);
+        const prevBuild = Number.isFinite(prevRaw) ? prevRaw : null;
+        const expRaw = mode === "update"
+          ? parseInt(btn.dataset.latestBuild || "", 10) : NaN;
+        const expected = Number.isFinite(expRaw) ? expRaw : null;
+        btn.dataset.busy = "1";
+        btn.disabled = true; btn.textContent = mode === "install" ? "Installing…" : mode === "update" ? "Updating…" : "Reinstalling…";
+        try {
+          const job = await runLlamaCppUpdate(m.name, (state) => {
+            btn.textContent = state === "stopping" ? "Stopping…"
+              : state === "installing" ? "Installing…"
+              : state === "updating" ? "Rebuilding…" : btn.textContent;
+          }, mode === "reinstall");
+          if (job.state !== "done") {
+            toast(`${mode} failed on ${m.name}: ${(job.result && job.result.detail) || "failed"}`, "bad");
+            delete btn.dataset.busy;
+            btn.disabled = false;
+            await loadReadiness(true); loadMachines();
+            return;
+          }
+          // Do not allow a second click until the new binary is proven
+          // serving the expected build. Large builds can take minutes.
+          btn.disabled = true;
+          btn.textContent = "Verifying… (up to 30 min)";
+          await waitForEngineVersion(m.name, expected, prevBuild, mode);
+          toast(mode === "install" ? `llama.cpp + RPC installed on ${m.name}`
+                : mode === "update" ? `llama.cpp updated on ${m.name}`
+                : `llama.cpp + RPC reinstalled on ${m.name}`, "ok");
+        } catch (err) {
+          toast(err.message, "bad");
+          delete btn.dataset.busy;
+          btn.disabled = false;
+        }
+        delete btn.dataset.busy;
+        await loadReadiness(true); loadMachines();
+      };
+      const installSwapBtn = tr.querySelector('[data-act="install-swap"]');
+      if (installSwapBtn) installSwapBtn.onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (!await uiConfirm(`Install llama-swap on ${m.name}?`)) return;
+        btn.disabled = true; btn.textContent = "Installing…";
+        try {
+          const r = await api("POST", `/api/install-llama-swap?name=${encodeURIComponent(m.name)}`);
+          toast(r.detail || `llama-swap installed on ${m.name}`, "ok");
+        } catch (err) {
+          toast(`llama-swap install failed: ${err.message}`, "bad");
+        }
+        await loadReadiness(true); loadMachines();
+      };
+      const agentUpdateBtn = tr.querySelector('[data-act="agent-update"]');
+      if (agentUpdateBtn) agentUpdateBtn.onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (!await uiConfirm(`Install/update the peer agent on ${m.name}?\n\nThe agent will be restarted.`)) return;
+        btn.disabled = true;
+        btn.dataset.busy = "1";
+        const old = btn.textContent;
+        btn.textContent = "Updating agent…";
+        try {
+          const r = await api("POST", `/api/machines/${encodeURIComponent(m.name)}/update-agent`);
+          toast(r.skipped ? `${m.name}: ${r.detail || "no peer agent needed"}`
+                          : `${m.name}: peer agent ${r.agent_version || "updated"}`,
+                "ok");
+          loadMachines(true);
+        } catch (err) {
+          toast(`Agent update failed on ${m.name}: ${err.message}`, "bad");
+          delete btn.dataset.busy;
+          btn.disabled = false;
+          btn.textContent = old;
+        }
+      };
+      tr.querySelector('[data-act="detect"]').onclick = async (e) => {
+        const btn = e.target;
+        btn.disabled = true; btn.textContent = "detecting...";
+        try {
+          await api("POST", `/api/machines/${m.name}/detect`);
+          loadMachines();
+        } catch (err) { toast(`detect failed on ${m.name}: ${err.message}`, "bad"); btn.disabled = false; btn.textContent = "Detect"; }
+      };
+      tr.querySelector('[data-act="delete"]').onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (!armed(btn, "Delete")) return;
+        btn.disabled = true;
+        try {
+          await api("DELETE", `/api/machines/${encodeURIComponent(m.name)}`);
+          toast(`Deleted machine ${m.name}`, "ok");
+          loadMachines();
+        } catch (err) { toast(`Delete failed: ${err.message}`, "bad"); btn.disabled = false; btn.textContent = "Delete"; }
+      };
+      tr.querySelector('[data-act="edit"]').onclick = () => {
+        // edit walks the same Scan → Select → Configure wizard, opening at
+        // Select with the saved config loaded; Save PUTs to the original name
+        machineFormLoad(m, true);
+        wizForceWizard = true;
+        wizClearPick();
+        discoverInit();
+        wizShow(2);
+        document.querySelector("#machine-form").scrollIntoView({ behavior: "smooth", block: "start" });
+      };
+      secBody.appendChild(tr);
+      if (engineBtn) engineBtn.dataset.mode = needsEngines ? "install" : "reinstall";
+      fillInlineUpdateState(tr, m.name, true);
+      fillAgentUpdateState(tr, m.name);
+    }
+    body.appendChild(sec);
+  }
+}
+
+/* Inline Update button state: when the machine is already on the newest
+   upstream release, the button becomes a disabled 'on latest' chip (the
+   update job would short-circuit anyway); behind latest it shows the
+   current→latest build jump it will perform. Falls back to a plain
+   Update button when the version can't be probed (offline machine). */
+function fillAgentUpdateState(tr, name) {
+  const btn = tr.querySelector('[data-act="agent-update"]');
+  if (!btn || btn.dataset.busy === "1") return;
+  api("GET", `/api/machines/${encodeURIComponent(name)}/agent-version`)
+    .then(v => {
+      if (!btn.isConnected) return;
+      if (v.local) {
+        btn.hidden = true;
+        btn.style.display = "none";
+        btn.title = "The UI host is managed locally; it runs no peer agent.";
+        return;
+      }
+      if (v.on_latest) {
+        btn.disabled = true;
+        btn.textContent = "Agent on latest";
+        btn.title = v.current
+          ? `peer agent ${v.current} already contains the latest agent changes`
+          : "peer agent is already on the current version";
+      } else if (v.current && v.latest) {
+        btn.disabled = false;
+        btn.textContent = `Agent ${v.current}→${v.latest}`;
+        btn.title = `peer agent ${v.current} → ${v.latest}`;
+      } else if (v.latest) {
+        btn.disabled = false;
+        btn.textContent = `Install agent ${v.latest}`;
+        btn.title = "peer agent is not installed or unreachable";
+      }
+    }).catch(() => { /* keep the plain Agent button */ });
+}
+
+async function waitForEngineVersion(name, expectedBuild, previousBuild, mode,
+                                     timeoutMs = 30 * 60 * 1000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const v = await api("GET",
+        `/api/machines/${encodeURIComponent(name)}/llama-cpp-version`);
+      const build = v.build;
+      if (build != null) {
+        if (expectedBuild != null && build >= expectedBuild) return v;
+        if (expectedBuild == null && mode === "install"
+            && previousBuild != null && build !== previousBuild) return v;
+        if (expectedBuild == null && mode === "install"
+            && previousBuild == null && build > 0) return v;
+        if (expectedBuild == null && mode === "update"
+            && previousBuild != null && build !== previousBuild) return v;
+        if (expectedBuild == null && mode === "reinstall"
+            && previousBuild != null && build !== previousBuild) return v;
+        if (expectedBuild == null && previousBuild == null && build > 0) return v;
+      }
+    } catch (_) {}
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  throw new Error(`timed out after 30 min waiting for the new llama.cpp build on ${name}`);
+}
+
+function fillInlineUpdateState(tr, name, force = false) {
+  const btn = tr.querySelector('[data-act="engine-action"]');
+  if (!btn) return;
+  if (btn.dataset.missing === "1") return;   // missing engines: keep Install
+  if (btn.dataset.busy === "1") return;      // update in flight: don't overwrite
+  const now = Date.now();
+  if (!force && btn.dataset.verChecked &&
+      now - Number(btn.dataset.verChecked) < 30000) return;
+  btn.dataset.verChecked = String(now);
+  api("GET", `/api/machines/${encodeURIComponent(name)}/llama-cpp-version`)
+    .then(v => {
+      if (!btn.isConnected) return;          // grid re-rendered meanwhile
+      const kindEl = tr.querySelector('[data-engine-kind]');
+      if (kindEl) {
+        kindEl.textContent = v.kind === "source" ? "source build"
+                           : v.kind === "prebuilt" ? "prebuilt" : "unknown";
+        kindEl.title = `installed as ${v.kind || "unknown"} (derived; informational)`;
+      }
+      btn.dataset.build = v.build != null ? String(v.build) : "";
+      btn.dataset.latestBuild = v.latest_build != null ? String(v.latest_build) : "";
+      if (v.on_latest) {
+        btn.textContent = "Reinstall engines";
+        btn.dataset.mode = "reinstall";
+        btn.title = `already on the newest llama.cpp release (${v.latest})`;
+      } else if (v.build != null && v.latest_build != null && v.build < v.latest_build) {
+        btn.textContent = `Update ${v.build}→${v.latest_build}`;
+        btn.dataset.mode = "update";
+        btn.title = `current build ${v.build}, latest ${v.latest} (${v.latest_build})`;
+      } else {
+        btn.textContent = "Reinstall engines";
+        btn.dataset.mode = "reinstall";
+      }
+      btn.disabled = false;
+    }).catch(() => { /* unprobed/offline: keep Reinstall */ });
+}
+
+function detectedHTML(m) {
+  const d = m.detected;
+  if (!d) return '<span class="status-warn">not detected</span>';
+  const gpus = d.gpu_names || [];
+  if (!gpus.length) {
+    return `<div class="detected">
+      <div>CPU only</div>
+      <small>${d.cores || "?"} cores, ${d.ram_total_gb || "?"} GB RAM</small>
+    </div>`;
+  }
+  return `<div class="detected">
+    <div>${gpus.length} GPU(s), ${d.vram_total_gb} GB VRAM</div>
+    <small>${gpus.join(", ")}</small>
+    <small>${d.cores} cores, ${d.ram_total_gb} GB RAM</small>
+  </div>`;
+}
+
+function exposeHTML(m) {
+  const ex = m.expose || {};
+  const mode = ex.mode || "both";
+  const gpus = ex.gpus || [];
+  const gpuNote = gpus.length ? ` (${gpus.join(",")})` : " (all)";
+  return `${mode}${gpuNote}`;
+}
+
+on("#detect-connections-btn", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true; btn.textContent = "Detecting connections…";
+  try {
+    await refreshConnectionCaps(true);
+    await loadMachines(true);
+    toast("Connection types refreshed", "ok");
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false; btn.textContent = "Detect Connections";
+});
+on("#detect-all-btn", "click", async (e) => {
+  const btn = e.target;
+  btn.disabled = true; btn.textContent = "Detecting...";
+  try {
+    const r = await api("POST", API_MACHINES + "/detect-all");
+    const n = (r.synced_models || []).length;
+    toast(`Detected hardware on: ${(r.updated || []).join(", ") || "none (all offline?)"}`
+      + (n ? ` — synced ${n} model config${n === 1 ? "" : "s"} to new hardware` : ""), "ok");
+    loadMachines(); loadModels();
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false; btn.textContent = "Detect Hardware (all machines)";
+});
+
+/* ---------------- network discovery (inside Add-machine form) ---------------- */
+const DISCOVERED = {};   // ip -> discovery result entry
+
+async function discoverInit() {
+  try {
+    const r = await api("GET", "/api/discover/subnets");
+    const sel = $("#d-subnet");
+    if (!sel.options.length)
+      sel.innerHTML = (r.subnets || []).map(s =>
+        `<option value="${escHtml(s)}"${s === r.default ? " selected" : ""}>${escHtml(s)}${s === r.default ? " (this network)" : ""}</option>`
+      ).join("");
+  } catch (_) { /* dropdown stays empty; scan will error visibly */ }
+  syncDiscoveryMode();
+}
+
+function syncDiscoveryMode() {
+  // Agent-only discovery: UDP peer-agent responder, no network sweep.
+  const subnet = $("#d-subnet-label");
+  const port = $("#d-port-label");
+  if (subnet) subnet.style.display = "none";
+  if (port) port.style.display = "none";
+  const mode = $("#d-mode");
+  if (mode) mode.value = "peer";
+  const hint = $("#wiz-scan-hint");
+  if (hint) hint.textContent = "Hit Scan to discover peers advertising the Llama RPC Farm agent (UDP 8199). Peer agents are installed from their own platform package.";
+}
+on("#d-mode", "change", syncDiscoveryMode);
+
+function gpuPrefix(vendor) {
+  const v = (vendor || "").toLowerCase();
+  return v === "amd" ? "ROCm" : v === "apple" ? "Metal" : v === "intel" ? "SYCL" : "CUDA";
+}
+// ~80% usable RAM for a chip label; sub-GB boards (Pi Zero = 0.4 GB)
+// must not round down to "0 GB".
+function ramChipGB(gb) {
+  const g = Number(gb) || 0;
+  const v = g * 0.8;
+  return g >= 1 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+}
+const CONN_CAPS = {};
+let _connCapsAt = 0;
+async function refreshConnectionCaps(force = false) {
+  if (!force && Date.now() - _connCapsAt < 30000) return CONN_CAPS;
+  try {
+    const r = await api("GET", API_MACHINES + "/connections");
+    for (const k of Object.keys(CONN_CAPS)) delete CONN_CAPS[k];
+    Object.assign(CONN_CAPS, r || {});
+    _connCapsAt = Date.now();
+  } catch (_) { /* keep last known caps */ }
+  return CONN_CAPS;
+}
+function connCaps(m) {
+  return (m && m.name && CONN_CAPS[m.name]) || (m && m.mode ? m : {});
+}
+function connectionLabel(m) {
+  if (m && m.is_local) return "local";
+  const caps = connCaps(m);
+  const c = caps.mode || (m && (m.connection || m.transport)) || "agent";
+  return c === "agent" ? "agent only"
+    : c === "local" ? "local"
+    : c === "none" ? "unreachable"
+    : "agent only";
+}
+function connectionBadge(m) {
+  const caps = connCaps(m);
+  const c = (m && m.is_local) ? "local"
+    : caps.mode || (m && (m.connection || m.transport)) || "agent";
+  const icon = c === "local" ? "fa-house"
+    : c === "both" ? "fa-link"
+    : c === "agent" ? "fa-plug"
+    : c === "none" ? "fa-triangle-exclamation"
+    : "fa-terminal";
+  const cls = c === "none" ? " status-bad" : "";
+  return `<span class="badge badge-conn${cls}" title="Detected connection: ${connectionLabel(m)}"><i class="fa-solid ${icon}"></i> ${connectionLabel(m)}</span>`;
+}
+// The raspberry mark is the farm's "ARM Linux / SBC" icon: every 64-bit
+// Linux ARM machine (Raspberry Pi, Jetson Nano, other boards) uses it,
+// while x86 Linux keeps the penguin. Board/arch come from hardware detect
+// (or the agent's discovery identity).
+function isArmLinux(m) {
+  if (!m || typeof m !== "object") return false;
+  const os = String(m.os || "").toLowerCase();
+  if (os && os !== "linux") return false;
+  const arch = String((m.detected && m.detected.arch) || m.arch || "")
+    .toLowerCase();
+  if (arch === "arm64" || arch === "aarch64") return true;
+  const board = String((m.detected && m.detected.board) || m.board || "")
+    .toLowerCase();
+  return board.includes("raspberry pi") || board.includes("jetson")
+    || board.includes("tegra");
+}
+
+function armIconTitle(m) {
+  const board = String(
+    (m && ((m.detected && m.detected.board) || m.board)) || "");
+  if (/raspberry pi/i.test(board)) return "Raspberry Pi (ARM Linux)";
+  if (/jetson|tegra/i.test(board)) return "NVIDIA Jetson (ARM Linux)";
+  return "ARM Linux";
+}
+
+function machineGlyph(m, cls = "") {
+  const extra = cls ? " " + cls : "";
+  if (isArmLinux(m)) {
+    return '<i class="fa-brands fa-raspberry-pi' + extra + '" title="'
+      + armIconTitle(m) + '"></i>';
+  }
+  return '<i class="fa-solid fa-server' + extra + '"></i>';
+}
+
+function osIcon(osOrMachine) {
+  if (osOrMachine && typeof osOrMachine === "object") {
+    if (isArmLinux(osOrMachine)) {
+      return '<i class="fa-brands fa-raspberry-pi os-icon" title="'
+        + armIconTitle(osOrMachine) + '"></i>';
+    }
+    return osIcon(osOrMachine.os);
+  }
+  const o = (osOrMachine || "").toLowerCase();
+  if (o === "windows") return '<i class="fa-brands fa-windows os-icon" title="Windows"></i>';
+  if (o === "macos" || o === "darwin") return '<i class="fa-brands fa-apple os-icon" title="macOS"></i>';
+  if (o === "linux") return '<i class="fa-brands fa-linux os-icon" title="Linux"></i>';
+  return '<i class="fa-solid fa-server os-icon" title="Unknown OS"></i>';
+}
+// model icon cache (permanent, backed by config/model_icons.json)
+const modelIconCache = {};
+// gguf basename -> model_id (built in loadModels) so scan rows reuse
+// configured models' icons instead of resolving separately
+let scanFileIconKey = {};
+// load all cached icons once at boot so they're reused everywhere
+// (backend sanitizes; proxiedImgSrc also strips legacy '&quot;...' pollution per use)
+api("GET", "/api/models/icons").then(icons => {
+  for (const [k, v] of Object.entries(icons || {}))
+    modelIconCache[k] = typeof v === "string" ? v : "";
+}).catch(() => {});
+// Route external image URLs through the backend's same-origin image proxy —
+// HF CDN avatars sometimes trip OpaqueResponseBlocking in the browser.
+function proxiedImgSrc(url) {
+  if (typeof url !== "string") return "";
+  url = url.replace(/&amp;/g, "&").trim();
+  // strip legacy polluted cache values: URL + '&quot;,...' JSON leakage
+  const cut = url.search(/&quot;|["'<\s]/);
+  if (cut !== -1) url = url.slice(0, cut);
+  if (!url) return "";
+  if (!/^https?:\/\//i.test(url)) {
+    if (url.startsWith("/") || url.startsWith(`${location.origin}/`)) return url;
+    return ""; // never hand non-http(s) values (objects, data:, file:) to <img>
+  }
+  return `/img-proxy?url=${encodeURIComponent(url)}`;
+}
+function modelIconHTML(modelId) {
+  const url = proxiedImgSrc(modelIconCache[modelId]);
+  if (url) return `<img class="model-avatar" src="${escHtml(url)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;model-avatar model-avatar-ph&quot; data-model=&quot;${escHtml(modelId)}&quot;><i class=&quot;fa-solid fa-cube&quot;></i></span>'">`;
+  // placeholder until resolved
+  return `<span class="model-avatar model-avatar-ph" data-model="${escHtml(modelId)}"><i class="fa-solid fa-cube"></i></span>`;
+}
+function applyModelIcon(key, url) {
+  if (!url) return;
+  const src = proxiedImgSrc(url);
+  if (!src) return;
+  document.querySelectorAll(`.model-avatar-ph[data-model="${CSS.escape(key)}"]`).forEach(el => {
+    el.outerHTML = `<img class="model-avatar" src="${escHtml(src)}" alt="" loading="lazy" onerror="this.outerHTML='<span class=&quot;model-avatar model-avatar-ph&quot; data-model=&quot;${escHtml(key)}&quot;><i class=&quot;fa-solid fa-cube&quot;></i></span>'">`;
+  });
+}
+async function resolveModelIconsBatch(items) {
+  const list = (items || []).filter(it => it && it.key);
+  if (!list.length) return {};
+  try {
+    const r = await api("POST", "/api/models/icons/resolve", {items: list});
+    const icons = r.icons || {};
+    for (const [k, v] of Object.entries(icons)) {
+      modelIconCache[k] = v || "";
+      applyModelIcon(k, v);
+    }
+    return icons;
+  } catch (_) { return {}; }
+}
+async function resolveModelIcon(modelId) {
+  if (modelIconCache[modelId]) return;
+  await resolveModelIconsBatch([{key: modelId}]);
+}
+
+// icon for a SCAN row (unconfigured GGUF file). Reuses the icon of any
+// configured model that points at the same file (instant); otherwise it
+// queues the key and the scan render flushes ONE batched resolve request.
+let scanIconPending = new Map();
+function scanModelIconHTML(basePath) {
+  const fname = (basePath || "").split("/").pop();
+  const byFile = scanFileIconKey[fname];
+  if (byFile && modelIconCache[byFile]) return modelIconHTML(byFile);
+  const key = `file:${fname}`;
+  if (modelIconCache[key] !== undefined) return modelIconHTML(key);
+  modelIconCache[key] = ""; // mark pending so repeated renders don't queue it
+  scanIconPending.set(key, basePath || "");
+  return modelIconHTML(key);
+}
+
+function discoveredFill(h) {
+  // preserve an in-progress edit (target + wizard mode) across the refill
+  const orig = $("#machine-original-name").value;
+  const fw = wizForceWizard;
+  const pref = gpuPrefix(h.gpu_vendor);
+  machineFormLoad({
+    name: h.hostname || h.ip.replace(/\./g, "-"),
+    ip: h.ip,
+    username: "",
+    password: "",
+    port: 1,
+    transport: "agent",
+    agent_port: h.agent_port || 8198,
+    os: h.os || "linux",
+    gpu_vendor: h.gpu_vendor || "nvidia",
+    gpu: (h.gpus || []).length ? h.gpus.map((g, i) => `${pref}${i}`).join(",") : "",
+    ram_total_gb: h.ram_total_gb || null,
+  }, false);  // suggested name, but still a NEW machine — keep wizard visible
+  if (orig) $("#machine-original-name").value = orig;
+  wizForceWizard = fw;
+  wizClearPick();
+  wizShow(3);
+  toast("Review the details, then Save (Save verifies the peer agent before storing)", "ok");
+}
+// IP / agent-port edits change which host we probe — re-check live
+on("#m-role", "change", syncRoleFields);
+on("#m-rdma", "change", syncRdmaFields);
+on("#m-rdma-toggle", "click", () => {
+  const cb = $("#m-rdma");
+  if (!cb) return;
+  cb.checked = !cb.checked;
+  syncRdmaFields();
+});
+on("#m-ip", "input", () => {
+  const box = $("#m-fingerprint");
+  if (box) box.textContent = "";
+});
+on("#m-port", "change", () => { if (wizStep === 3) showHostFingerprint(); });
+on("#m-transport", "change", () => {
+  syncTransportFields();
+  if (wizStep === 3) showHostFingerprint();
+});
+
+on("#d-scan", "click", async (e) => {
+  const btn = e.currentTarget;
+  const res = $("#d-results");
+  btn.disabled = true; btn.textContent = "discovering agents…";
+  res.innerHTML = '<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Listening for peer agents on UDP 8199…</p>';
+  let scanned = false;
+  try {
+    const r = await api("POST", "/api/discover", {
+      agent_only: true,
+      include_known: true,
+    });
+    r.results.forEach(h => DISCOVERED[h.ip] = h);
+    $("#discovered-ips").innerHTML = r.results.map(h => `<option value="${escHtml(h.ip)}">`).join("");
+    scanned = true;
+    if (!r.results.length) {
+      res.innerHTML = '<p class="hint">No peer agents answered on UDP 8199. Make sure the agent service is running and discovery is enabled.</p>';
+    } else {
+      res.innerHTML = `<p class="hint">${r.results.length} peer agent(s) found. Click a row to select it, then Continue — or Select → to jump straight to Configure.</p>` +
+        '<table><thead><tr><th>IP</th><th>Hostname</th><th>OS</th><th>Agent</th><th></th></tr></thead><tbody></tbody></table>';
+      const tbody = res.querySelector("tbody");
+      for (const h of r.results) {
+        const tr = document.createElement("tr");
+        const osTxt = h.os
+          ? `${osIcon(h)}${escHtml(h.os)}${h.banner ? ` <small class="hint" title="${escHtml(h.banner)}">${escHtml(h.banner.split("$").pop() || "")}</small>` : ""}`
+          : '<span class="status-warn">unknown</span>';
+        const addCell = h.already_added
+          ? '<small class="hint">already added</small>'
+          : (h.os ? `<button type="button" class="small" data-act="add">Select →</button>` : "");
+        const agentTxt = h.agent
+          ? `<span class="status-ok"><i class="fa-solid fa-plug"></i> ${escHtml(h.agent_version || "agent")}:${h.agent_port || 8198}</span>`
+          : "—";
+        tr.innerHTML = `<td>${escHtml(h.ip)}</td><td>${escHtml(h.hostname || "-")}</td><td>${osTxt}</td><td>${agentTxt}</td><td>${addCell}</td>`;
+        const addBtn = tr.querySelector('[data-act="add"]');
+        if (addBtn) addBtn.onclick = () => { wizSelection = h.ip; discoveredFill(h); };
+        // clicking the row selects it (Continue uses the selection)
+        tr.onclick = (ev) => {
+          if (ev.target.closest("button")) return;
+          wizSelection = h.ip;
+          document.querySelectorAll("#d-results tr.wiz-selected").forEach(x => x.classList.remove("wiz-selected"));
+          tr.classList.add("wiz-selected");
+        };
+        tbody.appendChild(tr);
+      }
+    }
+  } catch (err) {
+    res.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`;
+  }
+  btn.disabled = false; btn.textContent = "Scan";
+  // scan finished → move the user to step 2 (Select); errors stay on step 1
+  if (scanned && !wizEditing() && wizStep === 1) wizShow(2);
+});
+
+on("#machine-form", "submit", async (e) => {
+  e.preventDefault();
+  // wizard guard: Enter/Save before step 3 advances instead of saving
+  if (!wizEditing() && wizStep < 3) { wizNext(); return; }
+  try {
+    const original = $("#machine-original-name").value;
+    const data = machineFormRead();
+    if (original) await api("PUT", `/api/machines/${original}`, data);
+    else await api("POST", API_MACHINES, data);
+    wizClearPick();
+    machineFormLoad(EMPTY_MACHINE, false);
+    loadMachines();
+  } catch (err) { toast(err.message, "bad"); }
+});
+on("#machine-cancel", "click", () => machineFormLoad(EMPTY_MACHINE, false));
+
+// picking a discovered IP from the datalist auto-fills name/OS/port
+on("#m-ip", "change", () => {
+  const h = DISCOVERED[$("#m-ip").value.trim()];
+  if (!h) return;
+  if (!$("#m-name").value.trim()) $("#m-name").value = h.hostname || h.ip.replace(/\./g, "-");
+  if (h.os) $("#m-os").value = h.os;
+  if (h.gpu_vendor) $("#m-gpu-vendor").value = h.gpu_vendor;
+  $("#m-port").value = 1;
+  $("#m-transport").value = "agent";
+  if (h.agent_port) $("#m-agent-port").value = h.agent_port;
+  if ((h.gpus || []).length && !$("#m-gpu").value.trim())
+    $("#m-gpu").value = h.gpus.map((g, i) => `${gpuPrefix(h.gpu_vendor)}${i}`).join(",");
+});
+
+on("#m-detect-form", "click", async (e) => {
+  const btn = e.currentTarget;
+  const ip = $("#m-ip").value.trim();
+  if (!ip) { toast("enter an IP first", "bad"); return; }
+  btn.disabled = true; btn.textContent = "detecting…";
+  try {
+    const m = await api("POST", API_MACHINES + "/probe", {
+      ip,
+      os: $("#m-os").value,
+      gpu_vendor: $("#m-gpu-vendor").value,
+      rpc_port: parseInt($("#m-rpc-port").value, 10) || 50052,
+      agent_port: parseInt($("#m-agent-port").value, 10) || 8198,
+      agent_token: $("#m-agent-token").value,
+      name: $("#m-name").value.trim(),
+    });
+    if (m.gpu_vendor) $("#m-gpu-vendor").value = m.gpu_vendor;
+    $("#m-gpu").value = m.gpu || "";
+    $("#m-ram").value = m.ram_total_gb || "";
+    $("#m-expose-gpus").placeholder = m.gpu ? `available: ${m.gpu}` : "all (not detected)";
+    toast(`Detected ${ip}: ${((m.detected || {}).gpu_names || []).length} GPU(s), ${m.ram_total_gb || "?"} GB RAM`, "ok");
+  } catch (err) { toast(`detect failed: ${err.message}`, "bad"); }
+  btn.disabled = false; btn.textContent = "Detect hardware (fills GPU + RAM)";
+});
+
+/* ---------------- groups ---------------- */
+function grpModalShow(n){
+  const modal = $("#grp-modal");
+  if (!modal) return;
+  modal._grpstep = Math.min(2, Math.max(1, n));
+  for (const st of [1, 2]) {
+    const el = modal.querySelector(".grpwiz-step-" + st);
+    if (el) el.hidden = st !== modal._grpstep;
+  }
+  modal.querySelectorAll(".grpwiz-indicator li").forEach(li => {
+    const st = parseInt(li.dataset.s, 10);
+    li.classList.toggle("active", st === modal._grpstep);
+    li.classList.toggle("done", st < modal._grpstep);
+  });
+  const back = modal.querySelector(".grpwiz-back");
+  const next = modal.querySelector(".grpwiz-next");
+  const save = $("#grp-modal-save");
+  if (back) back.disabled = modal._grpstep === 1;
+  if (next) next.hidden = modal._grpstep === 2;
+  if (save) save.hidden = modal._grpstep !== 2;
+  if (modal._grpstep === 2) grpRenderReview();
+}
+function grpRenderReview(){
+  const box = $("#grp-review");
+  if (!box) return;
+  const name = $("#g-name").value.trim();
+  const desc = $("#g-description").value.trim();
+  const machines = readGroupMachines();
+  const chips = machines.map(m => `<span class="sg-member-chip"><i class="fa-solid fa-server" style="color:var(--accent)"></i>${escHtml(m)}</span>`).join("");
+  const behaviorLine = `<span>${machines.length} machine(s) — models assigned to this group deploy across them</span>`;
+  box.innerHTML = `
+    <div class="sg-group-title" style="margin-bottom:6px"><i class="fa-solid fa-layer-group" style="color:var(--accent)"></i> ${escHtml(name || "(unnamed)")}</div>
+    ${desc ? `<div class="sg-group-desc">${escHtml(desc)}</div>` : ""}
+    <div class="sg-group-members">${chips || '<span class="hint">no machines</span>'}</div>
+    <div class="sg-group-behavior" style="margin-top:6px">${behaviorLine}</div>`;
+}
+function grpModalReset(){
+  $("#grp-modal formless-reset") /* noop */;
+  $("#g-name").value = "";
+  $("#g-description").value = "";
+  $("#group-original-name").value = "";
+  $("#grp-modal-title").innerHTML = '<i class="fa-solid fa-layer-group"></i> New group';
+  renderGroupMachines([]);
+  grpModalShow(1);
+}
+on("#flow-debug-active", "change", (e) => {
+  localStorage.setItem("flow-debug-all-active", e.target.checked ? "1" : "0");
+  flowLastSvg = null;   // force redraw with the new state
+  requestFlowRender();
+});
+// restore persisted debug state on boot so checkbox matches localStorage
+(() => {
+  try {
+    const dbg = document.getElementById("flow-debug-active");
+    if (dbg) dbg.checked = localStorage.getItem("flow-debug-all-active") === "1";
+  } catch (_) {}
+})();
+on("#grp-add", "click", async () => {
+  $("#group-original-name").value = "";
+  $("#g-name").value = ""; $("#g-description").value = "";
+  $("#grp-modal-title").innerHTML = '<i class="fa-solid fa-layer-group"></i> New group';
+  await renderGroupMachines([]);
+  const modal = $("#grp-modal");
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  grpModalShow(1);
+});
+on("#grp-modal-close", "click", () => { $("#grp-modal").classList.add("hidden"); $("#grp-modal").setAttribute("aria-hidden", "true"); });
+on("#grp-modal-backdrop", "click", () => { $("#grp-modal").classList.add("hidden"); $("#grp-modal").setAttribute("aria-hidden", "true"); });
+on("#grp-modal .grpwiz-back", "click", () => grpModalShow(($("#grp-modal")._grpstep || 1) - 1));
+on("#grp-modal .grpwiz-next", "click", async () => {
+  const modal = $("#grp-modal");
+  if (!$("#g-name").value.trim()) { toast("Name the group first", "bad"); $("#g-name").focus(); return; }
+  if (!readGroupMachines().length) { toast("Pick at least one machine", "bad"); return; }
+  const next = modal.querySelector(".grpwiz-next");
+  const orig = next.textContent;
+  next.disabled = true; next.textContent = "…";
+  try { await renderGroupMachines(readGroupMachines()); } finally { next.disabled = false; next.textContent = orig; }
+  grpModalShow(2);
+});
+on("#grp-modal-save", "click", async () => {
+  const data = {
+    name: $("#g-name").value.trim(),
+    description: $("#g-description").value.trim(),
+    machines: readGroupMachines(),
+  };
+  if (!data.name) { toast("name the group", "bad"); return; }
+  if (!data.machines.length) { toast("pick at least one machine", "bad"); return; }
+  const original = $("#group-original-name").value;
+  try {
+    const res = original
+      ? await api("PUT", `/api/groups/${encodeURIComponent(original)}`, data)
+      : await api("POST", "/api/groups", data);
+    $("#grp-modal").classList.add("hidden");
+    $("#grp-modal").setAttribute("aria-hidden", "true");
+    loadGroups();
+    if (res && res.warnings && res.warnings.length) {
+      uiNotice(`Machine group "${data.name}" saved with warnings`, res.warnings);
+    }
+  } catch (err) { toast(err.message, "bad"); }
+});
+
+async function loadGroups() {
+  const body = $("#groups-list");
+  if (body && !body.querySelector(".sg-group-card"))
+    body.innerHTML = loadingSpinner("Loading groups…");
+  let groups = [];
+  try { groups = await api("GET", "/api/groups"); }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
+  body.innerHTML = "";
+  if (!groups.length) body.innerHTML = emptyStateHTML("fa-layer-group", "No groups yet", "Bundle machines that deploy and run together.", "New group", "groups-new");
+  for (const g of groups) {
+    const card = document.createElement("div");
+    card.classList.add("sg-group-card");
+    const chips = (g.machines || []).map(m =>
+      `<span class="sg-member-chip"><i class="fa-solid fa-server" style="color:var(--accent)"></i>${escHtml(m)}</span>`).join("") || '<span class="hint">no machines</span>';
+    card.innerHTML = `
+      <div class="sg-group-head">
+        <div class="sg-group-title">
+          <i class="fa-solid fa-layer-group" style="color:var(--accent)"></i>
+          ${escHtml(g.name)}
+          <span class="badge" style="background:var(--accent-dim);color:var(--accent)">${(g.machines || []).length} machine(s)</span>
+        </div>
+        <div class="scan-model-actions">
+          <button class="small" data-act="edit">Edit</button>
+          <button class="small" data-act="status">Status</button>
+          <button class="small danger" data-act="delete">Delete</button>
+        </div>
+      </div>
+      ${g.description ? `<div class="sg-group-desc">${escHtml(g.description)}</div>` : ""}
+      <div class="sg-group-members">${chips}</div>
+      <div class="sg-group-behavior group-status"><span class="hint">status not checked yet</span></div>`;
+    card.querySelector('[data-act="edit"]').onclick = async () => {
+      $("#group-original-name").value = g.name;
+      $("#g-name").value = g.name;
+      $("#g-description").value = g.description || "";
+      $("#grp-modal-title").innerHTML = `<i class="fa-solid fa-layer-group"></i> Edit ${escHtml(g.name)}`;
+      await renderGroupMachines(g.machines);
+      const modal = $("#grp-modal");
+      modal.classList.remove("hidden");
+      modal.setAttribute("aria-hidden", "false");
+      grpModalShow(1);
+    };
+    card.querySelector('[data-act="status"]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "…";
+      const cell = card.querySelector(".group-status");
+      cell.innerHTML = '<span class="hint">checking…</span>';
+      try {
+        const st = await api("GET", `/api/groups/${encodeURIComponent(g.name)}/status`);
+        cell.innerHTML = st.map(s =>
+          `<span class="${s.reachable && s.rpc_running ? "status-ok" : "status-warn"}">${escHtml(s.name)}: ${s.reachable ? "online" : "offline"}, rpc ${s.rpc_running ? "up" : "down"}</span>`).join(" · ");
+      } catch (err) { cell.innerHTML = `<span class="status-bad">${escHtml(err.message)}</span>`; }
+      btn.disabled = false; btn.textContent = "Status";
+    };
+    card.querySelector('[data-act="delete"]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (!armed(btn, "Delete")) return;
+      btn.disabled = true;
+      try {
+        await api("DELETE", `/api/groups/${encodeURIComponent(g.name)}`);
+        toast(`Deleted group ${g.name}`, "ok");
+        loadGroups();
+      } catch (err) { toast(`Delete failed: ${err.message}`, "bad"); btn.disabled = false; btn.textContent = "Delete"; }
+    };
+    body.appendChild(card);
+  }
+}
+
+async function renderGroupMachines(selected) {
+  const chipList = $("#g-machines-chip-list");
+  if (!chipList) return;
+  let machines = [];
+  try { machines = await api("GET", API_MACHINES); }
+  catch (_) { chipList.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
+  const chosen = new Set(selected || []);
+  chipList.innerHTML = machines.map(mac => {
+    const chipClass = `hw-chip${mac.role === "master" ? " ram-chip" : ""}`;
+    return `<label class="${chipClass}">
+      <input type="checkbox" value="${escHtml(mac.name)}" ${chosen.has(mac.name) ? "checked" : ""}>
+      <i class="fa-solid fa-server chip-icon"></i>
+      <span class="chip-name">${escHtml(mac.name)}${mac.role === "master" ? ' <span class="badge badge-master">master</span>' : ""}</span>
+      <span class="chip-sub">${escHtml(mac.ip)} · ${((mac.detected || {}).gpu_names || []).length || "?"} GPU</span>
+    </label>`;
+  }).join("");
+}
+
+function readGroupMachines() {
+  return [...document.querySelectorAll("#g-machines-chip-list input:checked")].map(cb => cb.value);
+}
+
+
+/* ---------------- serve groups (llama-swap model co-serving) ---------------- */
+// Deployments = base models + --variant configs, the actual routable units.
+async function listDeployments() {
+  let models = [];
+  try { models = await api("GET", "/api/models"); } catch (_) { return []; }
+  const deps = [];
+  for (const m of models) {
+    deps.push({ label: m.model_id, title: m.name || m.model_id, servers: m.servers || [], variant: null, model_id: m.model_id, device_order: m.device_order || "" });
+    for (const v of (m.variants || [])) {
+      const lab = (v.label || "").trim();
+      if (!lab) continue;
+      deps.push({ label: `${m.model_id}--${lab}`, title: `${m.name || m.model_id} (${lab})`, servers: v.servers || m.servers || [], variant: lab, model_id: m.model_id, device_order: v.device_order || m.device_order || "" });
+    }
+  }
+  return deps;
+}
+
+async function renderServeGroupMembers(selected, editingName) {
+  const chipList = $("#sg-members-chip-list");
+  if (!chipList) return;
+  const [deps, machines, sgroups] = await Promise.all([
+    listDeployments(),
+    api("GET", API_MACHINES).catch(() => []),
+    api("GET", "/api/swap-groups").catch(() => []),
+  ]);
+  if (!deps.length) { chipList.innerHTML = '<span class="hint">no models configured yet — add some on the Models tab first</span>'; return; }
+  const vramByMachine = {};
+  for (const m of machines) vramByMachine[m.name] = (m.detected && m.detected.vram_total_gb) || "?";
+  // deployments already claimed by another serve group (llama-swap: one group each)
+  const claimedBy = {};
+  for (const g of sgroups) {
+    if (g.name === editingName) continue;
+    for (const mem of (g.members || [])) claimedBy[mem] = g.name;
+  }
+  const chosen = new Set(selected || []);
+  chipList.innerHTML = deps.map(d => {
+    const sel = chosen.has(d.label);
+    const claimed = claimedBy[d.label];
+    const servers = (d.servers || []).map(s =>
+      `<span class="os-badge">${escHtml(s)} · ${escHtml(String(vramByMachine[s] ?? "?"))} GB</span>`).join(" ") || '<span class="hint">no servers</span>';
+    return `
+    <div class="dep-card${sel ? " selected" : ""}" data-label="${escHtml(d.label)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0" title="click to ${sel ? "remove from" : "add to"} this group">
+      <input type="checkbox" value="${escHtml(d.label)}" ${sel ? "checked" : ""} hidden>
+      <div class="dep-title">${escHtml(d.title)}${d.variant ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">variant</span>' : ""}</div>
+      <div class="dep-servers">${servers}</div>
+      <div class="dep-foot">${claimed ? `<span class="hint">in group: ${escHtml(claimed)}</span>` : `<span class="hint">serves via :8080 as <code>${escHtml(d.label)}</code></span>`}</div>
+    </div>`;}).join("");
+  chipList.querySelectorAll(".dep-card").forEach(card => {
+    const toggle = () => {
+      const cb = card.querySelector("input[type=checkbox]");
+      cb.checked = !cb.checked;
+      card.classList.toggle("selected", cb.checked);
+      card.setAttribute("aria-checked", cb.checked ? "true" : "false");
+      card.title = `click to ${cb.checked ? "remove from" : "add to"} this group`;
+      updateServeGroupExplainer();
+    };
+    card.addEventListener("click", toggle);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); }
+    });
+  });
+  updateServeGroupExplainer();
+}
+
+function readServeGroupMembers() {
+  return [...document.querySelectorAll("#sg-members-chip-list input:checked")].map(cb => cb.value);
+}
+
+/* Plain-language serve-group explainer: what the flags MEAN for the
+   current form selection, plus fit + sharing analysis. No jargon. */
+let sgExplainerState = { depsAt: 0, deps: [], statsAt: 0, stats: null, est: new Map() };
+async function sgCachedDeps() {
+  const now = Date.now();
+  if (now - sgExplainerState.depsAt < 15000 && sgExplainerState.deps.length) return sgExplainerState.deps;
+  sgExplainerState.deps = await listDeployments();
+  sgExplainerState.depsAt = now;
+  return sgExplainerState.deps;
+}
+async function sgCachedStats() {
+  const now = Date.now();
+  if (now - sgExplainerState.statsAt < 30000 && sgExplainerState.stats) return sgExplainerState.stats;
+  try { sgExplainerState.stats = await api("GET", API_STATS); } catch (_) { /* stay silent, hints are best-effort */ }
+  sgExplainerState.statsAt = now;
+  return sgExplainerState.stats;
+}
+async function sgEstimateGb(modelId) {
+  const hit = sgExplainerState.est.get(modelId);
+  if (hit && Date.now() - hit.at < 300000) return hit;
+  try {
+    const e = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/estimate`);
+    const v = { at: Date.now(), gb: (e.weights_gb || 0) + (e.kv_at_ctx_gb || 0) };
+    sgExplainerState.est.set(modelId, v);
+    return v;
+  } catch (_) { return null; }
+}
+// "aibox2-CUDA0" -> ["aibox2", "CUDA0"] (split on LAST hyphen, mirrors backend)
+function sgSplitChip(chip) {
+  const i = chip.lastIndexOf("-");
+  return i < 0 ? [chip, ""] : [chip.slice(0, i), chip.slice(i + 1)];
+}
+function sgPeerResources(dep, machinesByName) {
+  // per-peer-machine GPU sets from the deployment's device order;
+  // "" order = unknown selection -> excluded from sharing analysis
+  if (!dep.device_order) return null;
+  const master = sgMasterOf(dep, machinesByName);
+  const per = {};
+  for (const chip of dep.device_order.split(",").map(s => s.trim()).filter(Boolean)) {
+    const [mach, res] = sgSplitChip(chip);
+    if (!mach || mach === master || res === "" || res === "RAM") continue;
+    (per[mach] = per[mach] || []).push(res);
+  }
+  return per;
+}
+function sgMasterOf(dep, machinesByName) {
+  const servers = dep.servers || [];
+  const m = servers.find(s => (machinesByName[s] || {}).role === "master");
+  return m || servers[0] || "";
+}
+function describeServeGroup(memberLabels, flags, ctx) {
+  // ctx: {depByLabel, otherGroupNames, ungroupedLabels}
+  const n = memberLabels.length;
+  const names = memberLabels.map(l => (ctx.depByLabel[l] || {}).title || l);
+  const head = n === 0 ? "Pick members above and this box explains the group in plain language."
+    : n === 1 ? `<b>${escHtml(names[0])}</b> is on its own here.`
+    : `<b>${names.map(escHtml).join("</b>, <b>")}</b> are in this group.`;
+  const parts = [head];
+  if (n >= 2) parts.push(flags.swap
+    ? "They <b>take turns</b> — only one runs at a time; loading one parks the others."
+    : "They <b>run side by side</b>, sharing VRAM.");
+  if (flags.exclusive) parts.push("Loading a member <b>clears the stage</b> — models outside this group get unloaded.");
+  if (flags.persistent) parts.push("This group <b>always stays loaded</b> — nothing else can auto-unload it (you can still evict it yourself).");
+  if (!flags.swap && !flags.exclusive && !flags.persistent && n > 0) parts.push("No special behavior — plain co-serving.");
+  const notes = [];
+  if (n === 1 && flags.swap) notes.push({ level: "warn", text: "Take turns needs 2+ members — with one member it does nothing yet." });
+  if (flags.exclusive && ctx.otherGroupNames.length === 0 && ctx.ungroupedLabels) {
+    notes.push(ctx.ungroupedLabels.length
+      ? { level: "info", text: "This is the only group, so clear-the-stage only affects models with no group." }
+      : { level: "warn", text: "Every deployment is inside this group, so clear-the-stage currently has nothing to clear." });
+  }
+  if (n === 1 && flags.persistent) notes.push({ level: "ok", text: "Good use of always-stay-loaded: cheap insurance for one small model. Don't persist big models — they squat on VRAM other loads may need." });
+  return { summary: parts.join(" "), notes };
+}
+async function updateServeGroupExplainer() {
+  const box = $("#sg-plain-summary"), hints = $("#sg-hints"), fit = $("#sg-fit-line");
+  if (!box) return;
+  const members = readServeGroupMembers();
+  const flags = { swap: $("#sg-swap").checked, exclusive: $("#sg-exclusive").checked, persistent: $("#sg-persistent").checked };
+  let deps = [], machines = [], sgroups = [];
+  try {
+    [deps, machines, sgroups] = await Promise.all([
+      sgCachedDeps(),
+      api("GET", API_MACHINES).catch(() => []),
+      api("GET", "/api/swap-groups").catch(() => []),
+    ]);
+  } catch (_) { /* form still usable without the explainer */ }
+  const depByLabel = Object.fromEntries(deps.map(d => [d.label, d]));
+  const editing = ($("#sgroup-original-name") || {}).value || "";
+  const otherGroups = sgroups.filter(g => g.name !== editing);
+  const grouped = new Set(otherGroups.flatMap(g => g.members || []));
+  const ungrouped = deps.map(d => d.label).filter(l => !grouped.has(l) && !members.includes(l));
+  const { summary, notes } = describeServeGroup(members, flags, {
+    depByLabel, otherGroupNames: otherGroups.map(g => g.name), ungroupedLabels: ungrouped,
+  });
+  box.innerHTML = summary;
+  // --- shared-peer analysis: same box + same GPUs = reuse, else restart ---
+  const machinesByName = Object.fromEntries(machines.map(m => [m.name, m]));
+  const peerOwners = {};   // machine -> [{label, res}]
+  const consider = [];
+  for (const l of members) { const d = depByLabel[l]; if (d) consider.push({ label: l, group: null, dep: d }); }
+  for (const g of otherGroups) for (const l of (g.members || [])) { const d = depByLabel[l]; if (d) consider.push({ label: l, group: g.name, dep: d }); }
+  for (const c of consider) {
+    const per = sgPeerResources(c.dep, machinesByName);
+    if (!per) continue;
+    for (const [mach, res] of Object.entries(per)) (peerOwners[mach] = peerOwners[mach] || []).push({ ...c, res: [...res].sort().join(",") });
+  }
+  for (const [mach, owners] of Object.entries(peerOwners)) {
+    if (owners.length < 2) continue;
+    const uniq = [...new Set(owners.map(o => o.res))];
+    const who = owners.map(o => o.group ? `${o.label} (${o.group})` : o.label).map(escHtml).join(" vs ");
+    if (uniq.length === 1) notes.push({ level: "ok", text: `${who} share ${escHtml(mach)} with the same GPUs (${escHtml(uniq[0])}) — the second load reuses the running server, no interruption.` });
+    else notes.push({ level: "warn", text: `${who} want different GPUs on ${escHtml(mach)} (${uniq.map(escHtml).join(" vs ")}) — loading one restarts the other's backend (brief interruption). Give them the same GPUs to share cleanly.` });
+  }
+  hints.innerHTML = notes.map(n => `<div class="sg-note ${n.level}">${escHtml(n.text)}</div>`).join("");
+  // --- VRAM fit: summed estimates vs cluster free ---
+  if (fit) {
+    fit.textContent = "";
+    fit.className = "hint";
+    const baseIds = [...new Set(members.map(l => (depByLabel[l] || {}).model_id).filter(Boolean))];
+    if (flags.swap) {
+      if (baseIds.length) fit.textContent = "Take turns: only one member resident at a time, so VRAM only needs to fit the biggest.";
+    } else if (baseIds.length) {
+      const ests = await Promise.all(baseIds.map(sgEstimateGb));
+      const good = ests.filter(Boolean);
+      if (good.length) {
+        const need = good.reduce((a, e) => a + e.gb, 0);
+        const stats = await sgCachedStats();
+        const vram = stats && stats.totals && stats.totals.vram;
+        if (vram && vram.total) {
+          const free = Math.max(0, vram.total - vram.used);
+          fit.textContent = `Together ≈ ${need.toFixed(1)} GB VRAM (weights + context) — cluster has ${free.toFixed(1)} of ${vram.total.toFixed(0)} GB free.`;
+          if (need > free) { fit.textContent += " Too big to co-serve — use take turns."; fit.className = "hint status-bad"; }
+        } else fit.textContent = `Together ≈ ${need.toFixed(1)} GB VRAM (weights + context).`;
+      }
+    }
+  }
+}
+function sgApplyPreset(patch) {
+  $("#sg-swap").checked = !!patch.swap;
+  $("#sg-exclusive").checked = !!patch.exclusive;
+  $("#sg-persistent").checked = !!patch.persistent;
+  updateServeGroupExplainer();
+}
+function sgApplyPresetCard(card) {
+  document.querySelectorAll("#sg-modal .sg-preset-card").forEach(c =>
+    c.classList.toggle("selected", c === card));
+  const flags = new Set((card.dataset.flags || "").split(",").filter(Boolean));
+  $("#sg-swap").checked = flags.has("swap");
+  $("#sg-exclusive").checked = flags.has("exclusive");
+  $("#sg-persistent").checked = flags.has("persistent");
+  updateServeGroupExplainer();
+}
+document.querySelectorAll("#sg-modal .sg-preset-card").forEach(card => {
+  card.addEventListener("click", () => sgApplyPresetCard(card));
+  card.addEventListener("keydown", (e) => {
+    if (e.key === " " || e.key === "Enter") { e.preventDefault(); sgApplyPresetCard(card); }
+  });
+});
+on("#sg-swap", "change", updateServeGroupExplainer);
+on("#sg-exclusive", "change", updateServeGroupExplainer);
+on("#sg-persistent", "change", updateServeGroupExplainer);
+
+function serveGroupFormReset() {
+  $("#sg-modal formless-reset") /* noop */;
+  document.querySelectorAll("#sg-modal input[type=checkbox]").forEach(cb => cb.checked = false);
+  $("#sg-name").value = "";
+  $("#sg-description").value = "";
+  $("#sgroup-original-name").value = "";
+  $("#sg-modal-title").innerHTML = '<i class="fa-solid fa-layer-group"></i> New serve group';
+  document.querySelectorAll("#sg-modal .sg-preset-card").forEach(c => c.classList.remove("selected"));
+  renderServeGroupMembers([]);
+  sgModalShow(1);
+}
+function sgModalShow(n){
+  const modal = $("#sg-modal");
+  if (!modal) return;
+  modal._sgstep = Math.min(3, Math.max(1, n));
+  for (const st of [1, 2, 3]) {
+    const el = modal.querySelector(".sgwiz-step-" + st);
+    if (el) el.hidden = st !== modal._sgstep;
+  }
+  modal.querySelectorAll(".sgwiz-indicator li").forEach(li => {
+    const st = parseInt(li.dataset.s, 10);
+    li.classList.toggle("active", st === modal._sgstep);
+    li.classList.toggle("done", st < modal._sgstep);
+  });
+  const back = modal.querySelector(".sgwiz-back");
+  const next = modal.querySelector(".sgwiz-next");
+  const save = $("#sg-modal-save");
+  if (back) back.disabled = modal._sgstep === 1;
+  if (next) next.hidden = modal._sgstep === 3;
+  if (save) save.hidden = modal._sgstep !== 3;
+  if (modal._sgstep === 3) updateServeGroupExplainer();
+}
+on("#sg-add", "click", () => {
+  $("#sgroup-original-name").value = "";
+  $("#sg-modal-title").innerHTML = '<i class="fa-solid fa-layer-group"></i> New serve group';
+  document.querySelectorAll("#sg-modal input[type=checkbox]").forEach(cb => cb.checked = false);
+  $("#sg-name").value = ""; $("#sg-description").value = "";
+  document.querySelectorAll("#sg-modal .sg-preset-card").forEach(c => c.classList.remove("selected"));
+  renderServeGroupMembers([]).then(() => sgModalShow(1));
+  const modal = $("#sg-modal");
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+});
+on("#sg-modal-close", "click", () => { $("#sg-modal").classList.add("hidden"); $("#sg-modal").setAttribute("aria-hidden", "true"); });
+on("#sg-modal-backdrop", "click", () => { $("#sg-modal").classList.add("hidden"); $("#sg-modal").setAttribute("aria-hidden", "true"); });
+on("#sg-modal .sgwiz-back", "click", () => sgModalShow(($("#sg-modal")._sgstep || 1) - 1));
+on("#sg-modal .sgwiz-next", "click", async () => {
+  const modal = $("#sg-modal");
+  const step = modal._sgstep || 1;
+  if (step === 1 && !document.querySelector("#sg-modal .sg-preset-card.selected")) {
+    toast("Pick a behavior card to continue", "bad");
+    return;
+  }
+  if (step === 2) {
+    if (!$("#sg-name").value.trim()) { toast("Name the group first", "bad"); $("#sg-name").focus(); return; }
+    if (!readServeGroupMembers().length) { toast("Pick at least one member deployment", "bad"); return; }
+    const next = modal.querySelector(".sgwiz-next");
+    const orig = next.textContent;
+    next.disabled = true; next.textContent = "loading…";
+    try {
+      await renderServeGroupMembers(readServeGroupMembers(), $("#sgroup-original-name").value);
+    } finally {
+      next.disabled = false; next.textContent = orig;
+    }
+  }
+  sgModalShow(step + 1);
+});
+function readServeGroupFlags(){
+  return [$("#sg-swap").checked, $("#sg-exclusive").checked, $("#sg-persistent").checked];
+}
+
+async function loadServeGroups() {
+  const body = $("#sgroups-list");
+  if (body && !body.querySelector(".sg-group-card"))
+    body.innerHTML = loadingSpinner("Loading serve groups…");
+  let sgroups = [];
+  try { sgroups = await api("GET", "/api/swap-groups"); }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
+  body.innerHTML = "";
+  if (!sgroups.length) body.innerHTML = '<p class="hint">No serve groups yet — everything runs one-at-a-time (llama-swap default). Use <b>New group</b> to let models run together.</p>';
+  const depByLabel = Object.fromEntries((await sgCachedDeps()).map(x => [x.label, x]));
+  for (const g of sgroups) {
+    const card = document.createElement("div");
+    card.classList.add("sg-group-card");
+    const icon = g.swap ? (g.exclusive ? "fa-person-rays" : "fa-rotate") : (g.persistent ? "fa-anchor" : "fa-objects-column");
+    const mode = g.swap ? (g.exclusive ? "Solo run" : "Take turns") : (g.persistent ? "Always-on" : "Run together");
+    const chips = (g.members || []).map(m => {
+      const dep = depByLabel[m];
+      const srv = (dep && dep.servers || []).join(", ");
+      return `<span class="sg-member-chip" title="${escHtml(srv ? "serves on: " + srv : "")}"><i class="fa-solid fa-cube" style="color:var(--accent)"></i>${escHtml((dep && dep.title) || m)}</span>`;
+    }).join("") || '<span class="hint">no members</span>';
+    const flags = [
+      g.swap ? '<span class="on"><i class="fa-solid fa-rotate"></i> take turns</span>' : '',
+      g.exclusive ? '<span class="on"><i class="fa-solid fa-broom"></i> clears stage</span>' : '',
+      g.persistent ? '<span class="on"><i class="fa-solid fa-anchor"></i> stays loaded</span>' : '',
+    ].filter(Boolean).join(" ") || '<span>plain co-serving</span>';
+    card.innerHTML = `
+      <div class="sg-group-head">
+        <div class="sg-group-title">
+          <i class="fa-solid ${icon}" style="color:var(--accent)"></i>
+          ${escHtml(g.name)}
+          <span class="badge" style="background:var(--accent-dim);color:var(--accent)">${escHtml(mode)}</span>
+        </div>
+        <div class="scan-model-actions">
+          <button class="small" data-act="edit">Edit</button>
+          <button class="small danger" data-act="delete">Delete</button>
+        </div>
+      </div>
+      ${g.description ? `<div class="sg-group-desc">${escHtml(g.description)}</div>` : ""}
+      <div class="sg-group-members">${chips}</div>
+      <div class="sg-group-behavior">${flags}</div>`;
+    card.querySelector('[data-act="edit"]').onclick = () => {
+      $("#sgroup-original-name").value = g.name;
+      $("#sg-name").value = g.name;
+      $("#sg-description").value = g.description || "";
+      $("#sg-swap").checked = !!g.swap;
+      $("#sg-exclusive").checked = !!g.exclusive;
+      $("#sg-persistent").checked = !!g.persistent;
+      $("#sg-modal-title").innerHTML = `<i class="fa-solid fa-layer-group"></i> Edit ${escHtml(g.name)}`;
+      // highlight the card whose flags match exactly (falls back to none for custom combos)
+      const gflags = [g.swap && "swap", g.exclusive && "exclusive", g.persistent && "persistent"].filter(Boolean).sort().join(",");
+      document.querySelectorAll("#sg-modal .sg-preset-card").forEach(c => {
+        const cflags = (c.dataset.flags || "").split(",").filter(Boolean).sort().join(",");
+        c.classList.toggle("selected", cflags === gflags);
+      });
+      renderServeGroupMembers(g.members, g.name).then(() => {
+        const modal = $("#sg-modal");
+        modal.classList.remove("hidden");
+        modal.setAttribute("aria-hidden", "false");
+        sgModalShow(1);
+      });
+    };
+    card.querySelector('[data-act="delete"]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (!armed(btn, "Delete")) return;
+      btn.disabled = true;
+      try {
+        await api("DELETE", `/api/swap-groups/${encodeURIComponent(g.name)}`);
+        toast(`Deleted serve group ${g.name}`, "ok");
+        pushSwapRoutes(`serve group ${g.name} deleted`);
+        loadServeGroups();
+      } catch (err) { toast(`Delete failed: ${err.message}`, "bad"); btn.disabled = false; btn.textContent = "Delete"; }
+    };
+    body.appendChild(card);
+  }
+}
+
+// push regenerated routes (no restart — daemon watches the config)
+async function pushSwapRoutes(why) {
+  try {
+    const r = await api("POST", "/api/swap/push");
+    const n = (r.models || []).length;
+    toast(`${why || "Saved"} — swap routes pushed (${n} models)`, "ok");
+  } catch (err) { toast(`Saved, but route push failed: ${err.message} — Launch All to apply`, "bad", 9000); }
+}
+
+on("#sg-modal-save", "click", async () => {
+  const data = {
+    name: $("#sg-name").value.trim(),
+    description: $("#sg-description").value.trim(),
+    members: readServeGroupMembers(),
+    swap: $("#sg-swap").checked,
+    exclusive: $("#sg-exclusive").checked,
+    persistent: $("#sg-persistent").checked,
+  };
+  if (!data.name) { toast("name the group", "bad"); return; }
+  if (!data.members.length) { toast("pick at least one member deployment", "bad"); return; }
+  const original = $("#sgroup-original-name").value;
+  try {
+    const res = original
+      ? await api("PUT", `/api/swap-groups/${encodeURIComponent(original)}`, data)
+      : await api("POST", "/api/swap-groups", data);
+    $("#sg-modal").classList.add("hidden");
+    $("#sg-modal").setAttribute("aria-hidden", "true");
+    loadServeGroups();
+    pushSwapRoutes(`Serve group ${data.name} saved`);
+    if (res && res.warnings && res.warnings.length) {
+      uiNotice(`Serve group "${data.name}" saved with warnings`, res.warnings);
+    }
+  } catch (err) { toast(err.message, "bad"); }
+});
+
+/* ---------------- models ---------------- */
+let flagsMode = "rows";   // "rows" | "text"
+
+/* flags<->text conversion: one --flag [value] per line */
+function flagsToText(flags) {
+  return Object.entries(flags || {}).map(([k, v]) => {
+    if (v === true) return `--${k}`;
+    return `--${k} ${v}`;
+  }).join("\n");
+}
+
+function textToFlags(text) {
+  const flags = {};
+  for (const line of (text || "").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const parts = t.replace(/^--/, "").split(/\s+/);
+    const key = parts[0];
+    if (!key) continue;
+    const raw = parts.slice(1).join(" ");
+    if (raw === "") flags[key] = true;
+    else if (raw === "true" || raw === "false") flags[key] = raw === "true";
+    else if (!isNaN(raw) && raw !== "") flags[key] = Number(raw);
+    else flags[key] = raw;
+  }
+  return flags;
+}
+
+function setFlagsMode(mode) {
+  flagsMode = mode;
+  const isRows = mode === "rows";
+  if (!isRows) {
+    // rows -> text: serialize current chip state
+    $("#flags-text").value = flagsToText(readFlags());
+  } else {
+    // text -> rows: parse text into chips
+    const flags = textToFlags($("#flags-text").value);
+    $("#flags-container").innerHTML = "";
+    for (const [k, v] of Object.entries(flags)) addFlagRow(k, v);
+  }
+  $("#flags-container").hidden = !isRows;
+  $("#flags-row-actions").hidden = !isRows;
+  $("#flags-text").hidden = isRows;
+  $("#flags-mode-rows").style.borderColor = isRows ? "var(--accent)" : "";
+  $("#flags-mode-text").style.borderColor = !isRows ? "var(--accent)" : "";
+  $("#flags-mode-hint").textContent = isRows
+    ? "one --flag value per pair" : "one --flag [value] per line · # comments";
+}
+
+on("#flags-mode-rows", "click", () => setFlagsMode("rows"));
+on("#flags-mode-text", "click", () => setFlagsMode("text"));
+
+function addFlagRow(key = "", value = "") {
+  const row = document.createElement("div");
+  row.className = "flag-row";
+  row.innerHTML = `<input class="flag-key" placeholder="ctx-size" value="${key}"><input class="flag-value" placeholder="200000" value="${value}"><button type="button" class="small danger">x</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("#flags-container").appendChild(row);
+}
+on("#add-flag", "click", () => addFlagRow());
+
+function applyTensorModeUI() {
+  const mode = $("#mo-tensor-mode")?.value || "auto";
+  const elManual = $("#mo-tensor-analysis-wrap");   // analysis/preview row (fit only)
+  const elMargin = $("#mo-fit-margin-wrap");
+  const elRam = $("#mo-fit-ram-wrap");
+  const elSplit = $("#mo-tensor-split-wrap");
+  if (elManual) elManual.hidden = mode !== "fit";
+  if (elMargin) elMargin.hidden = mode !== "fit";
+  if (elRam) elRam.hidden = mode !== "fit";
+  // when we collapsed the two fit rows into one, elRam may be null — treat margin wrap as proxy for both
+  if (!elRam && elMargin) elMargin.hidden = mode !== "fit";
+  if (elSplit) elSplit.hidden = mode !== "split";
+}
+on("#mo-tensor-mode", "change", applyTensorModeUI);
+
+function readFlags() {
+  if (flagsMode === "text") return textToFlags($("#flags-text").value);
+  const flags = {};
+  document.querySelectorAll("#flags-container .flag-row").forEach((row) => {
+    const key = row.querySelector(".flag-key").value.trim().replace(/^--/, "");
+    const raw = row.querySelector(".flag-value").value.trim();
+    if (!key) return;
+    if (raw === "true" || raw === "false") flags[key] = raw === "true";
+    else if (raw !== "" && !isNaN(raw)) flags[key] = Number(raw);
+    else flags[key] = raw;
+  });
+  return flags;
+}
+
+async function refreshMoGroups(selected) {
+  const sel = $("#mo-group");
+  if (!sel) return;
+  let groups = [];
+  try { groups = await api("GET", "/api/groups"); } catch (_) {}
+  const cur = selected || sel.value || "";
+  sel.innerHTML = '<option value="">(custom / no group)</option>' + groups.map(g => `<option value="${escHtml(g.name)}">${escHtml(g.name)} — ${escHtml((g.machines||[]).join(", "))}</option>`).join("");
+  sel.value = cur;
+  if (selected && !groups.find(g=>g.name===selected)) sel.value = "";
+}
+
+function modelFormLoad(m, isEdit) {
+  // isEdit=true only for a SAVED model via table Edit/row click. Scan fills
+  // and fresh forms are new machines even with a suggested id — conflating
+  // the two would hide the wizard (same bug class as the machines wizard).
+  const editing = isEdit ?? Boolean(m.model_id);
+  $("#model-original-id").value = editing ? (m.model_id || "") : "";
+  $("#mo-id").value = m.model_id || "";
+  $("#mo-name").value = m.name || "";
+  $("#mo-path").value = m.base_path || "";
+  $("#mo-runtime").value = m.runtime || "llama";
+  // runtime: custom (external server) — kind/bat/port round-trip so a
+  // custom model is a fully editable saved config, not a hand-only file
+  const mc = m.custom || {};
+  $("#mo-custom-kind").value = mc.kind || "script";
+  $("#mo-custom-bat").value = mc.start_script || mc.bat || "";
+  $("#mo-custom-stop-bat").value = mc.stop_script || mc.stop_bat || "";
+  $("#mo-custom-port").value = mc.port ?? "";
+  $("#mo-custom-proxy").value = mc.proxy || "";
+  $("#mo-custom-ep").value = mc.checkEndpoint || "";
+  $("#mo-custom-cmd").value = mc.cmd || "";
+  $("#mo-custom-cmdstop").value = mc.cmdStop || "";
+  $("#mo-custom-env").value = Object.entries(mc.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+  $("#mo-custom-script").value = mc.script || "";
+  $("#mo-custom-vision").checked = mc.vision === true;
+  syncCustomRow();
+  const mode = (m.tensor_split_mode === "manual") ? "fit" : (m.tensor_split_mode || "fit");
+  $("#mo-tensor-mode").value = mode;
+  $("#mo-tensor-split").value = m.tensor_split || "";
+  $("#mo-fit-margin").value = m.fit_margin || 1024;
+  $("#mo-fit-ram-allow").value = m.fit_ram_allow ?? 1024;
+  $("#mo-order-policy").value = m.device_order_policy || "vram-first";
+  applyTensorModeUI();
+  $("#mo-llama-bin").value = m.llama_bin || "";
+  if (!m.llama_bin) getAppSettings().then(s => {
+    if (!$("#mo-llama-bin").value) {
+      $("#mo-llama-bin").value = s.llama_bin
+        ? s.llama_bin.replace(/\/?$/, "") + "/llama-server"
+        : "~/llama.cpp/build/bin/llama-server";
+    }
+  });
+  refreshMoGroups(m.group || "");
+  $("#mo-pinned").checked = !!m.pinned;
+  $("#mo-ttl").value = m.ttl || "";
+  // common flags toggles
+  const f = m.flags || {};
+  $("#flag-ctx-size").value = f["ctx-size"] || f["c"] || "";
+  $("#flag-flash-attn").checked = f["flash-attn"] === "on" || f["flash-attn"] === true;
+  $("#flag-jinja").checked = !!f["jinja"];
+  $("#flag-cache-k").value = f["cache-type-k"] || "";
+  $("#flag-cache-v").value = f["cache-type-v"] || "";
+  if (!m.model_id && !Object.keys(f).length) {
+    // blank new-model form: pre-apply the known-good defaults
+    // (q8 KV, flash, jinja) — Tune refines from here, ctx stays user's
+    $("#flag-flash-attn").checked = true;
+    $("#flag-jinja").checked = true;
+    $("#flag-cache-k").value = "q8_0";
+    $("#flag-cache-v").value = "q8_0";
+  }
+  renderModelServers(m);
+  $("#flags-container").innerHTML = "";
+  for (const [k, v] of Object.entries(m.flags || {})) addFlagRow(k, v);
+  $("#flags-text").value = flagsToText(m.flags || {});
+  $("#model-cancel").hidden = !editing;
+  // Advanced is always open by default (wizard decision) — no collapsing logic
+  const adv = $("#mo-advanced");
+  if (adv) adv.open = true;
+  try{ syncTensorChips(); syncOrderChips(); syncToggleChip("chip-pinned","mo-pinned"); syncToggleChip("chip-flash-attn","flag-flash-attn"); syncToggleChip("chip-jinja","flag-jinja"); syncToggleChip("chip-load-balance","mo-load-balance"); syncToggleChip("chip-lb-keep-warm","mo-lb-keep-warm"); }catch(_){}
+  updateAdvancedBadge();
+  // variants / load-balanced replicas
+  const lb = $("#mo-load-balance");
+  if (lb) lb.checked = !!m.load_balance;
+  const lbs = $("#mo-lb-strategy");
+  if (lbs) lbs.value = m.lb_strategy || "least_inflight";
+  const lbk = $("#mo-lb-keep-warm");
+  if (lbk) lbk.checked = m.lb_keep_warm !== false;
+  const lbm = $("#mo-lb-max-inflight");
+  if (lbm) lbm.value = m.lb_max_inflight || (m.flags || {}).parallel || 1;
+  renderVariants(m.variants || []);
+  // show the additional-configs card whenever a model is being configured
+  const vcard = $("#variants-card");
+  if (vcard) vcard.style.display = "block";
+  // add mode = 3-step wizard (Source → Hardware → Details); edit mode
+  // follows the same wizard but starts at step 2, prefilled
+  mowizShow(editing ? 2 : 1);
+}
+
+/* ---- configure-model wizard: Source → Hardware → Details ---- */
+let mowizStep = 1;
+function mowizEditing() { return Boolean(($("#model-original-id") || {}).value); }
+function mowizShow(n) {
+  mowizStep = Math.min(3, Math.max(1, n));
+  for (const s of [1, 2, 3]) {
+    const el = $("#mowiz-step-" + s);
+    if (el) el.hidden = s !== mowizStep;
+  }
+  document.querySelectorAll("#mowiz-indicator li").forEach(li => {
+    const s = parseInt(li.dataset.s, 10);
+    li.classList.toggle("active", s === mowizStep);
+    li.classList.toggle("done", s < mowizStep);
+  });
+  $("#mowiz-indicator").style.display = "";
+  $("#mowiz-nav").style.display = "";
+  const bar = $("#model-actions");
+  if (bar) bar.style.display = mowizStep !== 3 ? "none" : "";
+  $("#mowiz-back").disabled = mowizStep === 1;
+  // Continue on the last step acts as Save
+  const mowizNextBtn = $("#mowiz-next");
+  if (mowizNextBtn) mowizNextBtn.textContent = mowizStep === 3 ? "Save ✓" : "Continue →";
+  if (mowizEditing()) $("#model-form-title").textContent = `Edit ${$("#model-original-id").value}`;
+  else $("#model-form-title").textContent = `Configure model — step ${mowizStep} of 3`;
+  // landing back on Source re-syncs the list (download may have landed)
+  if (mowizStep === 1 && $("#tab-models")?.classList.contains("active")) runScan();
+}
+function mowizHardwareCount() {
+  const cl = $("#mo-servers-chip-list");
+  return cl ? cl.querySelectorAll("input[type=checkbox]:checked").length : 0;
+}
+function mowizNext() {
+  if (mowizStep === 1) {
+    if (!$("#mo-path").value.trim()) { toast("Pick a scanned model or paste a model path", "bad"); return; }
+    // refresh hardware chips for the picked path's group, then advance
+    mowizShow(2);
+    return;
+  }
+  if (mowizStep === 2) {
+    if (!mowizHardwareCount()) { toast("Select at least one GPU/RAM chip", "bad"); return; }
+    mowizShow(3);
+    return;
+  }
+  if (mowizStep === 3) { saveModelForm($("#mowiz-next")); }
+}
+on("#mowiz-next", "click", mowizNext);
+on("#mowiz-back", "click", () => { if (mowizStep > 1) mowizShow(mowizStep - 1); });
+on("#mowiz-cancel", "click", () => { modelFormLoad({}, false); const vc = $("#variants-card"); if (vc) vc.style.display = "none"; });
+
+/* ---- variants (additional configs per model) ---- */
+function updateVariantsHint(){
+  const hint = $("#mo-variants-hint");
+  if (!hint) return;
+  const n = document.querySelectorAll("#mo-variants-list .variant-card").length;
+  hint.textContent = n ? `(${n})` : "";
+}
+async function renderVariants(variants){
+  const list = $("#mo-variants-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const arr = variants || [];
+  for (let i=0;i<arr.length;i++){
+    await addVariantCard(arr[i]);
+  }
+  updateVariantsHint();
+}
+async function addVariantCard(data){
+  const list = $("#mo-variants-list");
+  if (!list) return;
+  const card = document.createElement("div");
+  card.className = "variant-card";
+  card._data = data || {};
+  card.innerHTML = `
+    <div class="variant-summary">
+      <div class="variant-summary-main">
+        <div class="variant-summary-title">${escHtml(card._data.label || "config")}</div>
+        <small class="variant-summary-sub"></small>
+      </div>
+      <div class="scan-model-actions">
+        <button type="button" class="small variant-edit">Edit</button>
+        <button type="button" class="small danger variant-remove">Remove</button>
+      </div>
+    </div>`;
+  list.appendChild(card);
+  card.querySelector(".variant-edit").onclick = () => openVariantModal(card);
+  card.querySelector(".variant-remove").onclick = () => { card.remove(); updateVariantsHint(); };
+  refreshVariantSummary(card);
+  updateVariantsHint();
+  return card;
+}
+function refreshVariantSummary(card){
+  const d = card._data || {};
+  const sub = card.querySelector(".variant-summary-sub");
+  if (!sub) return;
+  const parts = [];
+  if (d.servers && d.servers.length) parts.push(`servers: ${d.servers.join(", ")}`);
+  if (d.group) parts.push(`group: ${d.group}`);
+  if (d.tensor_split_mode) parts.push(`split: ${d.tensor_split_mode}${d.tensor_split ? ` (${d.tensor_split})` : ""}`);
+  const f = d.flags || {};
+  if (f["ctx-size"] || f["c"]) parts.push(`ctx: ${f["ctx-size"] || f["c"]}`);
+  if (f["flash-attn"]) parts.push("flash");
+  if (f["jinja"]) parts.push("jinja");
+  if (d.pinned) parts.push("pinned");
+  if (d.load_balance) parts.push(`load-balanced (${d.lb_max_inflight || 1}/replica)`);
+  sub.textContent = parts.length ? parts.join(" · ") : "no overrides — inherits primary";
+}
+/* ---- variant modal wizard (separate from the primary model wizard) ---- */
+let variantModalCard = null;
+function openVariantModal(card){
+  variantModalCard = card;
+  const modal = $("#variant-modal");
+  if (!modal) return;
+  const d = card._data || {};
+  const f = d.flags || {};
+  // label
+  $("#variant-modal .v-label").value = d.label || "";
+  // group
+  const gsel = $("#variant-modal .v-group");
+  gsel.innerHTML = '<option value="">(inherit)</option>';
+  api("GET", "/api/groups").then(groups => {
+    for (const g of groups) {
+      const opt = document.createElement("option");
+      opt.value = g.name; opt.textContent = g.name;
+      if (d.group === g.name) opt.selected = true;
+      gsel.appendChild(opt);
+    }
+  }).catch(() => {});
+  // order / tensor — blank = inherit primary; primary value shown as
+  // placeholder/title so the inherited advanced config is visible + editable
+  // (mirrors the primary Advanced editor: auto/fit/split + weights field).
+  let _pMode = "", _pSplit = "", _pFitM = "", _pFitR = "", _pOrder = "", _pBin = "";
+  try {
+    _pMode = $("#mo-tensor-mode")?.value || "";
+    _pSplit = $("#mo-tensor-split")?.value || "";
+    _pFitM = $("#mo-fit-margin")?.value || "";
+    _pFitR = $("#mo-fit-ram-allow")?.value || "";
+    _pOrder = $("#mo-order-policy")?.value || "";
+    _pBin = $("#mo-llama-bin")?.value || "";
+  } catch (_) {}
+  // legacy "manual" value normalizes to "split" (same as primary loader)
+  let _vMode = d.tensor_split_mode || "";
+  if (_vMode === "manual") _vMode = "split";
+  $("#variant-modal .v-order-policy").value = d.device_order_policy || "";
+  $("#variant-modal .v-tensor-mode").value = _vMode;
+  $("#variant-modal .v-fit-margin").value = d.fit_margin != null ? d.fit_margin : "";
+  $("#variant-modal .v-fit-ram").value = d.fit_ram_allow != null ? d.fit_ram_allow : "";
+  const _vSplitEl = $("#variant-modal .v-tensor-split");
+  if (_vSplitEl) _vSplitEl.value = d.tensor_split || "";
+  $("#variant-modal .v-llama-bin").value = d.llama_bin || "";
+  // inherit hints from primary
+  const _setPh = (sel, val) => { const el = modal.querySelector(sel); if (el) el.placeholder = val ? `inherit (${val})` : "inherit"; };
+  _setPh(".v-fit-margin", _pFitM);
+  _setPh(".v-fit-ram", _pFitR);
+  if (_vSplitEl) _vSplitEl.placeholder = _pSplit ? `inherit (${_pSplit})` : "e.g. 8,10,10,6,10";
+  const _binEl = modal.querySelector(".v-llama-bin");
+  if (_binEl) _binEl.placeholder = _pBin ? `inherit (${_pBin})` : "inherit";
+  const _ordSel = modal.querySelector(".v-order-policy");
+  if (_ordSel) _ordSel.title = _pOrder ? `inherit: ${_pOrder}` : "inherit";
+  const _tenSel = modal.querySelector(".v-tensor-mode");
+  if (_tenSel) _tenSel.title = _pMode ? `inherit: ${_pMode}` : "inherit";
+  applyVariantTensorVisibility();
+  $("#variant-modal .v-pinned").checked = !!d.pinned;
+  $("#variant-modal .v-ttl").value = (d.ttl && d.ttl != 0) ? d.ttl : "";
+  // per-variant load balancing (never inherited from the primary)
+  const _vLb = modal.querySelector(".v-lb");
+  if (_vLb) _vLb.checked = !!d.load_balance;
+  const _vLbKeep = modal.querySelector(".v-lb-keep");
+  if (_vLbKeep) _vLbKeep.checked = d.lb_keep_warm !== false;
+  const _vLbStrat = modal.querySelector(".v-lb-strategy");
+  if (_vLbStrat) _vLbStrat.value = d.lb_strategy || "least_inflight";
+  const _vLbMax = modal.querySelector(".v-lb-max");
+  if (_vLbMax) _vLbMax.value = d.lb_max_inflight || f.parallel || 1;
+  // flags — prefill with effective (primary + override) so a slight tweak
+  // doesn't require retyping everything. Save diffs back to primary to
+  // preserve inherit where values are unchanged.
+  let primaryFlags = {};
+  try { primaryFlags = (typeof readFlags === "function") ? (readFlags() || {}) : {}; } catch (_) { primaryFlags = {}; }
+  const eff = Object.assign({}, primaryFlags, f);
+  $("#variant-modal .v-ctx").value = f["ctx-size"] || f["c"] || "";
+  $("#variant-modal .v-ctx").placeholder = eff["ctx-size"] || eff["c"] ? `inherit (${eff["ctx-size"] || eff["c"]})` : "inherit";
+  $("#variant-modal .v-flash").checked = f["flash-attn"] === "on" || f["flash-attn"] === true;
+  $("#variant-modal .v-jinja").checked = !!f["jinja"];
+  $("#variant-modal .v-cache-k").value = f["cache-type-k"] || "";
+  $("#variant-modal .v-cache-v").value = f["cache-type-v"] || "";
+  if (!$("#variant-modal .v-cache-k").querySelector(`option[value="${primaryFlags["cache-type-k"] || ""}"]`)) {}
+  $("#variant-modal .v-cache-k").title = primaryFlags["cache-type-k"] ? `inherit: ${primaryFlags["cache-type-k"]}` : "inherit";
+  $("#variant-modal .v-cache-v").title = primaryFlags["cache-type-v"] ? `inherit: ${primaryFlags["cache-type-v"]}` : "inherit";
+  const commonKeys = new Set(["ctx-size","c","flash-attn","jinja","cache-type-k","cache-type-v"]);
+  const variantExtra = Object.entries(f).filter(([k])=>!commonKeys.has(k)).map(([k,v])=> `--${k} ${v===true?"" : v}`.trim()).join("\n");
+  const primaryExtra = Object.entries(primaryFlags).filter(([k])=>!commonKeys.has(k)).map(([k,v])=> `--${k} ${v===true?"" : v}`.trim()).join("\n");
+  // If this config has no own extra flags, start from the primary's current
+  // flags so the user can tweak rather than retype. If it already has
+  // overrides, show those (existing behavior) — primary is still visible via title.
+  const flagsTa = $("#variant-modal .v-flags-text");
+  flagsTa.value = variantExtra || primaryExtra || "";
+  flagsTa.title = variantExtra ? (primaryExtra ? `primary flags:\n${primaryExtra}` : "") : "showing primary flags — edit to create an override";
+  // stash primary snapshot for diff-on-save
+  try { modal._primaryFlags = JSON.parse(JSON.stringify(primaryFlags)); } catch (_) { modal._primaryFlags = primaryFlags; }
+  // render hardware
+  const hwContainer = $("#variant-modal-hw");
+  renderVariantServers(d, hwContainer).then(() => {
+    syncVariantModalChips();
+    wireVariantModalCtxSync();
+  });
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  variantModalShow(1);
+}
+function closeVariantModal(){
+  const modal = $("#variant-modal");
+  if (modal) { modal.classList.add("hidden"); modal.setAttribute("aria-hidden", "true"); }
+  variantModalCard = null;
+}
+function variantModalShow(n){
+  const modal = $("#variant-modal");
+  if (!modal) return;
+  modal._vstep = Math.min(3, Math.max(1, n));
+  for (const s of [1, 2, 3]) {
+    const el = modal.querySelector(".vwiz-step-" + s);
+    if (el) el.hidden = s !== modal._vstep;
+  }
+  modal.querySelectorAll(".vwiz-indicator li").forEach(li => {
+    const s = parseInt(li.dataset.s, 10);
+    li.classList.toggle("active", s === modal._vstep);
+    li.classList.toggle("done", s < modal._vstep);
+  });
+  const back = modal.querySelector(".vwiz-back");
+  const next = modal.querySelector(".vwiz-next");
+  const save = $("#variant-modal-save");
+  if (back) back.disabled = modal._vstep === 1;
+  if (next) next.hidden = modal._vstep === 3;
+  if (save) save.hidden = modal._vstep !== 3;
+  if (modal._vstep === 1) {
+    const src = modal.querySelector(".v-source-display");
+    if (src) {
+      const p = ($("#mo-path") || {}).value || "";
+      src.innerHTML = p
+        ? `<i class="fa-solid fa-cube"></i> <code>${escHtml(p)}</code>`
+        : `<span class="status-warn">No model file picked yet — set it in the primary Source step above.</span>`;
+    }
+  }
+}
+function variantModalNext(){
+  const modal = $("#variant-modal");
+  if (!modal) return;
+  const step = modal._vstep || 1;
+  if (step >= 3) return;
+  if (step === 2) {
+    const n = modal.querySelectorAll("#variant-modal-hw input[type=checkbox]:checked").length;
+    if (!n) { toast("Select at least one GPU/RAM chip for this config", "bad"); return; }
+  }
+  variantModalShow(step + 1);
+}
+async function variantModalSave(){
+  const modal = $("#variant-modal");
+  if (!modal || !variantModalCard) return;
+  const label = modal.querySelector(".v-label").value.trim();
+  if (!label) { toast("Label is required", "bad"); return; }
+  const hwContainer = $("#variant-modal-hw");
+  const selectedHardware = hwContainer?._selectedHardware || new Set();
+  const deviceOrder = Array.from(selectedHardware).join(",");
+  const exposeConfig = {};
+  const machineNames = new Set();
+  selectedHardware.forEach(hw => {
+    const { machine: machineName, resource } = parseChip(hw);
+    machineNames.add(machineName);
+    if (!exposeConfig[machineName]) exposeConfig[machineName] = { gpus: [], ram: false };
+    if (resource.startsWith("CUDA") || resource.startsWith("ROCm")) exposeConfig[machineName].gpus.push(resource);
+    if (resource === "RAM") exposeConfig[machineName].ram = true;
+  });
+  const exposeUpdates = {};
+  for (const [mn, hw] of Object.entries(exposeConfig)) {
+    if (hw.gpus.length && hw.ram) exposeUpdates[mn] = { mode: "both", gpus: hw.gpus };
+    else if (hw.gpus.length) exposeUpdates[mn] = { mode: "vram", gpus: hw.gpus };
+    else if (hw.ram) exposeUpdates[mn] = { mode: "ram", gpus: [] };
+  }
+  const vGroup = modal.querySelector(".v-group").value || "";
+  const vOrder = modal.querySelector(".v-order-policy").value || "";
+  let vTensorMode = modal.querySelector(".v-tensor-mode").value || "";
+  if (vTensorMode === "manual") vTensorMode = "split"; // legacy alias
+  const vFitMargin = modal.querySelector(".v-fit-margin").value.trim() || "";
+  const vFitRam = modal.querySelector(".v-fit-ram").value.trim() || "";
+  const vTensorSplit = (modal.querySelector(".v-tensor-split")?.value || "").trim() || "";
+  const vLlamaBin = modal.querySelector(".v-llama-bin").value.trim() || "";
+  const vPinned = modal.querySelector(".v-pinned").checked || false;
+  const vTtl = modal.querySelector(".v-ttl").value.trim() || "";
+  const vLb = modal.querySelector(".v-lb")?.checked || false;
+  const vLbKeep = modal.querySelector(".v-lb-keep")?.checked !== false;
+  const vLbStrategy = modal.querySelector(".v-lb-strategy")?.value || "least_inflight";
+  const vLbMax = Math.max(1, parseInt(modal.querySelector(".v-lb-max")?.value, 10) || 1);
+  if (vLb && !deviceOrder) {
+    toast("Load balancing needs hardware on at least one machine", "bad");
+    return;
+  }
+  const vCtx = modal.querySelector(".v-ctx").value.trim() || "";
+  const vFlash = modal.querySelector(".v-flash").checked || false;
+  const vJinja = modal.querySelector(".v-jinja").checked || false;
+  const vCacheK = modal.querySelector(".v-cache-k").value || "";
+  const vCacheV = modal.querySelector(".v-cache-v").value || "";
+  const vExtraText = modal.querySelector(".v-flags-text").value || "";
+  let vFlags = null;
+  const hasFlagOverride = vCtx || vFlash || vJinja || vCacheK || vCacheV || vExtraText.trim();
+  if (hasFlagOverride) {
+    vFlags = {};
+    if (vCtx) vFlags["ctx-size"] = isNaN(vCtx) ? vCtx : Number(vCtx);
+    if (vFlash) vFlags["flash-attn"] = "on";
+    if (vJinja) vFlags["jinja"] = true;
+    if (vCacheK) vFlags["cache-type-k"] = vCacheK;
+    if (vCacheV) vFlags["cache-type-v"] = vCacheV;
+    if (vExtraText.trim()) Object.assign(vFlags, textToFlags(vExtraText));
+    // diff against primary so untouched prefilled values stay inherited
+    // (keeps "slight tweak" saves minimal instead of duplicating all flags)
+    try {
+      const base = (modal && modal._primaryFlags) || {};
+      const sameVal = (a, b) => {
+        if (a === b) return true;
+        // flash-attn "on" vs true equivalence
+        if ((a === "on" || a === true) && (b === "on" || b === true)) return true;
+        return String(a) === String(b);
+      };
+      for (const k of Object.keys(vFlags)) {
+        let bv = base[k];
+        // ctx-size / c alias
+        if ((k === "ctx-size" || k === "c") && bv === undefined) bv = base[k === "ctx-size" ? "c" : "ctx-size"];
+        if (bv !== undefined && sameVal(vFlags[k], bv)) delete vFlags[k];
+      }
+      if (!Object.keys(vFlags).length) vFlags = null;
+    } catch (_) {}
+  }
+  const _prevVar = variantModalCard._data || {};
+  variantModalCard._data = {
+    ..._prevVar,
+    label,
+    servers: Array.from(machineNames),
+    device_order: (deviceOrder || null),
+    device_order_policy: vOrder || null,
+    expose: Object.keys(exposeUpdates).length ? exposeUpdates : null,
+    group: vGroup || null,
+    tensor_split_mode: vTensorMode || null,
+    tensor_split: vTensorSplit || null,
+    fit_margin: vFitMargin ? parseInt(vFitMargin,10) : null,
+    fit_ram_allow: vFitRam ? parseInt(vFitRam,10) : null,
+    llama_bin: vLlamaBin || null,
+    flags: vFlags,
+    pinned: vPinned ? true : null,
+    ttl: vTtl ? parseInt(vTtl,10) : null,
+    load_balance: vLb ? true : null,
+    lb_keep_warm: vLb ? vLbKeep : null,
+    lb_strategy: vLb ? vLbStrategy : null,
+    lb_max_inflight: vLb ? vLbMax : null
+  };
+  refreshVariantSummary(variantModalCard);
+  closeVariantModal();
+  // Saving an additional config persists the WHOLE model (primary + every
+  // variant) immediately — no second "Save model" click required.
+  await saveModelForm($("#model-save"), true);
+}
+/* mirrors the primary applyTensorModeUI: fit shows margins, split shows
+   weights. Blank (inherit) falls back to the primary's live mode so the
+   visible fields always match what will actually apply. */
+function applyVariantTensorVisibility(){
+  const modal = $("#variant-modal");
+  if (!modal) return;
+  let mode = modal.querySelector(".v-tensor-mode")?.value || "";
+  if (!mode) {
+    try { mode = $("#mo-tensor-mode")?.value || "fit"; } catch (_) { mode = "fit"; }
+  }
+  if (mode === "manual") mode = "split";
+  const fitWrap = modal.querySelector(".v-fit-wrap");
+  const splitWrap = modal.querySelector(".v-split-wrap");
+  if (fitWrap) fitWrap.hidden = mode !== "fit";
+  if (splitWrap) splitWrap.hidden = mode !== "split";
+}
+function syncVariantModalChips(){
+  const modal = $("#variant-modal");
+  if (!modal) return;
+  let tVal = modal.querySelector(".v-tensor-mode").value || "";
+  if (tVal === "manual") { tVal = "split"; modal.querySelector(".v-tensor-mode").value = "split"; }
+  modal.querySelectorAll(".v-chips-tensor-mode .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.value===tVal));
+  const oVal = modal.querySelector(".v-order-policy").value || "";
+  modal.querySelectorAll(".v-chips-order .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.value===oVal));
+  [[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"],
+   [".v-chip-lb",".v-lb"],[".v-chip-lb-keep",".v-lb-keep"]].forEach(([chipSel,inpSel])=>{
+    const chip = modal.querySelector(chipSel), inp = modal.querySelector(inpSel);
+    if (chip && inp) { chip.classList.toggle("active", inp.checked); chip.dataset.checked = inp.checked ? "true":"false"; }
+  });
+  applyVariantTensorVisibility();
+}
+function wireVariantModalCtxSync(){
+  const modal = $("#variant-modal");
+  if (!modal || modal._ctxWired) return;
+  modal._ctxWired = true;
+  const box = modal.querySelector(".v-ctx");
+  const ta = modal.querySelector(".v-flags-text");
+  if (!box || !ta) return;
+  let syncing = false;
+  // generic upsert of `--key value` inside the variant's raw-text view
+  const upsertLine = (key, value) => {
+    const v = (value ?? "").toString().trim();
+    const re = new RegExp(`^\\s*--${key}(\\s|$|=)`);
+    const out = [];
+    let done = false;
+    for (const line of ta.value.split("\n")) {
+      if (re.test(line)) {
+        if (!done && v) { out.push(`--${key} ${v}`); done = true; }
+      } else out.push(line);
+    }
+    if (!done && v) out.push(`--${key} ${v}`);
+    ta.value = out.join("\n");
+  };
+  box.addEventListener("input", () => {
+    if (syncing) return; syncing = true;
+    try {
+      const v = box.value.trim();
+      upsertLine("ctx-size", v);
+      // keep ctx-size/c alias from disagreeing: a --c line mirrors ctx
+      const hasC = /^\s*--c(\s|$|=)/m.test(ta.value);
+      if (hasC) upsertLine("c", v);
+    } finally { syncing = false; }
+  });
+  // KV cache dropdowns <-> raw text (same live binding as ctx above)
+  for (const key of ["cache-type-k", "cache-type-v"]) {
+    const sel = modal.querySelector(key === "cache-type-k" ? ".v-cache-k" : ".v-cache-v");
+    if (!sel) continue;
+    for (const evt of ["input", "change"]) sel.addEventListener(evt, () => {
+      if (syncing) return; syncing = true;
+      try { upsertLine(key, sel.value); } finally { syncing = false; }
+    });
+  }
+  ta.addEventListener("input", () => {
+    if (syncing) return;
+    const f = textToFlags(ta.value);
+    const ctx = f["ctx-size"] ?? f["c"] ?? null;
+    const k = f["cache-type-k"], v = f["cache-type-v"];
+    if (ctx === null || ctx === true) { /* leave ctx alone */ }
+    else {
+      syncing = true;
+      try { if (box.value !== String(ctx)) box.value = String(ctx); } finally { syncing = false; }
+    }
+    for (const [key, val] of [["cache-type-k", k], ["cache-type-v", v]]) {
+      if (val === undefined || val === true) continue; // absent or mid-typing bare flag
+      const sel = modal.querySelector(key === "cache-type-k" ? ".v-cache-k" : ".v-cache-v");
+      syncing = true;
+      try { if (sel && sel.value !== String(val)) sel.value = String(val); } finally { syncing = false; }
+    }
+  });
+}
+on("#variant-modal-backdrop", "click", closeVariantModal);
+on("#variant-modal-close", "click", closeVariantModal);
+on("#variant-modal-cancel", "click", closeVariantModal);
+on("#variant-modal .vwiz-back", "click", () => {
+  const modal = $("#variant-modal");
+  if (modal && (modal._vstep || 1) > 1) variantModalShow((modal._vstep || 1) - 1);
+});
+on("#variant-modal .vwiz-next", "click", variantModalNext);
+on("#variant-modal-save", "click", variantModalSave);
+document.querySelector("#variant-modal .v-tensor-mode")?.addEventListener("change", syncVariantModalChips);
+document.querySelectorAll("#variant-modal .v-chips-tensor-mode .hw-chip").forEach(b => {
+  b.addEventListener("click", () => {
+    const modal = $("#variant-modal");
+    if (!modal) return;
+    modal.querySelector(".v-tensor-mode").value = b.dataset.value;
+    syncVariantModalChips();
+  });
+});
+document.querySelectorAll("#variant-modal .v-chips-order .hw-chip").forEach(b => {
+  b.addEventListener("click", () => {
+    const modal = $("#variant-modal");
+    if (!modal) return;
+    modal.querySelector(".v-order-policy").value = b.dataset.value;
+    syncVariantModalChips();
+  });
+});
+[[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"],
+ [".v-chip-lb",".v-lb"],[".v-chip-lb-keep",".v-lb-keep"]].forEach(([chipSel,inpSel])=>{
+  document.querySelectorAll(`#variant-modal ${chipSel}`).forEach(chip => {
+    chip.addEventListener("click", () => {
+      const modal = $("#variant-modal");
+      if (!modal) return;
+      const inp = modal.querySelector(inpSel);
+      inp.checked = !inp.checked;
+      syncVariantModalChips();
+    });
+  });
+});
+async function renderVariantServers(vData, container){
+  let machines = [];
+  try { machines = await api("GET", API_MACHINES); } catch (_) { container.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
+  const modelServers = new Set(vData.servers || []);
+  let selectedHardware = new Set();
+  if (vData.device_order) {
+    vData.device_order.split(",").forEach(d => { const t=d.trim(); if(t) selectedHardware.add(t); });
+  } else if (modelServers.size) {
+    for (const mac of machines) {
+      if (modelServers.has(mac.name)) {
+        const d = mac.detected || {};
+        (d.gpu_names || []).forEach((_, i) => selectedHardware.add(`${mac.name}-${gpuPrefix(mac.gpu_vendor)}${i}`));
+        if (d.cores) selectedHardware.add(`${mac.name}-RAM`);
+      }
+    }
+  }
+  container.innerHTML = machines.map(mac => {
+    const d = mac.detected || {};
+    const gpus = d.gpu_names || [];
+    const pref = gpuPrefix(mac.gpu_vendor);
+    const hasRAM = d.ram_total_gb && d.ram_total_gb > 0;
+    const ramGB = hasRAM ? ramChipGB(d.ram_total_gb) : 0;
+    let gpuCheckboxes = gpus.map((gpu, i) => {
+      const id = `${mac.name}-${pref}${i}`;
+      const checked = selectedHardware.has(id) ? "checked" : "";
+      return '<label class="hw-chip"><input type="checkbox" value="' + escHtml(id) + '" ' + checked + ' data-machine="' + escHtml(mac.name) + '"><i class="fa-solid fa-microchip chip-icon"></i><span class="chip-name">' + escHtml(gpu) + '</span><span class="chip-sub">' + pref + i + '</span></label>';
+    }).join("");
+    let ramCheckbox = "";
+    if (hasRAM) {
+      const id = `${mac.name}-RAM`;
+      const checked = selectedHardware.has(id) ? "checked" : "";
+      ramCheckbox = '<label class="hw-chip ram-chip"><input type="checkbox" value="' + escHtml(id) + '" ' + checked + ' data-machine="' + escHtml(mac.name) + '"><i class="fa-solid fa-memory chip-icon"></i><span class="chip-name">RAM (' + ramGB + ' GB)</span><span class="chip-sub">~80% of ' + escHtml(String(d.ram_total_gb)) + ' GB</span></label>';
+    }
+    return '<div class="machine-hw-group"><div class="machine-hw-header">' + machineGlyph(mac, "hw-server-icon") + '<strong>' + escHtml(mac.name) + '</strong> <small>' + escHtml(mac.ip) + '</small></div><div class="machine-hw-chips">' + gpuCheckboxes + ramCheckbox + '</div></div>';
+  }).join("");
+  container._selectedHardware = selectedHardware;
+  container._machinesData = machines;
+  try { renderDeviceOrderPreview(container, machines); }
+  catch (e) { console.warn("[ui] device-order preview failed", e); }
+  container.querySelectorAll("input[type=checkbox]").forEach(cb => {
+    cb.onchange = () => {
+      if (cb.checked) container._selectedHardware.add(cb.value);
+      else container._selectedHardware.delete(cb.value);
+      const chip = cb.closest('.hw-chip, .ram-chip');
+      if (chip) chip.classList.toggle('active', cb.checked);
+      try { renderDeviceOrderPreview(container, container._machinesData || machines); }
+      catch (e) { console.warn("[ui] device-order preview failed", e); }
+    };
+  });
+  syncAllHwChips();
+}
+function collectVariants(){
+  const list = $("#mo-variants-list");
+  if (!list) return [];
+  const out = [];
+  list.querySelectorAll(".variant-card").forEach(card => {
+    const d = card._data || {};
+    const label = (d.label || "").trim();
+    if (!label) return;
+    out.push({
+      label,
+      servers: d.servers || [],
+      device_order: d.device_order || null,
+      device_order_policy: d.device_order_policy || null,
+      expose: d.expose || null,
+      group: d.group || null,
+      tensor_split_mode: d.tensor_split_mode || null,
+      tensor_split: d.tensor_split || null,
+      fit_margin: d.fit_margin || null,
+      fit_ram_allow: d.fit_ram_allow || null,
+      llama_bin: d.llama_bin || null,
+      flags: d.flags || null,
+      pinned: d.pinned ? true : null,
+      ttl: d.ttl || null,
+      launch_mode: d.launch_mode || null,
+      launch_mode_local_port: d.launch_mode_local_port ?? null
+    });
+  });
+  return out;
+}
+
+function updateAdvancedBadge(){
+  const badge = $("#mo-advanced-badge");
+  if (!badge) return;
+  let n = 0;
+
+    const mode = $("#mo-tensor-mode")?.value;
+    if (mode && mode!=="auto") n++;
+    if ($("#mo-fit-margin")?.value && $("#mo-fit-margin").value!="1024") n++;
+    if ($("#mo-fit-ram-allow")?.value && $("#mo-fit-ram-allow").value!="4096") n++;
+    // DEC-10 (T4-G2): device-order policy is llama.cpp tensor-placement
+    // vocabulary — under a manifest that hides the tensor_split panel it
+    // is NOT collected and must not badge-count either
+    if (!manifestHiddenPanels().includes("tensor_split")
+        && $("#mo-order-policy")?.value && $("#mo-order-policy").value!=="as-selected") n++;
+    if ($("#mo-llama-bin")?.value.trim()) n++;
+    if ($("#mo-pinned")?.checked) n++;
+    if ($("#mo-ttl")?.value.trim()) n++;
+    const flagCount = document.querySelectorAll("#flags-container .flag-row").length;
+    if (flagCount) n+= flagCount;
+  badge.textContent = n ? `(${n})` : "";
+}
+function syncCommonFlagsToRows(){
+  // push common toggles into flag rows so they save
+  const map = {
+    "ctx-size": $("#flag-ctx-size")?.value.trim(),
+    "flash-attn": $("#flag-flash-attn")?.checked ? "on" : "",
+    "jinja": $("#flag-jinja")?.checked ? true : "",
+    "cache-type-k": $("#flag-cache-k")?.value,
+    "cache-type-v": $("#flag-cache-v")?.value,
+  };
+  for (const [k,v] of Object.entries(map)){
+    // remove existing row for this key
+    document.querySelectorAll("#flags-container .flag-row").forEach(row=>{
+      const key = row.querySelector(".flag-key")?.value.trim().replace(/^--/,"");
+      if (key===k) row.remove();
+    });
+    if (v!=="" && v!==undefined && v!==null && v!==false) addFlagRow(k, v);
+  }
+  upsertFlagLine($("#flag-ctx-size")?.value.trim() || "");
+  updateAdvancedBadge();
+}
+// wire common flags -> badge
+["flag-ctx-size","flag-cache-k","flag-cache-v"].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener("input", ()=>{ updateAdvancedBadge(); }); });
+["flag-flash-attn","flag-jinja"].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener("change", ()=>{ updateAdvancedBadge(); }); });
+
+/* ---- two-way Context binding: common input <-> flag rows <-> raw text ----
+   Editing any one view updates the other two live (previously they only
+   converged on mode-switch, so views silently disagreed mid-edit). */
+let syncingCtx = false;
+function upsertFlagRow(key, value) {
+  let row = null;
+  document.querySelectorAll("#flags-container .flag-row").forEach(r => {
+    const k = r.querySelector(".flag-key")?.value.trim().replace(/^--/, "");
+    if (k === key || (key === "ctx-size" && k === "c")) { if (!row) row = r; else r.remove(); }
+  });
+  const v = (value ?? "").toString().trim();
+  if (!v) { if (row) row.remove(); return; }
+  if (row) { row.querySelector(".flag-key").value = key; row.querySelector(".flag-value").value = v; }
+  else addFlagRow(key, v);
+}
+function upsertFlagLine(value) {
+  upsertFlagTextLine("ctx-size", value);
+}
+function setCtxViews(value, except) {
+  if (syncingCtx) return;
+  syncingCtx = true;
+  try {
+    const v = (value ?? "").toString();
+    if (except !== "common") { const el = $("#flag-ctx-size"); if (el && el.value !== v) el.value = v; }
+    if (except !== "rows") upsertFlagRow("ctx-size", v);
+    if (except !== "text") upsertFlagLine(v);
+    updateAdvancedBadge();
+  } finally { syncingCtx = false; }
+}
+/* ---- two-way KV-cache binding: common dropdowns <-> flag rows <-> raw text ----
+   Mirrors the Context binding: editing the cache-type-k/v dropdowns, a
+   --cache-type-k/--cache-type-v chip row, or the raw text view updates all
+   three live (previously the dropdowns only converged on save/mode-switch,
+   so the views silently disagreed mid-edit). */
+function setKvCacheViews(key, value, except) {
+  if (syncingCtx) return;
+  syncingCtx = true;
+  try {
+    const v = (value ?? "").toString().trim();
+    const sel = key === "cache-type-k" ? $("#flag-cache-k") : $("#flag-cache-v");
+    if (except !== "common" && sel && sel.value !== v) sel.value = v;
+    if (except !== "rows") upsertFlagRow(key, v);
+    if (except !== "text") upsertFlagTextLine(key, v);
+    updateAdvancedBadge();
+  } finally { syncingCtx = false; }
+}
+function upsertFlagTextLine(key, value) {
+  const ta = $("#flags-text");
+  if (!ta) return;
+  const v = (value ?? "").toString().trim();
+  const re = new RegExp(`^\\s*--${key}(\\s|$|=)`);
+  const out = [];
+  let done = false;
+  for (const line of ta.value.split("\n")) {
+    if (re.test(line)) {
+      if (!done && v) { out.push(`--${key} ${v}`); done = true; }
+      // else drop: duplicate line, or cleared value
+    } else out.push(line);
+  }
+  if (!done && v) out.push(`--${key} ${v}`);
+  const next = out.join("\n");
+  if (ta.value !== next) ta.value = next;
+}
+(function wireKvCacheSync() {
+  for (const key of ["cache-type-k", "cache-type-v"]) {
+    const sel = document.getElementById(key === "cache-type-k" ? "flag-cache-k" : "flag-cache-v");
+    if (sel) for (const evt of ["input", "change"]) sel.addEventListener(evt, () => setKvCacheViews(key, sel.value, "common"));
+    const rows = document.getElementById("flags-container");
+    if (rows) rows.addEventListener("input", (e) => {
+      const row = e.target.closest(".flag-row");
+      if (!row) return;
+      const k = row.querySelector(".flag-key")?.value.trim().replace(/^--/, "");
+      if (k === key) setKvCacheViews(key, row.querySelector(".flag-value").value.trim(), "rows");
+    });
+    const text = document.getElementById("flags-text");
+    if (text) text.addEventListener("input", () => {
+      const f = textToFlags(text.value);
+      const v = f[key];
+      if (v === undefined || v === true) return; // absent or mid-typing a bare flag
+      setKvCacheViews(key, String(v), "text");
+    });
+  }
+})();
+(function wireCtxSync() {
+  const common = document.getElementById("flag-ctx-size");
+  if (common) common.addEventListener("input", () => setCtxViews(common.value.trim(), "common"));
+  const rows = document.getElementById("flags-container");
+  if (rows) rows.addEventListener("input", (e) => {
+    const row = e.target.closest(".flag-row");
+    if (!row) return;
+    const k = row.querySelector(".flag-key")?.value.trim().replace(/^--/, "");
+    if (k === "ctx-size" || k === "c") setCtxViews(row.querySelector(".flag-value").value.trim(), "rows");
+  });
+  const text = document.getElementById("flags-text");
+  if (text) text.addEventListener("input", () => {
+    const f = textToFlags(text.value);
+    const v = f["ctx-size"] ?? f["c"] ?? null;
+    if (v === null || v === true) return; // absent or mid-typing a bare flag — leave others alone
+    setCtxViews(String(v), "text");
+  });
+})();
+["mo-tensor-mode","mo-tensor-split","mo-fit-margin","mo-fit-ram-allow","mo-order-policy","mo-llama-bin","mo-pinned","mo-ttl"].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener("input", updateAdvancedBadge); if(el) el.addEventListener("change", updateAdvancedBadge); });
+
+// card system for advanced — sync chips <-> hidden inputs (no stock radio/select)
+function syncTensorChips(){ const v=$("#mo-tensor-mode")?.value; document.querySelectorAll("#chips-tensor-mode .hw-chip").forEach(b=>b.classList.toggle("active", b.dataset.value===v)); }
+function syncOrderChips(){ const v=$("#mo-order-policy")?.value; document.querySelectorAll("#chips-order-policy .hw-chip").forEach(b=>b.classList.toggle("active", b.dataset.value===v)); }
+function syncToggleChip(chipId, inputId){
+  const chip=document.getElementById(chipId), inp=document.getElementById(inputId);
+  if(!chip||!inp) return;
+  const chk = inp.type==="checkbox" ? inp.checked : !!inp.value;
+  chip.classList.toggle("active", !!chk);
+  chip.dataset.checked = chk ? "true":"false";
+}
+document.querySelectorAll("#chips-tensor-mode .hw-chip").forEach(b=>{
+  b.addEventListener("click", ()=>{ $("#mo-tensor-mode").value=b.dataset.value; syncTensorChips(); applyTensorModeUI(); updateAdvancedBadge(); });
+});
+document.querySelectorAll("#chips-order-policy .hw-chip").forEach(b=>{
+  b.addEventListener("click", ()=>{ $("#mo-order-policy").value=b.dataset.value; syncOrderChips(); updateAdvancedBadge();
+    const cl = $("#mo-servers-chip-list"); if (cl) renderDeviceOrderPreview(cl, cl._machinesData || []); });
+});
+const _lbConcEl = document.getElementById("mo-lb-max-inflight");
+if (_lbConcEl) _lbConcEl.addEventListener("input", () => {
+  const v = String(parseInt(_lbConcEl.value, 10) || 1);
+  upsertFlagRow("parallel", v);
+  upsertFlagTextLine("parallel", v);
+});
+for(const [chipId,inputId] of [["chip-pinned","mo-pinned"],["chip-flash-attn","flag-flash-attn"],["chip-jinja","flag-jinja"],["chip-load-balance","mo-load-balance"],["chip-lb-keep-warm","mo-lb-keep-warm"]]){
+  const chip=document.getElementById(chipId), inp=document.getElementById(inputId);
+  if(!chip||!inp) continue;
+  chip.addEventListener("click", ()=>{
+    if(inp.type==="checkbox") inp.checked=!inp.checked;
+    syncToggleChip(chipId,inputId); updateAdvancedBadge();
+    // keep hidden checkbox in sync for save
+    inp.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  // keep chip in sync when input changes programmatically
+  inp.addEventListener("change", ()=>syncToggleChip(chipId,inputId));
+}
+// global card system: any .hw-chip/.server-chip with a checkbox must show .active (fix for :has not firing / stale)
+function syncAllHwChips(){
+  document.querySelectorAll('.hw-chip, .server-chip, .ram-chip').forEach(chip=>{
+    const inp = chip.querySelector('input[type="checkbox"]');
+    if(inp) chip.classList.toggle('active', inp.checked);
+  });
+  // also sync the new card chips for tensor/device/pinned
+  try{ syncTensorChips(); syncOrderChips(); }catch(_){}
+  try{ syncToggleChip("chip-pinned","mo-pinned"); syncToggleChip("chip-flash-attn","flag-flash-attn"); syncToggleChip("chip-jinja","flag-jinja"); syncToggleChip("chip-load-balance","mo-load-balance"); syncToggleChip("chip-lb-keep-warm","mo-lb-keep-warm"); }catch(_){}
+}
+document.addEventListener('change', (e)=>{
+  if(e.target.matches('.hw-chip input, .server-chip input, .ram-chip input')){
+    const chip = e.target.closest('.hw-chip, .server-chip, .ram-chip');
+    if(chip) chip.classList.toggle('active', e.target.checked);
+  }
+});
+// also handle label click that toggles via bubbling (some browsers don't fire change immediately)
+document.addEventListener('click', (e)=>{
+  const chip = e.target.closest('.hw-chip, .server-chip, .ram-chip');
+  if(chip && chip.querySelector('input[type="checkbox"]')){
+    // delay to let checkbox state settle
+    setTimeout(()=>chip.classList.toggle('active', chip.querySelector('input').checked), 0);
+  }
+});
+window.addEventListener('DOMContentLoaded', ()=>setTimeout(syncAllHwChips, 600));
+setTimeout(syncAllHwChips, 1000);
+
+// presets
+async function applyPreset(kind){
+  if (kind==="single"){
+    $("#mo-group").value="";
+    $("#mo-tensor-mode").value="fit"; applyTensorModeUI();
+    $("#mo-order-policy").value="as-selected";
+    // pick first machine's hardware
+    try{
+      const machines = await api("GET",API_MACHINES);
+      const first = machines.find(m=>m.role==="master")||machines[0];
+      if(first) renderModelServers({servers:[first.name], device_order:""});
+    }catch(_){}
+  } else if (kind==="full"){
+    let groups=[]; try{ groups=await api("GET","/api/groups"); }catch(_){}
+    const full = groups.find(g=>g.machines.length>2) || groups[0];
+    if(full){ $("#mo-group").value=full.name; $("#mo-group").dispatchEvent(new Event("change")); }
+    $("#mo-tensor-mode").value="fit"; applyTensorModeUI(); $("#mo-order-policy").value="vram-first";
+  } else if (kind==="moe"){
+    $("#mo-order-policy").value="vram-first"; $("#mo-tensor-mode").value="fit"; applyTensorModeUI();
+    $("#flag-ctx-size").value="160000"; $("#flag-flash-attn").checked=true; $("#flag-jinja").checked=true;
+    $("#flag-cache-k").value="q8_0"; $("#flag-cache-v").value="q8_0";
+    syncCommonFlagsToRows();
+  }
+  try{ syncTensorChips(); syncOrderChips(); syncToggleChip("chip-pinned","mo-pinned"); syncToggleChip("chip-flash-attn","flag-flash-attn"); syncToggleChip("chip-jinja","flag-jinja"); syncToggleChip("chip-load-balance","mo-load-balance"); syncToggleChip("chip-lb-keep-warm","mo-lb-keep-warm"); }catch(_){}
+  updateAdvancedBadge();
+  toast(`Preset ${kind} applied`, "ok");
+}
+// presets removed per user request — Quick presets row deleted from template
+
+async function saveModelForm(btn, skipArm = false) {
+  // scratch ids (tuner leftovers) always resolve to their proper model:
+  // tuning in the edit space saves a real config, never a tmp one
+  const rawId = $("#mo-id").value.trim();
+  const mid = rawId.replace(/(__tune_tmp.*|__ab_single.*)$/, "");
+  if (mid !== rawId) {
+    $("#mo-id").value = mid;
+    toast(`Saved as proper model ${mid} (scratch suffix removed)`, "ok");
+  }
+  // are you sure — blank overwrite destroyed Huihui-35B before, so guard saves
+  const isEdit = !!$("#model-original-id").value.trim();
+  if (isEdit && !skipArm && !armed(btn, "Save")) return null;
+  btn.disabled = true; const origLabel = btn.textContent; btn.textContent = "saving…";
+  syncCommonFlagsToRows();
+  const mode = $("#mo-tensor-mode").value;
+  const chipList = $("#mo-servers-chip-list");
+  
+  const selectedHardware = new Set();
+  chipList.querySelectorAll("input[type=checkbox]:checked").forEach(cb => {
+    selectedHardware.add(cb.value);
+  });
+
+  const deviceOrder = Array.from(selectedHardware).join(",");
+
+  const exposeConfig = {};
+  const machineNames = new Set();
+  selectedHardware.forEach(hw => {
+    const { machine: machineName, resource } = parseChip(hw);
+    machineNames.add(machineName);
+    if (!exposeConfig[machineName]) exposeConfig[machineName] = { gpus: [], ram: false };
+    if (resource.startsWith("CUDA") || resource.startsWith("ROCm")) exposeConfig[machineName].gpus.push(resource);
+    if (resource === "RAM") exposeConfig[machineName].ram = true;
+  });
+
+  const exposeUpdates = {};
+  for (const [machineName, hw] of Object.entries(exposeConfig)) {
+    if (hw.gpus.length && hw.ram) exposeUpdates[machineName] = { mode: "both", gpus: hw.gpus };
+    else if (hw.gpus.length) exposeUpdates[machineName] = { mode: "vram", gpus: hw.gpus };
+    else if (hw.ram) exposeUpdates[machineName] = { mode: "ram", gpus: [] };
+  }
+
+  // mid = sanitized proper id from the top of this function
+  if (!mid) { toast("Model ID is required — cannot save blank model", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+  if (mid.includes("/") || mid.includes("\\") || mid === "." || mid === "..") { toast("Model ID cannot contain / or \\", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+  const rt = $("#mo-runtime").value || "llama";
+  // runtime: custom serves no GGUF — the bat path is the required
+  // artifact, not the model path
+  if (rt === "custom") {
+    if (!$("#mo-custom-bat").value.trim()) { toast("Start script on box is required for custom models", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+  } else if (!$("#mo-path").value.trim()) { toast("Model path is required", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+  const grp = $("#mo-group")?.value?.trim() || "";
+  const variants = collectVariants();
+  // validate variant labels client-side
+  const seen = new Set();
+  for (const v of variants) {
+    if (seen.has(v.label)) { toast(`duplicate variant label '${v.label}'`, "bad"); btn.disabled=false; btn.textContent=origLabel; return null; }
+    seen.add(v.label);
+  }
+  if ($("#mo-load-balance")?.checked && !deviceOrder) {
+    toast("Load balancing needs selected GPU/RAM chips", "bad");
+    btn.disabled = false; btn.textContent = origLabel; return null;
+  }
+  const lbConcurrency = parseInt($("#mo-lb-max-inflight")?.value, 10) || 1;
+  if ($("#mo-load-balance")?.checked) {
+    // One UI control owns both: llama.cpp's real slots and the gateway's
+    // per-replica routing cap must not silently disagree.
+    upsertFlagRow("parallel", String(lbConcurrency));
+    upsertFlagTextLine("parallel", String(lbConcurrency));
+  }
+  const data = {
+    model_id: mid,
+    original_model_id: $("#model-original-id").value.trim(),
+    name: $("#mo-name").value.trim(),
+    base_path: $("#mo-path").value.trim(),
+    runtime: $("#mo-runtime").value || "llama",
+    tensor_split_mode: $("#mo-tensor-mode").value,
+    tensor_split: ($("#mo-tensor-mode").value === "split")
+      ? $("#mo-tensor-split").value.trim() : "",
+    fit_margin: parseInt($("#mo-fit-margin").value, 10) || 1024,
+    fit_ram_allow: parseInt($("#mo-fit-ram-allow").value, 10) || 0,
+    llama_bin: $("#mo-llama-bin").value.trim(),
+    servers: Array.from(machineNames),
+    group: grp,
+    pinned: $("#mo-pinned")?.checked || false,
+    ttl: parseInt($("#mo-ttl")?.value, 10) || 0,
+    device_order: deviceOrder,
+    device_order_policy: $("#mo-order-policy").value,
+    expose: exposeUpdates,
+    flags: readFlags(),
+    variants,
+    load_balance: !!($("#mo-load-balance")?.checked),
+    lb_strategy: $("#mo-lb-strategy")?.value || "least_inflight",
+    lb_keep_warm: $("#mo-lb-keep-warm")?.checked !== false,
+    lb_max_inflight: lbConcurrency,
+    reset: !!($("#model-reset")?.checked),
+  };
+  // runtime: custom — carry the kind/bat/port section so the saved config
+  // keeps it (the backend validates it with the same strict schema as
+  // plan time); any other runtime drops a stale section instead of
+  // filing a model that is both GGUF and custom
+  if (rt === "custom") {
+    const kind = $("#mo-custom-kind").value || "script";
+    if (kind === "raw") {
+      // user-supplied swap entry: strict client-side shape check (the
+      // backend re-validates with the same schema — 400 on violations)
+      const cmd = $("#mo-custom-cmd").value.trim();
+      if (!cmd) { toast("Cmd is required for raw custom models", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+      const sec = { kind, cmd };
+      const proxy = $("#mo-custom-proxy").value.trim();
+      if (proxy) {
+        if (!/^https?:\/\/[^/\s]+(:\d+)?(\/.*)?$/.test(proxy)) { toast("Proxy must be an http(s) URL", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+        sec.proxy = proxy;
+      }
+      const ep = $("#mo-custom-ep").value.trim();
+      if (ep) {
+        if (!ep.startsWith("/")) { toast("Check endpoint must start with /", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+        if (!proxy) { toast("Check endpoint needs Proxy set", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+        sec.checkEndpoint = ep;
+      }
+      const cmdStop = $("#mo-custom-cmdstop").value.trim();
+      if (cmdStop) sec.cmdStop = cmdStop;
+      const env = {};
+      for (const line of $("#mo-custom-env").value.split("\n").map(x => x.trim()).filter(Boolean)) {
+        const i = line.indexOf("=");
+        if (i < 1) { toast(`Bad env line (need KEY=VALUE): ${line}`, "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+        env[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+      }
+      if (Object.keys(env).length) sec.env = env;
+      const script = $("#mo-custom-script").value;
+      if (script.trim()) sec.script = script;
+      if (cmd.includes("{SCRIPT}") && !script.trim()) { toast("Cmd references {SCRIPT} but no Script provided", "bad"); btn.disabled = false; btn.textContent = origLabel; return null; }
+      data.custom = sec;
+    } else {
+      const pRaw = ($("#mo-custom-port").value || "").trim();
+      const pNum = parseInt(pRaw, 10);
+      data.custom = {
+        kind,
+        start_script: $("#mo-custom-bat").value.trim(),
+        port: Number.isFinite(pNum) ? pNum : 8080,
+      };
+      const stopScript = $("#mo-custom-stop-bat").value.trim();
+      if (stopScript) data.custom.stop_script = stopScript;
+    }
+    // vision flag applies to both custom kinds (listed for vision tests)
+    if ($("#mo-custom-vision")?.checked) data.custom.vision = true;
+  } else {
+    data.custom = null;
+  }
+  let ok = false;
+  try {
+    const saved = await api("POST", "/api/models", data);
+    modelFormLoad({}, false);
+    loadModels();
+    // the save hook pushes the regenerated swap config (variants included);
+    // report what became routable instead of a bare "saved"
+    const push = (saved && saved._swap_push) || {};
+    const rst = (saved && saved._reset) || null;
+    const routes = push.models || [];
+    const mine = routes.filter(r => r === mid || r.startsWith(mid + "--"));
+    if (rst) {
+      const nStopped = (rst.stopped || []).length;
+      const errs = (rst.errors || []).length ? ` · reset errors: ${rst.errors.join("; ")}` : "";
+      toast(`Cluster reset: stopped ${nStopped} target(s)${errs}`, errs ? "warn" : "ok", 8000);
+    }
+    if (push.pushed) {
+      const warn = (push.warnings || []).length ? ` · warnings: ${push.warnings.join("; ")}` : "";
+      toast(`Saved ${mid} — swap routes live: ${mine.length ? mine.join(", ") : routes.length + " total"}${warn}`, push.warnings && push.warnings.length ? "warn" : "ok", 9000);
+      if (saved && saved._swap_reload) pollSwapReload(mid);
+    } else {
+      toast(`Saved ${mid} (${push.reason || push.error || "swap push skipped"} — Launch All to apply)`, "warn", 9000);
+    }
+    const vw = (saved && saved._validation_warnings) || [];
+    if (vw.length) uiNotice(`Model "${mid}" saved with configuration warnings`, vw);
+    ok = true;
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false; btn.textContent = origLabel;
+  // clear armed state after save
+  delete btn.dataset.armed;
+  return ok ? mid : null;
+}
+on("#model-save", "click", async (e) => { await saveModelForm(e.currentTarget); });
+// runtime: custom shows the kind/bat/port row (GGUF path + tensor panels
+// don't apply — the server runs externally); anything else hides it
+function syncCustomRow() {
+  const isCustom = (($("#mo-runtime") || {}).value || "llama") === "custom";
+  const row = $("#mo-custom-row");
+  if (row) row.hidden = !isCustom;
+  // per-kind inputs: winbox-bat takes bat/port, raw takes the entry
+  const kind = ($("#mo-custom-kind") || {}).value || "script";
+  const bat = $("#mo-custom-bat-fields");
+  if (bat) bat.style.display = (isCustom && (kind === "script" || kind === "winbox-bat")) ? "contents" : "none";
+  const raw = $("#mo-custom-raw");
+  if (raw) raw.hidden = !(isCustom && kind === "raw");
+}
+on("#mo-runtime", "change", syncCustomRow);
+on("#mo-custom-kind", "change", syncCustomRow);
+// save-triggered daemon reload: poll until the backend reports completion
+async function pollSwapReload(mid) {
+  toast(`Reloading swap so ${mid} is usable…`, "info", 4000);
+  const deadline = Date.now() + 90000;
+  while (Date.now() < deadline) {
+    await new Promise((res) => setTimeout(res, 2000));
+    let st = null;
+    try { st = await api("GET", "/api/swap/reload-status"); } catch (_) { continue; }
+    if (st && !st.active && (st.done || st.error)) {
+      if (st.error) { toast(`Swap reload failed: ${st.error}`, "bad", 9000); return; }
+      const ok = st.done && st.done.running;
+      toast(ok ? `Swap reloaded — ${mid} ready to load` : `Swap reload finished but daemon not healthy`, ok ? "ok" : "bad", 9000);
+      return;
+    }
+  }
+  toast("Swap reload still running (timed out waiting) — check Launch tab", "warn", 9000);
+}
+on("#model-cancel", "click", () => { modelFormLoad({}, false); const vc = $("#variants-card"); if (vc) vc.style.display = "none"; });
+on("#mo-add-variant", "click", async () => {
+  const list = $("#mo-variants-list");
+  const n = list ? list.children.length : 0;
+  const label = `config-${n+1}`;
+  const card = await addVariantCard({label, servers:[], device_order:"", expose:{}});
+  if (card) openVariantModal(card);
+});
+on("#mo-group", "change", async () => {
+  const grp = $("#mo-group").value.trim();
+  if (!grp) return;
+  try {
+    const g = await api("GET", `/api/groups`);
+    const found = g.find(x => x.name === grp);
+    if (!found || !(found.machines||[]).length) return;
+    // build a temp model that pins to group's machines so renderModelServers selects them
+    const cur = {
+      model_id: $("#mo-id").value.trim(),
+      name: $("#mo-name").value.trim(),
+      base_path: $("#mo-path").value.trim(),
+      servers: found.machines,
+      device_order: "", // let renderModelServers auto-pick all GPUs for those machines
+      group: grp,
+    };
+    // keep existing manual selections? For affinity we reset to group's full hardware
+    renderModelServers(cur);
+    toast(`Pinned to group ${grp}: ${found.machines.join(", ")}`, "ok");
+  } catch (e) { toast(e.message, "bad"); }
+});
+let selectedModelId = null;
+let selectedScanPath = null;
+
+async function loadModels() {
+  const body = $("#models-list");
+  // only show the spinner on first load; refreshes update in place (no flicker)
+  if (body && !body.querySelector(".arch-section") && !body.querySelector(".scan-model"))
+    body.innerHTML = loadingSpinner("Loading models…");
+  const models = await api("GET", "/api/models");
+  // filename -> model_id map so scan rows reuse configured models' icons
+  scanFileIconKey = {};
+  for (const m of models) {
+    const f = (m.base_path || "").split("/").pop();
+    if (f && m.model_id) scanFileIconKey[f] = m.model_id;
+  }
+  // blank-id guard: legacy .yaml file would cause 405 on delete; auto-cleanup via backend
+  const blanks = models.filter(m => !(m.model_id || "").trim());
+  if (blanks.length) {
+    const box = $("#model-test-results");
+    if (box) box.innerHTML = `<p class="status-bad">Found ${blanks.length} blank model config(s) — removing…</p>`;
+    try { await api("POST", "/api/models/cleanup", {}); } catch (e) { /* ignore */ }
+    // reload without blanks
+    const filtered = models.filter(m => (m.model_id || "").trim());
+    if (filtered.length !== models.length) {
+      // re-fetch clean list and recurse once
+      return loadModels();
+    }
+  }
+  body.innerHTML = "";
+  const valid = models.filter(m => (m.model_id || "").trim());
+  if (!valid.length) {
+    body.innerHTML = emptyStateHTML("fa-box-open", "No models yet",
+      "Download a GGUF model or scan your model folder to get started.",
+      "Browse Hugging Face", "models-downloads");
+    return;
+  }
+  // group by architecture, then sort each group alphabetically by model_id
+  const groups = new Map();
+  for (const m of valid) {
+    const arch = (m.architecture || "unknown").toLowerCase();
+    if (!groups.has(arch)) groups.set(arch, []);
+    groups.get(arch).push(m);
+  }
+  const sortedArchs = Array.from(groups.keys()).sort();
+  const pendingIcons = [];
+  for (const arch of sortedArchs) {
+    const archModels = groups.get(arch).sort((a, b) =>
+      (a.model_id || "").toLowerCase().localeCompare((b.model_id || "").toLowerCase()));
+    const { sec, archBody } = makeArchSection(body, "models:" + arch, arch, archModels.length);
+    for (const m of archModels) {
+      const tr = document.createElement("div");
+      tr.classList.add("scan-model");
+      tr.dataset.modelId = m.model_id;
+      if (selectedModelId === m.model_id) tr.classList.add("row-selected");
+      const sub1 = `${escHtml((m.base_path || "").split("/").pop())}${m.group ? ` · group: ${escHtml(m.group)}` : ""} · servers: ${escHtml((m.servers || []).join(", ")) || "-"}${m.pinned ? ' · <span class="badge" style="background:var(--ok-dim);color:var(--ok)">pinned</span>' : ""}`;
+      const sub2 = `${escHtml(((m.tensor_split_mode === "manual" ? "fit" : m.tensor_split_mode || "auto")) + " " + Object.entries(m.flags || {}).map(([k, v]) => `${k}=${v}`).join(" ").trim() || "-")}`;
+      const sub3 = (m.variants||[]).length
+        ? `<small>Additional config${(m.variants||[]).length>1?"s":""}: ${escHtml((m.variants||[]).map(v=>`${v.label}${(v.servers||[]).length?` (${(v.servers||[]).join(", ")})`:""}`).join(" | "))}</small>`
+        : "";
+      tr.innerHTML = `
+      <div class="scan-main"><div class="scan-title">${modelIconHTML(m.model_id)}${escHtml(m.model_id)} ${(m.variants||[]).length ? `<span class="badge" style="background:var(--accent-dim);color:var(--accent)" title="${escHtml((m.variants||[]).map(v=>v.label).join(", "))}">+${(m.variants||[]).length} config${(m.variants||[]).length>1?"s":""}</span>` : ""} ${modelTagsHTML(m)}</div>
+        <small>${sub1}</small>
+        <small>${sub2}</small>
+        ${sub3}</div>
+      <div class="scan-model-actions">
+        <button class="small" data-act="edit">Edit</button>
+        <button class="small" data-act="check">Check</button>
+        <button class="small" data-act="tune" title="Auto-tune: ctx, KV, MTP, ubatch — saves fastest >=20 tok/s">Tune</button>
+        <button class="small" data-act="pin">${m.pinned ? "Unpin" : "Pin"}</button>
+        <button class="small danger" data-act="delfiles">Delete files</button>
+        <button class="small danger" data-act="delete">Delete</button>
+      </div>`;
+      tr.querySelector('[data-act="edit"]').onclick = () => {
+        selectedModelId = m.model_id;
+        body.querySelectorAll(".scan-model").forEach(r =>
+          r.classList.toggle("row-selected", r.dataset.modelId === m.model_id));
+        modelFormLoad(m, true);
+      };
+      tr.querySelector('[data-act="check"]').onclick = (e) => testModel(m.model_id, e.currentTarget);
+      const tuneBtn = tr.querySelector('[data-act="tune"]');
+      if (tuneBtn) tuneBtn.onclick = (e) => tuneStart(m.model_id, e.currentTarget);
+      tr.querySelector('[data-act="delfiles"]').onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (!armed(btn, "Delete files")) return;
+        btn.disabled = true; btn.textContent = "deleting…";
+        try {
+          const r = await api("DELETE", `/api/models/${encodeURIComponent(m.model_id)}/file?delete_file=true`, {});
+          const del = (r.deleted || []).map(p => p.split("/").pop()).join(", ");
+          toast(r.errors && r.errors.length
+            ? `Delete files failed: ${r.errors.join(" | ")}`
+            : `Deleted files for ${m.model_id}: ${del || "none found"}${r.config_removed ? " + config removed" : ""}`,
+            r.errors && r.errors.length ? "bad" : "ok");
+        } catch (err) { toast(`Delete files failed: ${err.message}`, "bad"); }
+        btn.disabled = false; btn.textContent = "Delete files";
+        await loadModels();
+        runScan(true);  // files changed → re-sync the Source list
+      };
+      tr.querySelector('[data-act="pin"]').onclick = async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          const next = !m.pinned;
+          await api("POST", `/api/models/${encodeURIComponent(m.model_id)}/pin`, { pinned: next });
+          toast(`${m.model_id} ${next ? "pinned" : "unpinned"}`, "ok");
+          await loadModels();
+        } catch (err) { toast(`Pin failed: ${err.message}`, "bad"); btn.disabled = false; }
+      };
+      tr.querySelector('[data-act="delete"]').onclick = async (e) => {
+        const btn = e.currentTarget;
+        if (!armed(btn, "Delete")) return;
+        btn.disabled = true; btn.textContent = "deleting…";
+        try {
+          await api("DELETE", `/api/models/${encodeURIComponent(m.model_id)}`);
+          toast(`Deleted model ${m.model_id}`, "ok");
+          if (selectedModelId === m.model_id) selectedModelId = null;
+          await loadModels();
+        } catch (err) {
+          toast(`Delete failed: ${err.message}`, "bad");
+          btn.disabled = false; btn.textContent = "Delete";
+        }
+      };
+      /* click empty space of a row -> select/highlight it so the user
+         sees which model they're configuring or deleting */
+      tr.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        selectedModelId = (selectedModelId === m.model_id) ? null : m.model_id;
+        body.querySelectorAll(".scan-model").forEach(r =>
+          r.classList.toggle("row-selected", r.dataset.modelId === selectedModelId));
+        if (selectedModelId) modelFormLoad(m, true);
+      });
+      archBody.appendChild(tr);
+      if (modelIconCache[m.model_id] === undefined) pendingIcons.push({key: m.model_id});
+    }
+    body.appendChild(sec);
+  }
+  if (pendingIcons.length) resolveModelIconsBatch(pendingIcons);
+}
+
+/* keep-warm active */
+async function loadActiveModels() {
+  const box = $("#active-models");
+  if (!box) return;
+  try {
+    const resp = await api("GET", "/api/swap/loaded");
+    const loaded = resp.loaded || [];
+    if (!resp.running) { box.innerHTML = `<p class="hint">Swap not running</p>`; return; }
+    if (!loaded.length) { box.innerHTML = `<p class="hint">No models loaded (they stay loaded until you evict — never via timeout)</p>`; return; }
+    box.innerHTML = loaded.map(id=>`<div class="row" style="justify-content:space-between;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border-soft)"><span><span class="badge" style="background:var(--ok-dim);color:var(--ok)">loaded</span> ${escHtml(id)}</span><button class="small danger" data-evict="${escHtml(id)}">Evict</button></div>`).join("");
+    box.querySelectorAll("[data-evict]").forEach(btn=>{
+      btn.onclick = async () => {
+        const id = btn.dataset.evict;
+        if (!armed(btn, "Evict")) return;
+        btn.disabled = true; btn.textContent = "evicting…";
+        try { await api("POST", `/api/swap/evict/${encodeURIComponent(id)}`, {}); toast(`Evicted ${id}`, "ok"); loadActiveModels(); } catch(e){ toast(e.message,"bad"); btn.disabled=false; btn.textContent="Evict"; }
+      };
+    });
+  } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
+}
+on("#evict-all", "click", async (e)=>{
+  const btn = e.currentTarget;
+  if (!armed(btn, "Evict all")) return;
+  btn.disabled = true; btn.textContent = "evicting…";
+  try { await api("POST", "/api/swap/evict-all", {}); toast("Evicted all", "ok"); loadActiveModels(); } catch(err){ toast(err.message,"bad"); }
+  btn.disabled = false; btn.textContent = "Evict all";
+});
+// refresh active models when entering Launch tab
+const _origLaunch = typeof loadLaunch === "function" ? loadLaunch : null;
+const _origTabHandler = document.querySelectorAll("nav button");
+// hook via tab click already calls loadLaunch; also poll active on that tab
+on('nav button[data-tab="launch"]', "click", () => setTimeout(loadActiveModels, 300));
+
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const _MODEL_TAG_STYLE = {
+  chat:      "background:var(--accent-dim);color:var(--accent)",
+  vision:    "background:#3b2a5a;color:#d7c4ff",
+  speech:    "background:#4a2f16;color:#ffd39b",
+  tts:       "background:#3a1f4a;color:#f0b8ff",
+  embedding: "background:#123f3a;color:#9ff0df",
+  decision:  "background:var(--ok-dim);color:var(--ok)",
+};
+function modelTagsHTML(m) {
+  const tags = (m && m.model_tags) ||
+    ((m && m.decision_type) ? ["decision"] : ["chat"]);
+  return (tags || []).map(t =>
+    `<span class="badge" style="${_MODEL_TAG_STYLE[t] || ""}" title="${escHtml(t)} model">${escHtml(t)}</span>`
+  ).join(" ");
+}
+
+async function testModel(modelId, btn) {
+  console.log("[ui] check click", modelId);
+  const box = $("#model-test-results");
+  if (!box) { toast("UI is stale — hard-refresh with Ctrl+Shift+R and retry.", "bad"); return; }
+  box.innerHTML = `<p>Checking ${escHtml(modelId)}…</p>`;
+  // fetch directly (not api()): the report body matters on failure too
+  try {
+    const res = await fetch(`/api/models/${encodeURIComponent(modelId)}/test`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+    });
+    const r = await res.json();
+    const items = (r.issues || []).map(i =>
+      `<li class="${i.level === "error" ? "status-bad" : "status-warn"}">[${i.level}] ${escHtml(i.msg)}</li>`).join("");
+    box.innerHTML = `<p class="${r.ok ? "status-ok" : "status-bad"}">Check ${escHtml(modelId)}: ${r.ok ? "OK" : "FAILED"}</p>`
+      + `<p><small>--device: ${escHtml(r.devices || "-")}</small></p>`
+      + (r.fit_targets ? `<p><small>--fit-target: ${escHtml(r.fit_targets)}</small></p>` : "")
+      + (items ? `<ul>${items}</ul>` : "<p>no issues found</p>");
+  } catch (err) {
+    box.innerHTML = `<p class="status-bad">check ${escHtml(modelId)} failed: request error</p><pre></pre>`;
+    box.querySelector("pre").textContent = err.message;
+  }
+}
+
+/* ---- auto-tune: ONE button. Saves current form inputs as the config,
+   applies safe defaults, math-estimates max ctx, live-verifies down to
+   >=20 tok/s (MTP on iff faster), saves winner.
+   Hardware MUST be selected in the form (servers + GPU chips). */
+function formHardware() {
+  const chipList = $("#mo-servers-chip-list");
+  const hw = new Set();
+  if (chipList) chipList.querySelectorAll("input[type=checkbox]:checked").forEach(cb => hw.add(cb.value));
+  const machines = new Set();
+  hw.forEach(c => { const { machine } = parseChip(c); if (machine) machines.add(machine); });
+  const flags = readFlags();
+  return {
+    base_path: $("#mo-path").value.trim(),
+    servers: Array.from(machines),
+    device_order: Array.from(hw).join(","),
+    mmproj: flags["mmproj"] || "",
+  };
+}
+
+let _tuneTimer = null;
+async function tuneStart(modelId, btn) {
+  const box = $("#model-test-results");
+  if (!box) { toast("UI stale — hard-refresh", "bad"); return; }
+  // single click starts (no two-click arm: Tune IS the confirm)
+  box.innerHTML = `<p>Tune ${escHtml(modelId)} starting… (restarts RPC peers!)</p>`;
+  try {
+    // no target_tps: server picks topology default (25 local, 20 RPC)
+    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, { try_mtp_off: true });
+  } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
+  if (_tuneTimer) clearInterval(_tuneTimer);
+  _tuneTimer = setInterval(async () => {
+    try {
+      const s = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/status`);
+      const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
+      const w = s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
+      box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
+        + (s.winner ? ` — WINNER ${escHtml(w)} (saved)` : "")
+        + (s.detail ? ` — ${escHtml(s.detail)}` : "")
+        + `</p><pre>${log}</pre>`
+        + (s.state === "running" ? "" : `<div class="row"><button class="small" id="tune-reload">Reload models</button></div>`);
+      if (s.state !== "running") {
+        clearInterval(_tuneTimer); _tuneTimer = null;
+        const rb = $("#tune-reload");
+        if (rb) rb.onclick = () => loadModels();
+        if (s.ok && s.winner) toast(`Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+      }
+    } catch (err) { /* keep polling */ }
+  }, 5000);
+}
+
+on("#model-tune", "click", async (e) => {
+  // NEW-model flow: save current inputs as the config first, then tune it.
+  // (skip the Save two-click arm — Tune is explicit enough)
+  const mid = await saveModelForm(e.currentTarget, true);
+  if (!mid) return;  // validation failed, toast already shown
+  tuneStart(mid, null);
+});
+
+/* ---- device-order preview: show the resolved --device token chain as
+   chips are clicked, mirroring the backend _map_devices/_vram_first_key
+   logic (master GPUs keep native tokens, each peer GPU/RAM becomes its
+   own RPC<N> numbered in --rpc order; vram-first re-sorts output). ---- */
+function chipIdx(r){ const d=(r||"").replace(/\D/g,""); return d ? parseInt(d,10) : 0; }
+
+function buildDeviceOrderTokens(chips, machines, policy){
+  const byName = {};
+  machines.forEach(m => byName[m.name] = m);
+  const masterName = (machines.find(m => m.role === "master") || machines[0] || {}).name || "";
+  // peers in --rpc order = first appearance of a peer chip
+  const peers = [];
+  chips.forEach(c => {
+    const {machine: mn} = parseChip(c);
+    if (mn && mn !== masterName && !peers.includes(mn)) peers.push(mn);
+  });
+  // RPC numbering per peer: selected GPUs by index, then RAM last
+  const rpcOf = {}; let n = 0;
+  peers.forEach(pn => {
+    const mac = byName[pn] || {};
+    const pref = gpuPrefix(mac.gpu_vendor);
+    const gpus = chips
+      .map(c => parseChip(c))
+      .filter(p => p.machine === pn && p.resource !== "RAM")
+      .map(p => p.resource)
+      .sort((a, b) => chipIdx(a) - chipIdx(b));
+    gpus.forEach(r => { rpcOf[pn + "|" + r] = "RPC" + (n++); });
+    if (chips.some(c => c === pn + "-RAM")) rpcOf[pn + "|RAM"] = "RPC" + (n++);
+  });
+  // tokens in chip order
+  const out = [];
+  const seen = new Set();
+  chips.forEach(c => {
+    const {machine: mn, resource: res} = parseChip(c);
+    if (!mn) { if (!seen.has(c)) { seen.add(c); out.push({token: c, machine: "", resource: res}); } return; }
+    if (mn === masterName) {
+      if (res === "RAM") return;               // host RAM is implicit
+      const key = "M|" + res;
+      if (!seen.has(key)) { seen.add(key); out.push({token: res, machine: mn, resource: res, host: true}); }
+      return;
+    }
+    const key = "P|" + mn + "|" + res;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({token: rpcOf[mn + "|" + res] || "?", machine: mn, resource: res});
+    }
+  });
+  if (policy === "vram-first") {
+    // mirrors _vram_first_key: VRAM tier before RAM; host leads; then
+    // machine memory desc (VRAM for GPUs, RAM for RAM); then index
+    const vram = mn => ((byName[mn] || {}).detected || {}).vram_total_gb || 0;
+    const ram  = mn => ((byName[mn] || {}).detected || {}).ram_total_gb || 0;
+    const tier = t => (t.resource === "RAM") ? 1 : 0;
+    out.sort((a, b) => {
+      const ta = tier(a), tb = tier(b);
+      if (ta !== tb) return ta - tb;
+      const ha = a.host ? 0 : 1, hb = b.host ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      const va = ta ? ram(a.machine) : vram(a.machine);
+      const vb = tb ? ram(b.machine) : vram(b.machine);
+      if (vb !== va) return vb - va;
+      const ia = chipIdx(a.token), ib = chipIdx(b.token);
+      if (ia !== ib) return ia - ib;
+      return a.token < b.token ? -1 : (a.token > b.token ? 1 : 0);
+    });
+  }
+  return out;
+}
+
+function renderDeviceOrderPreview(container, machines){
+  if (!container) return;
+  let host = container.querySelector(".device-order-preview");
+  if (!host) {
+    host = document.createElement("div");
+    host.className = "device-order-preview";
+    container.appendChild(host);
+  }
+  const policySel = $("#mo-order-policy");
+  const policy = policySel ? policySel.value : "as-selected";
+  const chips = Array.from(container._selectedHardware || []);
+  const tokens = buildDeviceOrderTokens(chips, machines, policy);
+  const label = policy === "vram-first"
+    ? "--device order (vram-first: master GPUs, then peers by VRAM, RAM last)"
+    : "--device order (as-clicked)";
+  const pills = tokens.map(t =>
+    `<span class="dev-pill${t.host ? " dev-host" : ""}${t.resource === "RAM" ? " dev-ram" : ""}">`
+    + `<strong>${escHtml(t.token)}</strong><small>${escHtml(t.machine || "local")}</small></span>`);
+  const body = tokens.length
+    ? pills.join('<i class="fa-solid fa-arrow-right dev-arrow"></i>')
+    : '<span class="hint">select hardware chips above — the order shows here live</span>';
+  host.innerHTML = `<div class="dev-order-label">${escHtml(label)}</div><div class="dev-pills">${body}</div>`;
+}
+
+async function renderModelServers(m) {
+  const chipList = $("#mo-servers-chip-list");
+  const modelServers = new Set(m.servers || []);
+  let machines = [];
+  try { machines = await api("GET", API_MACHINES); }
+  catch (_) { chipList.innerHTML = '<span class="status-bad">machines unavailable</span>'; return; }
+
+  let selectedHardware = new Set();
+  if (m.device_order) {
+    m.device_order.split(",").forEach(d => selectedHardware.add(d.trim()));
+  } else if (modelServers.size) {
+    for (const mac of machines) {
+      if (modelServers.has(mac.name)) {
+        const d = mac.detected || {};
+        (d.gpu_names || []).forEach((_, i) => selectedHardware.add(`${mac.name}-${gpuPrefix(mac.gpu_vendor)}${i}`));
+        if (d.cores) selectedHardware.add(`${mac.name}-RAM`);
+      }
+    }
+  }
+
+  chipList.innerHTML = machines.map(mac => {
+    const d = mac.detected || {};
+    const gpus = d.gpu_names || [];
+    const pref = gpuPrefix(mac.gpu_vendor);
+    const hasRAM = d.ram_total_gb && d.ram_total_gb > 0;
+    const ramGB = hasRAM ? ramChipGB(d.ram_total_gb) : 0;
+
+    let gpuCheckboxes = gpus.map((gpu, i) => {
+      const id = `${mac.name}-${pref}${i}`;
+      const checked = selectedHardware.has(id) ? "checked" : "";
+      return '<label class="hw-chip"><input type="checkbox" value="' + id + '" ' + checked + ' data-machine="' + mac.name + '"><span class="chip-name">' + escHtml(gpu) + '</span><span class="chip-sub">' + pref + i + '</span></label>';
+    }).join("");
+
+    let ramCheckbox = "";
+    if (hasRAM) {
+      const id = `${mac.name}-RAM`;
+      const checked = selectedHardware.has(id) ? "checked" : "";
+      ramCheckbox = '<label class="hw-chip ram-chip"><input type="checkbox" value="' + id + '" ' + checked + ' data-machine="' + mac.name + '"><span class="chip-name">RAM (' + ramGB + ' GB)</span><span class="chip-sub">~80% of ' + d.ram_total_gb + ' GB</span></label>';
+    }
+
+    return '<div class="machine-hw-group"><div class="machine-hw-header">' + machineGlyph(mac, "hw-server-icon") + '<strong>' + mac.name + '</strong> <small>' + mac.ip + '</small></div><div class="machine-hw-chips">' + gpuCheckboxes + ramCheckbox + '</div></div>';
+  }).join("");
+
+  chipList._selectedHardware = selectedHardware;
+  chipList._machinesData = machines;
+  chipList.querySelectorAll("input[type=checkbox]").forEach(cb => {
+    cb.onchange = () => {
+      if (cb.checked) selectedHardware.add(cb.value);
+      else selectedHardware.delete(cb.value);
+      // sync card visual
+      const chip = cb.closest('.hw-chip, .ram-chip');
+      if (chip) chip.classList.toggle('active', cb.checked);
+      updateServersFromHardware(selectedHardware, machines, chipList);
+      try { renderDeviceOrderPreview(chipList, machines); }
+      catch (e) { console.warn("[ui] device-order preview failed", e); }
+    };
+  });
+  // initial sync for pre-checked (selectedHardware)
+  syncAllHwChips();
+
+  updateServersFromHardware(selectedHardware, machines, chipList);
+  try { renderDeviceOrderPreview(chipList, machines); }
+  catch (e) { console.warn("[ui] device-order preview failed", e); }
+}
+
+/* Hardware chips are "<machine>-<resource>" (e.g. "aibox1-CUDA0",
+   "box2-RAM"). Machine names may themselves contain hyphens, so always
+   split on the LAST hyphen -- mirroring _parse_chip() on the backend.
+   One grammar, parsed the same way on both sides. */
+function parseChip(hw) {
+  const i = (hw || "").lastIndexOf("-");
+  if (i < 0) return { machine: "", resource: hw || "" };
+  return { machine: hw.slice(0, i), resource: hw.slice(i + 1) };
+}
+
+function updateServersFromHardware(selectedHardware, machines, chipList) {
+  const machineNames = new Set();
+  selectedHardware.forEach(hw => {
+    machineNames.add(parseChip(hw).machine);
+  });
+  
+  let hiddenInput = $("#mo-servers-hidden");
+  if (!hiddenInput) {
+    hiddenInput = document.createElement("input");
+    hiddenInput.type = "hidden";
+    hiddenInput.id = "mo-servers-hidden";
+    hiddenInput.name = "servers";
+    chipList.parentNode.insertBefore(hiddenInput, chipList);
+  }
+  hiddenInput.value = Array.from(machineNames).join(",");
+}
+
+
+/* ---------------- engine manifest (settings engine + ui_manifest) -------
+   GET /api/settings returns {engine, ui_manifest{labels, hidden_panels,
+   hidden_tabs, model_editor{sections}, flag_presets, launch, downloads},
+   ui_hints{...same view, deprecated shim}}. The engine adapter OWNS the
+   vocabulary — no engine flag lists are hardcoded here (AUDIT-T6 §1.5).
+   applyEngineHints is now a manifest renderer: sections/panels/tabs are
+   gated from the manifest, not per-element hardcoded (Cards 10/11 emit
+   from model_editor.sections; until they land, the template's gated
+   nodes consult manifest.hidden_panels / hidden_tabs). */
+
+/* DEC-10 (T4-G10): manifest accessors — every gated surface asks the
+   ACTIVE engine's ui_manifest, never a hardcoded engine-name list. The
+   manifest is the complete field inventory; a surface listed there is
+   native vocabulary (show), absent = foreign (hidden-not-translated). */
+function engineManifest() {
+  const s = appSettings || {};
+  return (s.ui_manifest && Object.keys(s.ui_manifest).length)
+    ? s.ui_manifest : (s.ui_hints || {});
+}
+/* does the active engine's model_editor surface include `secId`? */
+function manifestHasSection(secId) {
+  const secs = ((engineManifest().model_editor || {}).sections) || [];
+  return secs.some(sec => sec && sec.id === secId);
+}
+/* llama.cpp-only panels the active engine hides */
+function manifestHiddenPanels() {
+  return engineManifest().hidden_panels || [];
+}
+function _featureTabAllowed(tab) {
+  if ((tab === "visualizer" || tab === "logs") && window.__me && window.__me.performance_mode) return false;
+  const f = window.__me && window.__me.features;
+  if (!f) return true;
+  if (tab === "assistant") return !!f.assistant;
+  const addon = {
+    "addons-mcp": "mcp", "addons-skills": "skills",
+    "addons-prompts": "prompts", "addons-agents": "agents",
+    "addons-plugins": "plugins",
+    "addons-rag": "memory", "addons-terminal": "terminal",
+  }[tab];
+  if (addon) return f.addons ? f.addons[addon] !== false : true;
+  const surface = {
+    chat: "tests", vision: "tests", audio: "tests", tts: "tests",
+    embeddings: "tests", decision: "tests",
+    launch: "serve", servegroups: "serve", swapmetrics: "serve",
+    perf: "serve", logs: "logs", terminal: "code_terminals",
+    machines: "machines", groups: "groups",
+  }[tab];
+  if (surface) return f.surfaces ? f.surfaces[surface] !== false : true;
+  return true;
+}
+
+function applyEngineHints(s) {
+  if (!s) return;
+  const engine = s.engine || "llama_cpp";
+  const manifest = s.ui_manifest || {};
+  // legacy shim view: only read when the manifest itself is missing
+  // (older backend / stale cache) so the payload's ui_hints stays unused
+  const hints = Object.keys(manifest).length ? manifest : (s.ui_hints || {});
+  // engine-owned vocab signals from the manifest (launch.mode + the
+  // editor sections list) — engine-name fallback only when the manifest
+  // itself is missing (stale cache / older backend)
+  const sections = ((hints.model_editor || {}).sections) || [];
+  const launchMode = ((hints.launch || {}).mode) || "rpc_cluster";
+  const hidden = hints.hidden_panels || [];
+  // DEC-12: the Launch tab renders engine-native views from the
+  // manifest's launch.mode (the adapter's launch semantics, DEC-06) —
+  // no engine-name comparisons. rpc_cluster keeps the llama.cpp copy
+  // (RPC peers + per-model grid).
+  document.querySelectorAll("[data-launch-view]").forEach(el => {
+    el.hidden = el.dataset.launchView !== launchMode;
+  });
+  // llama.cpp-only panels hide when the active engine lists them
+  document.querySelectorAll("[data-panel]").forEach(el => {
+    el.hidden = hidden.includes(el.dataset.panel);
+  });
+  // engine-exclusive test tabs hide the same way (nav button + section)
+  // — e.g. the Audio tab is llama.cpp-only (G-8). The Access button is
+  // EXCLUDED from manifest control: its visibility is trust-gated
+  // (accessGateCheck / loadAccess), not engine-gated — without this
+  // exclusion a settings load re-unhid it for restricted users.
+  const hiddenTabs = hints.hidden_tabs || [];
+  const _adminOrTrustGated = new Set(["access", "terminal", "setup-guide"]);
+  document.querySelectorAll("nav button[data-tab]").forEach(el => {
+    if (_adminOrTrustGated.has(el.dataset.tab)) return;  // trust/admin gated
+    el.hidden = hiddenTabs.includes(el.dataset.tab) ||
+      !_featureTabAllowed(el.dataset.tab);
+  });
+  document.querySelectorAll("section.tab[id^='tab-']").forEach(el => {
+    const name = el.id.slice(4);
+    if (_adminOrTrustGated.has(name)) {
+      // trust/admin-gated, never engine-affected — an engine manifest must
+      // not resurrect Access, Code Terminals, or Setup guide.
+      return;
+    }
+    if (hiddenTabs.includes(name) || !_featureTabAllowed(name)) {
+      el.hidden = true;
+      el.classList.remove("active");
+      document.querySelectorAll(`nav button[data-tab="${name}"]`).forEach(b => b.classList.remove("active"));
+    } else {
+      el.hidden = false;
+    }
+  });
+  // engine-exclusive panels show only for their engine
+  document.querySelectorAll("[data-engine]").forEach(el => {
+    el.hidden = el.dataset.engine !== engine;
+  });
+  // DEC-10 (T4-G3): the model editor's surfaces render FROM the
+  // manifest's model_editor.sections — a surface the active engine
+  // doesn't list hides. Panels above already gate via hidden_panels.
+  const activeSecs = sections.map(sec => sec && sec.id).filter(Boolean);
+  if (activeSecs.length) {
+    document.querySelectorAll("[data-editor-section]").forEach(el => {
+      el.hidden = !activeSecs.includes(el.dataset.editorSection);
+    });
+  }
+  // DEC-11 (T4-G5): the Downloads tab renders ONLY the active engine's
+  // pane — the manifest's downloads.formats drives it, no engine-name
+  // comparisons. Single-format engines hide the format toggle entirely
+  // (nothing to choose — a hidden format never reaches POST and can't
+  // 409); engines listing both keep the chips. hfFormat is pinned to
+  // the engine's format so the first search asks for the right one.
+  const dlFormats = ((hints.downloads || {}).formats) || [];
+  if (dlFormats.length) {
+    if (dlFormats.length === 1) {
+      const only = dlFormats[0] === "hf" ? "safetensors" : dlFormats[0];
+      const chips = $("#hf-fmt-chips");
+      if (chips) chips.parentElement.style.display = "none";
+      if (hfFormat !== only) hfSetFormat(only);
+      document.querySelectorAll("#hf-fmt-chips .hw-chip").forEach(b => {
+        b.hidden = b.dataset.fmt !== only;
+        b.classList.toggle("active", b.dataset.fmt === only);
+      });
+    } else {
+      const chips = $("#hf-fmt-chips");
+      if (chips) chips.parentElement.style.display = "";
+      document.querySelectorAll("#hf-fmt-chips .hw-chip").forEach(b => {
+        b.hidden = !dlFormats.includes(
+          b.dataset.fmt === "safetensors" ? "hf" : (b.dataset.fmt || "gguf"));
+      });
+    }
+    // custom-link pane speaks the engine's vocabulary: llama.cpp points
+    // at single .gguf files.
+    const dlHint = $("#dl-pane-custom p.hint");
+    if (dlHint) dlHint.textContent = "Paste an hf:// link (e.g. hf://orcarouter/Repo/file.gguf — split models download all shards together). The file streams straight to the store location on disk; the HF cache is bypassed entirely.";
+    const dlInput = $("#dl-link");
+    if (dlInput) dlInput.placeholder = "hf://orcarouter/Qwen3.8-27B-Uncensored-GGUF/Qwen3.8-27B-Uncensored-F16-00001-of-00002.gguf";
+  }
+  // relabels (server / peers / probe) come from the adapter's labels
+  document.querySelectorAll("[data-engine-label]").forEach(el => {
+    const lbl = (hints.labels || {})[el.dataset.engineLabel];
+    if (lbl) el.textContent = lbl;
+  });
+  const startAll = $("#start-all");
+  if (startAll) {
+    startAll.textContent = "Start All";
+    startAll.title = "Start RPC servers on every machine, then llama-swap";
+  }
+  renderFlagPresets();
+  // Engine manifests must never resurrect admin-gated tabs. Re-apply the
+  // admin gate after the generic nav loop.
+  if (window.__me) _applyAdminTabs(window.__me);
+}
+
+/* Preset chips in the flags editor, built from ui_manifest.flag_presets.
+   llama.cpp: click adds a generic flag row. */
+function renderFlagPresets() {
+  const box = $("#flag-presets");
+  if (!box) return;
+  // DEC-02: presets come from the engine's ui_manifest (the legacy
+  // ui_hints payload key is a deprecated shim — Card 15 retires it)
+  const src = (appSettings && (appSettings.ui_manifest || appSettings.ui_hints)) || {};
+  const presets = src.flag_presets || {};
+  const names = Object.keys(presets);
+  if (!names.length) { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = '<small class="hint" style="flex-basis:100%">presets from the active engine — click to add</small>'
+    + names.map(n => {
+      const p = presets[n] || {};
+      const note = p.note ? ` title="${escHtml(p.note)}"` : "";
+      return `<button type="button" class="small flag-preset" data-preset="${escHtml(n)}"${note}>${escHtml(p.flag || n)}</button>`;
+    }).join("");
+  box.querySelectorAll(".flag-preset").forEach(btn => {
+    btn.onclick = () => {
+      const p = presets[btn.dataset.preset] || {};
+      const flag = String(p.flag || "").replace(/^--/, "");
+      if (!flag) return;
+      addFlagRow(flag, "");
+    };
+  });
+}
 
 
 /* ---------------- on page load ---------------- */
 window.addEventListener("DOMContentLoaded", async () => {
   // load persisted accordion state in the background (don't block first paint)
   loadArchPersisted();
-  // The Harness is the start page; companion clients reveal the page only
-  // once it is selected (see the companion-boot CSS in the template).
+  // Companion clients (?companion=1) start on the Harness, not the dashboard,
+  // and reveal only after that tab is selected (see the companion-boot CSS in
+  // the template) so the dashboard never flashes before the Harness.
   const _companionBoot = !!window.__FARM_COMPANION__;
-  const firstBtn = document.querySelector('nav button[data-tab="assistant"]');
+  const firstBtn = document.querySelector(
+    `nav button[data-tab="${_companionBoot ? "assistant" : "dashboard"}"]`);
   if (firstBtn) firstBtn.click();
   _asstLoadAssistantName();
   setTimeout(_asstLoadAssistantName, 1500);
@@ -1657,9 +7066,2434 @@ window.addEventListener("DOMContentLoaded", async () => {
     requestAnimationFrame(() =>
       document.documentElement.classList.remove("companion-boot"));
   }
-  try { window.__me = await api("GET", "/api/auth/me").catch(() => null); } catch (_) {}
+  getAppSettings().then(s => { applyEngineHints(s); }).catch(() => {});
+  // mode-save round-trip: an Access-tab save reloaded us — re-open the
+  // tab onto fresh data so the operator lands where they were working
+  try {
+    if (sessionStorage.getItem("acc-mode-saved") === "1") {
+      sessionStorage.removeItem("acc-mode-saved");
+      switchToTab("access");
+    }
+  } catch (_) {}
+  // key-by-URL adoption: /?key=sk-… stores the key once and cleans the
+  // address bar — lets the operator hand themselves a link when the tab
+  // is locked out (no tab UI needed to adopt)
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const k = (qs.get("key") || "").trim();
+    if (k) {
+      setAccessKey(k);
+      qs.delete("key");
+      const clean = qs.toString();
+      history.replaceState(null, "", window.location.pathname +
+        (clean ? "?" + clean : ""));
+      setTimeout(() => window.location.reload(), 150);
+    }
+  } catch (_) {}
+  // web-login identity: cookie resolves to an access key — no manual
+  // key management needed for humans. No identity + logins exist →
+  // login modal (session cookie keeps it across reloads/restarts).
+  try {
+    const me = await api("GET", "/api/auth/me").catch(() => null);
+    // login-first UX: a login modal appears unless the identity comes
+    // from a cookie SESSION (user) or the loopback console. A bare
+    // localStorage key still works (api() attaches it) but doesn't skip
+    // the login prompt — humans sign in; keys are for API clients.
+    if (me && me.needs_setup) {
+      // Fresh install: no login and no access key yet. Show the create-admin
+      // form instead of an unusable sign-in box.
+      showLogin(true, true);
+    } else if (me && me.setup_wizard_required) {
+      // Existing admin + required walkthrough (including the forced test
+      // flag). This must win over the bare-key login prompt so testing and
+      // first-run storage setup are not hidden behind a sign-in box.
+      showSetupWizard(2);
+    } else if (me && me.has_logins && !me.user) {
+      showLogin(true, false);
+    }
+    window.__me = me || null;
+    _applyFeatureTabs(me);
+    renderLoginChip(me);
+  } catch (_) {}
+  // Access-tab gating at boot: whoami fires NOW (not only on tab click)
+  // so a view-scoped/foreign client never rests on a restored Access tab
+  // — including one resurrected by the browser's back-forward cache on
+  // refresh. Runs again on every bfcache restore to keep it honest.
+  accessGateCheck();
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) accessGateCheck();
+  });
+});/* scan */
+
+
+on("#login-go", "click", doLogin);
+on("#login-setup", "click", doBootstrap);
+wireKeyEditorChips();
+/* ---------------- web login (vault-backed, cookie session) --------- */
+function showLogin(force, setupMode) {
+  const m = $("#login-modal");
+  if (!m) return;
+  const setup = Boolean(setupMode);
+  const mode = setup ? "setup" : "login";
+  if (!m.classList.contains("hidden") && m.dataset.mode === mode) return;
+  m.dataset.mode = mode;
+  try { stopAutoRefresh(); } catch (_) {}
+  try { if (typeof logsDisconnect === "function") logsDisconnect(); } catch (_) {}
+  try { if (typeof faultWs !== "undefined" && faultWs) faultWs.close(); } catch (_) {}
+  const title = $("#login-title");
+  if (title) title.innerHTML = setup
+    ? '<i class="fa-solid fa-user-plus"></i> Create admin account'
+    : '<i class="fa-solid fa-right-to-bracket"></i> Sign in';
+  const hint = $("#login-hint");
+  if (hint) hint.textContent = setup
+    ? "This farm has no account yet. Create the first admin account to sign in and manage access keys."
+    : "Your login maps to an access key — model visibility and admin powers follow it.";
+  const go = $("#login-go"), sb = $("#login-setup");
+  if (go) go.style.display = setup ? "none" : "";
+  if (sb) sb.style.display = setup ? "" : "none";
+  m.classList.remove("hidden");
+  _loginRenderSso(setup);
+  // MODALITY: while sign-in is up the user must not interact with
+  // anything else — page inert for pointer AND keyboard
+  document.body.classList.add("login-locked");
+  const u = $("#login-user");
+  if (u) setTimeout(() => u.focus(), 50);
+  // focus trap: Tab cycles inside the dialog only
+  m._trap = (e) => {
+    if (e.key !== "Tab") return;
+    const f = [...m.querySelectorAll(
+      "button, input, select, a[href]")].filter(x => !x.hidden);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      last.focus(); e.preventDefault();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      first.focus(); e.preventDefault();
+    }
+  };
+  m.addEventListener("keydown", m._trap);
+}
+// Single sign-on buttons under the password form (password login always
+// stays). Providers come from the public /api/auth/sso/providers list; a
+// failed SSO round trip lands on /?sso_error=<code>, shown here once.
+async function _loginRenderSso(setup) {
+  const box = $("#login-sso");
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = "";
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("sso_error");
+  let data = { providers: [], errors: {} };
+  try {
+    const r = await fetch("/api/auth/sso/providers", { credentials: "same-origin" });
+    if (r.ok) data = await r.json();
+  } catch (_) {}
+  if (code) {
+    const err = $("#login-err");
+    if (err) {
+      err.textContent = (data.errors || {})[code] || "Single sign-on failed.";
+      err.hidden = false;
+    }
+    params.delete("sso_error");
+    const qs = params.toString();
+    try {
+      history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+    } catch (_) {}
+  }
+  const provs = data.providers || [];
+  if (setup || !provs.length) return;
+  const icon = (p) => p.type === "github" ? "fa-brands fa-github"
+    : /google/i.test(p.id + p.label) ? "fa-brands fa-google"
+    : /microsoft|entra|azure/i.test(p.id + p.label) ? "fa-brands fa-microsoft"
+    : "fa-solid fa-key";
+  const companion = !!window.__FARM_COMPANION__ || document.body.classList.contains("companion");
+  if (companion) {
+    // Identity providers refuse embedded web views; sign in with SSO in a
+    // normal browser, then pair this app from User → Pair companion.
+    box.innerHTML = `<div class="login-sso-sep"><span>single sign-on</span></div>
+      <p class="hint" style="margin:0">This farm also supports ${provs.map(p => escHtml(p.label)).join(", ")}. Sign in with it in your web browser, then use <b>User → Pair companion</b> to connect this app.</p>`;
+    box.hidden = false;
+    return;
+  }
+  const next = encodeURIComponent(window.location.hash ? "/" + window.location.hash : "/");
+  box.innerHTML = `<div class="login-sso-sep"><span>or</span></div>` + provs.map(p =>
+    `<a class="button small login-sso-btn" href="/api/auth/sso/${encodeURIComponent(p.id)}/start?next=${next}"><i class="${icon(p)}"></i> Sign in with ${escHtml(p.label)}</a>`
+  ).join("");
+  box.hidden = false;
+}
+
+function _hideLoginModal() {
+  const m = $("#login-modal");
+  if (m) {
+    m.classList.add("hidden");
+    if (m._trap) m.removeEventListener("keydown", m._trap);
+  }
+  document.body.classList.remove("login-locked");
+}
+
+function renderLoginChip(me) {
+  const chip = $("#login-chip");
+  if (!chip) return;
+  if (me && me.name) {
+    chip.innerHTML = `<div class="login-chip-row">
+      <i class="fa-solid fa-user-shield"></i>
+      <span class="login-chip-name">${escHtml(me.name)}${me.admin ? " · admin" : ""}</span>
+      <button type="button" class="login-chip-logout" id="sidebar-logout" title="Logout" aria-label="Logout"><i class="fa-solid fa-right-from-bracket"></i><span>Logout</span></button>
+    </div>`;
+    chip.style.display = "flex";
+    $("#sidebar-logout")?.addEventListener("click", doLogout);
+  } else {
+    chip.style.display = "none";
+  }
+}
+
+function doLogout() {
+  // Do not block the UI on the logout round-trip. Clear local identity and
+  // replace immediately; the keepalive request finishes server-side.
+  try {
+    fetch("/api/auth/logout", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}", keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
+  for (const k of ["ui-theme-family", "ui-theme-mode", "ui-ribbons-mode",
+                   "ui-ribbons", "ui-theme-random", "theme-genre"]) {
+    localStorage.removeItem(k);
+  }
+  setFarmSession("");
+  setAccessKey("");
+  window.location.replace("/");
+}
+
+async function doLogin() {
+  const u = $("#login-user")?.value.trim();
+  const p = $("#login-pass")?.value || "";
+  const err = $("#login-err");
+  const btn = $("#login-go");
+  try {
+    if (btn) btn.disabled = true;
+    const lr = await api("POST", "/api/auth/login", { username: u, password: p });
+    if (lr && lr.session) setFarmSession(lr.session);
+    // old localStorage API key would shadow the cookie session
+    setAccessKey("");
+    // The login response already set the cookie. Skip the extra /auth/me
+    // round-trip; if the browser rejected the cookie, reload returns to login.
+    $("#login-modal")?.classList.add("hidden");
+    window.location.replace("/");
+  } catch (e) {
+    if (err) { err.textContent = e.message; err.hidden = false; }
+    if (btn) btn.disabled = false;
+  }
+}
+
+function loginSubmit() {
+  const setup = $("#login-setup") &&
+    $("#login-setup").style.display !== "none";
+  return setup ? doBootstrap() : doLogin();
+}
+
+async function doBootstrap() {
+  const u = $("#login-user")?.value.trim();
+  const p = $("#login-pass")?.value || "";
+  const err = $("#login-err");
+  const btn = $("#login-setup");
+  if (!u) {
+    if (err) { err.textContent = "Choose a username"; err.hidden = false; }
+    return;
+  }
+  if (p.length < 8) {
+    if (err) {
+      err.textContent = "Password must be at least 8 characters";
+      err.hidden = false;
+    }
+    return;
+  }
+  try {
+    if (btn) btn.disabled = true;
+    const br = await api("POST", "/api/auth/bootstrap", {
+      username: u, password: p, key_name: u,
+    });
+    if (br && br.session) setFarmSession(br.session);
+    setAccessKey("");
+    $("#login-modal")?.classList.add("hidden");
+    window.location.reload();
+  } catch (e) {
+    if (err) { err.textContent = e.message; err.hidden = false; }
+    if (btn) btn.disabled = false;
+    // A race (or another admin) may have completed setup meanwhile —
+    // switch the modal back to normal sign-in.
+    const me = await api("GET", "/api/auth/me").catch(() => null);
+    if (me && !me.needs_setup) showLogin(true, false);
+  }
+}
+
+/* ---------------- first-run setup walkthrough -------------------- */
+let _setupState = null;
+let _setupKey = "";
+let _setupModel = "";
+async function _localMachineName() {
+  try {
+    const ms = await api("GET", API_MACHINES);
+    const arr = Array.isArray(ms) ? ms : (ms.machines || []);
+    const m = arr.find(x => x.is_local || x.role === "master") || arr[0];
+    return m ? m.name : "";
+  } catch (_) { return ""; }
+}
+function syncSetupStorageFields() {
+  const mode = $("#setup-storage-mode")?.value || "shared";
+  const shared = $("#setup-shared-fields");
+  const sync = $("#setup-sync-fields");
+  if (shared) shared.hidden = mode !== "shared";
+  if (sync) sync.hidden = mode !== "sync";
+}
+const _SETUP_STEPS = [2, 3, 4, 5, 6, 7, 8];
+function setupStep(n) {
+  for (const i of _SETUP_STEPS) {
+    const el = $(`#setup-step-${i}`);
+    if (el) el.hidden = i !== n;
+  }
+  const back = $("#setup-back"), next = $("#setup-next");
+  const finish = $("#setup-finish");
+  if (back) back.style.display = n > 2 ? "" : "none";
+  if (next) {
+    next.style.display = n < 8 ? "" : "none";
+    next.textContent = n === 2 ? "Save & continue" : "Continue";
+  }
+  if (finish) finish.style.display = n === 8 ? "" : "none";
+  const machines = $("#setup-machines");
+  if (machines) machines.style.display = "none";
+  $$("#setup-steps .setup-step").forEach((el) => {
+    const s = Number(el.dataset.step || 0);
+    el.classList.toggle("active", s === n);
+    el.classList.toggle("done", s < n);
+  });
+  const err = $("#setup-err");
+  if (err) { err.hidden = true; err.textContent = ""; }
+  if (n === 3) { loadReadiness(true).catch(() => {}); loadHostDepsPanel("#setup-host-deps-list").catch(() => {}); }
+  if (n === 4) { loadSetupRecipes().catch(() => {}); }
+  if (n === 5) { loadSetupAccess().catch(() => {}); }
+  if (n === 6) { loadSetupAddons().catch(() => {}); loadHostDepsPanel("#setup-host-deps-addons-list").catch(() => {}); }
+  if (n === 7) { loadSetupAssistantStatus().catch(() => {}); }
+  if (n === 8) { finishSetupReady().catch(() => {}); }
+  api("POST", "/api/onboarding/mark", { event: `setup_step_${n}` }).catch(() => {});
+}
+async function showSetupWizard(step = 2) {
+  try { _setupState = await api("GET", "/api/setup/status"); }
+  catch (_) { _setupState = null; }
+  const platform = _setupState?.platform || "linux";
+  const store = (_setupState?.stores || {})["llm-models"] || {};
+  $("#setup-store-path").value = store[platform] || "";
+  $("#setup-storage-mode").value = _setupState?.storage_mode || "shared";
+  $("#setup-model-dir").value = _setupState?.model_dir || "store://llm-models";
+  $("#setup-sync-dir").value = _setupState?.default_dir || "~/llama-models";
+  syncSetupStorageFields();
+  setupStep(step);
+  $("#setup-modal")?.classList.remove("hidden");
+  api("POST", "/api/onboarding/mark", { event: "setup_shown" }).catch(() => {});
+}
+async function saveSetupStorage() {
+  const err = $("#setup-err");
+  const mode = $("#setup-storage-mode").value;
+  let storePath = $("#setup-store-path").value.trim();
+  if (mode === "sync") storePath = "";
+  if (mode === "shared" && !storePath) {
+    try {
+      const local = await api("POST", "/api/onboarding/local-store", {});
+      storePath = local.root || "";
+      if ($("#setup-store-path")) $("#setup-store-path").value = storePath;
+    } catch (_) {}
+  }
+  if (mode === "shared" && !storePath) {
+    err.textContent = "Enter the shared model store path for this machine.";
+    err.hidden = false;
+    return;
+  }
+  try {
+    await api("POST", "/api/setup/storage", {
+      mode,
+      model_dir: $("#setup-model-dir").value.trim() || "store://llm-models",
+      default_dir: $("#setup-sync-dir").value.trim(),
+      store_name: "llm-models",
+      store_path: storePath,
+      platform: _setupState?.platform || "",
+    });
+    _setupState = await api("GET", "/api/setup/status").catch(() => _setupState);
+    await loadSettings();
+    api("POST", "/api/onboarding/mark", { event: "storage_saved" }).catch(() => {});
+    setupStep(3);
+  } catch (e) {
+    err.textContent = e.message;
+    err.hidden = false;
+  }
+}
+function _hostDepRow(d) {
+  const ok = !!d.satisfied;
+  const badge = ok
+    ? '<span class="status-ok"><i class="fa-solid fa-circle-check"></i> ok</span>'
+    : '<span class="status-warn"><i class="fa-solid fa-triangle-exclamation"></i> missing</span>';
+  const ver = d.version ? ` <span class="hint">${escHtml(String(d.version))}</span>` : "";
+  let action = "";
+  if (!ok && d.installable) {
+    action = `<button type="button" class="small" data-host-dep-install="${escHtml(d.id)}"><i class="fa-solid fa-download"></i> Install</button>`;
+  } else if (!ok && d.url) {
+    action = `<a class="small" href="${escHtml(d.url)}" target="_blank" rel="noopener">Guide</a>`;
+  }
+  const reason = (!ok && d.reason)
+    ? `<div class="hint" style="margin:2px 0 0">${escHtml(d.reason)}${d.install_command ? ` <code>${escHtml(d.install_command)}</code>` : ""}</div>`
+    : "";
+  return `<div data-host-dep-row="${escHtml(d.id)}" style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
+    <div style="min-width:0"><div><b>${escHtml(d.name)}</b> ${badge}${ver}</div>${reason}</div>
+    <div style="flex:none;display:flex;gap:6px;align-items:center">${action}</div>
+  </div>`;
+}
+
+async function loadHostDepsPanel(sel) {
+  const box = typeof sel === "string" ? $(sel) : sel;
+  if (!box) return;
+  try {
+    const data = await api("GET", "/api/host-deps");
+    const deps = (data && data.deps) || [];
+    box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
+  } catch (e) {
+    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
+  }
+}
+
+async function installHostDep(id, btn) {
+  if (!id) return;
+  const row = document.querySelector(`[data-host-dep-row="${CSS.escape(id)}"]`);
+  const log = document.createElement("pre");
+  log.style.cssText = "margin:6px 0 0;max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap";
+  if (row) row.appendChild(log);
+  if (btn) { btn.disabled = true; btn.textContent = "Installing…"; }
+  const headers = { "Content-Type": "application/json" };
+  if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+  if (_farmSession) headers["X-Farm-Session"] = _farmSession;
+  headers["X-Assistant-Client"] = _assistantClientId;
+  let ok = false;
+  try {
+    const res = await fetch(`/api/host-deps/${encodeURIComponent(id)}/install`, {
+      method: "POST", headers, body: JSON.stringify({ dry_run: false }),
+    });
+    if (!res.ok || !res.body) throw new Error(`install failed (${res.status})`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let ev; try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.event === "log") log.textContent += (ev.message || "") + "\n";
+        else if (ev.event === "done") ok = !!ev.ok;
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+  } catch (e) {
+    log.textContent += `error: ${e.message}\n`;
+  }
+  toast(ok ? `${id}: installed` : `${id}: not ready — see the install log`, ok ? "ok" : "warn");
+  loadHostDepsPanel("#setup-host-deps-list").catch(() => {});
+  loadHostDepsPanel("#setup-host-deps-addons-list").catch(() => {});
+  if (!ok && btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-download"></i> Install'; }
+}
+
+document.body.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-host-dep-install]");
+  if (btn) {
+    e.preventDefault();
+    installHostDep(btn.dataset.hostDepInstall, btn).catch(() => {});
+    return;
+  }
+  const refresh = e.target.closest("[data-host-deps-refresh]");
+  if (refresh) {
+    e.preventDefault();
+    loadHostDepsPanel(`#${refresh.dataset.hostDepsRefresh}`).catch(() => {});
+  }
 });
 
+async function installSetupEngines() {
+  const btn = $("#setup-install-engines");
+  const box = $("#setup-engine-status");
+  const name = await _localMachineName();
+  if (!name) { toast("No local machine configured", "bad"); return; }
+  btn.disabled = true;
+  btn.textContent = "Installing… (first run can take a few minutes)";
+  if (box) box.innerHTML = '<p class="hint" style="margin:0"><i class="fa-solid fa-spinner fa-spin"></i> Installing llama.cpp + llama-swap…</p>';
+  try {
+    const res = await api("POST", "/api/tools/install/sync", {
+      machine: name, role: "main",
+      tools: ["llama.cpp", "llama-swap"], dry_run: false,
+    }, 1800000);
+    if (res.failures && res.failures.length) {
+      throw new Error((res.failures[0] && res.failures[0].error) || "install failed");
+    }
+    if (box) box.innerHTML = '<p class="status-ok" style="margin:0"><i class="fa-solid fa-circle-check"></i> Engines installed.</p>';
+    api("POST", "/api/onboarding/mark", { event: "engines_installed" }).catch(() => {});
+    await loadReadiness(true).catch(() => {});
+  } catch (e) {
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
+  }
+  btn.disabled = false;
+  btn.textContent = "Install engines on this machine";
+}
+async function loadSetupRecipes() {
+  const box = $("#setup-recipes");
+  if (!box) return;
+  box.innerHTML = '<p class="hint">Loading demo model…</p>';
+  let data;
+  try { data = await api("GET", "/api/onboarding/recipes"); }
+  catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
+  const demo = (data.recipes || []).find(r => r.id === "demo-0.6b")
+    || (data.recipes || [])[0];
+  if (!demo) {
+    box.innerHTML = '<p class="status-bad">Demo recipe is unavailable in this build.</p>';
+    return;
+  }
+  const hf = `https://huggingface.co/${demo.repo}/blob/main/${demo.file}`;
+  box.innerHTML = `
+    <div class="card" style="padding:12px">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+        <div>
+          <strong>${escHtml(demo.name)}</strong>
+          <p class="hint" style="margin:4px 0">${escHtml(demo.description)}</p>
+          <small class="hint">${escHtml(String(demo.size_gb))} GB download · ${escHtml((demo.tags || []).join(", "))}</small>
+          <p class="hint" style="margin:6px 0 0"><a href="${escHtml(hf)}" target="_blank" rel="noreferrer">Download link / model card ↗</a></p>
+        </div>
+        <span class="serving-ind ${demo.fit ? "status-ok" : "status-warn"}">${demo.fit ? "fits" : "tight"}</span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" class="small" data-recipe="${escHtml(demo.id)}">Download &amp; use demo model</button>
+      </div>
+    </div>`;
+  box.querySelectorAll("[data-recipe]").forEach(btn => {
+    btn.addEventListener("click", () => applySetupRecipe(btn.dataset.recipe, btn));
+  });
+}
+async function applySetupRecipe(id, btn) {
+  const box = $("#setup-recipe-status");
+  const name = await _localMachineName();
+  btn.disabled = true;
+  btn.textContent = "Starting…";
+  if (box) {
+    box.style.display = "";
+    box.innerHTML = '<p class="hint" style="margin:0"><i class="fa-solid fa-spinner fa-spin"></i> Starting download…</p>';
+  }
+  try {
+    const r = await api("POST", `/api/onboarding/recipes/${encodeURIComponent(id)}/apply`,
+                        { machine: name, launch: true });
+    if (!r.job_id) throw new Error("recipe did not start");
+    const job = await _waitRecipeJob(r.job_id, (j) => {
+      if (box) {
+        const pct = j.progress != null ? ` ${Math.round(j.progress * 100)}%` : "";
+        box.innerHTML = `<p class="hint" style="margin:0"><i class="fa-solid fa-spinner fa-spin"></i> ${escHtml(j.phase || "working")}${pct}</p>`;
+      }
+    });
+    _setupModel = (job.result && job.result.model_id) || job.model_id || id;
+    api("POST", "/api/onboarding/mark", { event: "recipe_applied", extra: { recipe: id } }).catch(() => {});
+    if (box) box.innerHTML = '<p class="status-ok" style="margin:0"><i class="fa-solid fa-circle-check"></i> Model is loaded.</p>';
+    setupStep(5);
+  } catch (e) {
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
+    btn.disabled = false;
+    btn.textContent = "Download & use demo model";
+  }
+}
+async function _waitRecipeJob(id, onUpdate) {
+  for (;;) {
+    const j = await api("GET", `/api/onboarding/recipes/jobs/${encodeURIComponent(id)}`);
+    if (onUpdate) onUpdate(j);
+    if (j.error) throw new Error(j.error);
+    if (j.done) return j;
+    await new Promise(r => setTimeout(r, 1200));
+  }
+}
+async function loadSetupAccess() {
+  const host = $("#setup-access-summary");
+  if (!host) return;
+  let keys = [], groups = [], me = null;
+  try {
+    const [k, g, m] = await Promise.all([
+      api("GET", "/api/views").catch(() => ({ keys: [] })),
+      api("GET", "/api/views/groups").catch(() => ({ groups: [] })),
+      api("GET", "/api/auth/me").catch(() => null),
+    ]);
+    keys = k.keys || [];
+    groups = g.groups || [];
+    me = m;
+  } catch (_) {}
+  const identity = $("#setup-access-identity");
+  if (identity) {
+    const user = (me && (me.user || me.name)) || "admin";
+    const mine = me && me.name ? keys.find(k => k.name === me.name) : null;
+    identity.innerHTML = `<b>You are signed in as ${escHtml(user)}.</b> ` +
+      (mine
+        ? `Your key <code>${escHtml(mine.name)}</code> is ${mine.groups && mine.groups.length ? "in group " + escHtml(mine.groups.join(", ")) : "currently ungrouped"}.`
+        : `Your admin login already exists; your key is managed on the Access page.`) +
+      ` New users are created on the <b>User</b> page, then mapped to an access key.`;
+  }
+  host.innerHTML = `
+    <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups.length} group${groups.length === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys.length} active key${keys.length === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Harness, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
+}
+
+async function loadSetupAddons() {
+  const get = (url, fallback) => api("GET", url).catch(() => fallback);
+  const [mcp, skills, prompts, plugins, mem, term] = await Promise.all([
+    get("/api/addons/mcp/servers", { servers: [] }),
+    get("/api/addons/skills", { skills: [] }),
+    get("/api/addons/prompts", { prompts: [] }),
+    get("/api/addons/plugins", { plugins: [] }),
+    get("/api/addons/memory/access", { show: false, qdrant: false, obsidian: false }),
+    get("/api/addons/terminal/status", { container: {} }),
+  ]);
+  const t = term.container || {};
+  const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  set("#setup-addon-skills-status", `${(skills.skills || []).length} Skill(s) available`);
+  set("#setup-addon-mcp-status", `${(mcp.servers || []).length} MCP server(s)`);
+  set("#setup-addon-prompts-status", `${(prompts.prompts || []).length} prompt(s) installed`);
+  set("#setup-addon-memory-status", mem.show ? "configured" : "not configured");
+  set("#setup-addon-terminal-status", t.exists ? (t.running ? "running" : "installed") : "not installed");
+  const summary = $("#setup-addons-action-status");
+  if (summary && !summary.textContent) {
+    summary.textContent = `${(mcp.servers || []).length} MCP server(s) · ${(skills.skills || []).length} Skill(s) · ${(plugins.plugins || []).length} plugin(s) available.`;
+  }
+}
+
+async function setupCreateRecommendedAccess() {
+  const gid = String($("#setup-access-group")?.value || "").trim();
+  const status = $("#setup-access-status");
+  if (!gid) { if (status) status.textContent = "Group name is required."; return; }
+  const btn = $("#setup-access-create");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  if (status) status.textContent = "Creating recommended group…";
+  try {
+    await api("POST", "/api/views/groups/" + encodeURIComponent(gid), {
+      name: gid,
+      models: [],
+      assistant: true,
+      addons: ["mcp", "skills", "prompts", "plugins", "memory", "terminal"],
+      catalogs: ["mcp", "skills", "prompts", "plugins"],
+      skills: ["*"],
+      prompts: ["*"],
+      plugins: ["*"],
+      memory_pools: ["*"],
+      terminal: true,
+      limits: {},
+    });
+    if (status) status.textContent = `Created group ${gid}. Assign keys to it from Access; create new human logins on the User page.`;
+    await loadSetupAccess();
+  } catch (e) {
+    if (status) status.textContent = "Could not create group: " + (e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Create recommended group"; }
+  }
+}
+
+async function setupInstallStarterSkills() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Creating starter skills…";
+  const starters = [
+    ["code-review", "Review code for correctness, regressions, security, and missing tests.", "Inspect the requested code or diff. Report findings by severity with file/line references. Focus on correctness, regressions, security, and missing tests. Do not rewrite unrelated code."],
+    ["debugging", "Diagnose bugs with hypotheses, checks, and evidence.", "Make a focused debugging plan. List hypotheses, the fastest checks, and what evidence confirms each. Prefer read-only inspection before changes."],
+    ["release-notes", "Turn commits and changes into concise release notes.", "Write concise release notes grouped into Features, Fixes, and Other. Do not invent changes."],
+  ];
+  try {
+    const created = [];
+    const errors = [];
+    for (const [name, description, body] of starters) {
+      try {
+        const r = await api("POST", "/api/addons/skills", { name, description, body });
+        if (r.slug) created.push(r.slug);
+      } catch (e) { errors.push(name + ": " + (e.message || e)); }
+    }
+    if (st) st.textContent = created.length
+      ? "Starter skills ready: " + created.join(", ") + (errors.length ? " · " + errors.join("; ") : "")
+      : "Starter skills already exist or could not be created.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Skill setup failed: " + (e.message || e);
+  }
+}
+
+async function setupAddStarterMcp() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Adding time MCP server…";
+  try {
+    await api("POST", "/api/addons/mcp/servers", {
+      display_name: "Time",
+      namespace: "time",
+      source: "starter",
+      transport: "stdio",
+      runtime: "uvx",
+      command: "uvx",
+      args: ["mcp-server-time"],
+      enabled: true,
+    });
+    if (st) st.textContent = "Time MCP server added. Start it from the MCP addon after setup if it is not running.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Could not add time MCP server: " + (e.message || e);
+  }
+}
+
+async function setupInstallStarterPrompts() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Installing starter prompts…";
+  try {
+    const ids = ["code-review", "explain-code", "release-notes", "debug-plan"];
+    let installed = [];
+    for (const id of ids) {
+      const r = await api("POST", "/api/addons/prompts/install", { id });
+      installed = installed.concat(r.installed || []);
+    }
+    if (st) st.textContent = installed.length
+      ? "Installed prompts: " + installed.join(", ")
+      : "Starter prompts already present or unavailable.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Prompt install failed: " + (e.message || e);
+  }
+}
+
+async function setupInstallAddon(action) {
+  const st = $("#setup-addons-action-status");
+  const labels = { qdrant: "Qdrant memory", terminal: "terminal sandbox" };
+  if (st) st.textContent = `Installing ${labels[action] || action}… this can take a while.`;
+  try {
+    if (action === "qdrant") await api("POST", "/api/addons/qdrant/install", {});
+    else if (action === "terminal") await api("POST", "/api/addons/terminal/install", {});
+    if (st) st.textContent = `${labels[action] || action} install requested. Refreshing status…`;
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = `Could not install ${labels[action] || action}: ` + (e.message || e);
+  }
+}
+
+async function setupEnableAssistantDefaults() {
+  const st = $("#setup-assistant-status");
+  if (st) st.textContent = "Loading available assistant capabilities…";
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const settings = {
+      skills: (cfg.skills || []).map(s => s.slug).filter(Boolean),
+      prompts: (cfg.prompts || []).map(p => p.slug).filter(Boolean),
+      mcp_servers: (cfg.mcp || []).map(s => s.namespace).filter(Boolean),
+      terminal: true,
+    };
+    await api("POST", "/api/assistant/settings", { settings });
+    if (st) st.textContent = `Harness defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
+  } catch (e) {
+    if (st) st.textContent = "Could not save Harness defaults: " + (e.message || e);
+  }
+}
+
+async function loadSetupAssistantStatus() {
+  const st = $("#setup-assistant-status");
+  if (!st) return;
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const sk = (cfg.skills || []).length;
+    const pr = (cfg.prompts || []).length;
+    const mc = (cfg.mcp || []).length;
+    const term = cfg.terminal_installed ? "terminal installed" : "terminal not installed";
+    st.textContent = `${sk} Skill(s) · ${pr} prompt(s) · ${mc} MCP server(s) · ${term}.`;
+  } catch (e) {
+    st.textContent = "Could not load Harness capabilities: " + (e.message || e);
+  }
+}
+
+async function finishSetupReady() {
+  const host = window.location.hostname || "127.0.0.1";
+  const openai = `http://${host}:8090/v1`;
+  const anthropic = `http://${host}:8090`;
+  if ($("#setup-ready-openai")) $("#setup-ready-openai").textContent = openai;
+  if ($("#setup-ready-anthropic")) $("#setup-ready-anthropic").textContent = anthropic;
+  if ($("#setup-ready-model")) $("#setup-ready-model").textContent = _setupModel || "pick a model on the Launch page";
+  if (!_setupKey) {
+    try { const k = await api("POST", "/api/onboarding/access-key", {}); _setupKey = k.token || ""; }
+    catch (_) {}
+  }
+  if ($("#setup-ready-key")) $("#setup-ready-key").textContent = _setupKey || "use an existing key (Access page)";
+  const box = $("#setup-safety");
+  if (box) {
+    try {
+      const s = await api("GET", "/api/onboarding/safety");
+      box.innerHTML = `<strong><i class="fa-solid fa-shield-halved"></i> Safety check</strong>` +
+        (s.checks || []).map(c => `<p style="margin:5px 0" class="${c.level === "bad" ? "status-bad" : c.level === "warn" ? "status-warn" : c.level === "ok" ? "status-ok" : "hint"}">${escHtml(c.title)} — ${escHtml(c.detail)}${c.fix ? ` <em>${escHtml(c.fix)}</em>` : ""}</p>`).join("");
+    } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
+  }
+}
+async function completeSetup() {
+  try { await api("POST", "/api/setup/complete", {}); } catch (_) {}
+  api("POST", "/api/onboarding/mark", { event: "setup_complete" }).catch(() => {});
+  $("#setup-modal")?.classList.add("hidden");
+  loadSettings();
+}
+async function openSetupMachines() {
+  await completeSetup();
+  const btn = document.querySelector('nav button[data-tab="machines"]');
+  if (btn) btn.click();
+}
+async function setupNext() {
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  if (n === 2) return saveSetupStorage();
+  if (n < 8) return setupStep(n + 1);
+}
+on("#setup-next", "click", setupNext);
+on("#setup-back", "click", () => {
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  setupStep(Math.max(2, n - 1));
+});
+on("#setup-machines", "click", openSetupMachines);
+on("#setup-engines-machines", "click", openSetupMachines);
+on("#setup-install-engines", "click", installSetupEngines);
+on("#setup-finish", "click", completeSetup);
+on("#setup-skip", "click", completeSetup);
+on("#setup-close", "click", completeSetup);
+on("#setup-storage-mode", "change", syncSetupStorageFields);
+on("#setup-open-chat", "click", async () => {
+  await completeSetup();
+  document.querySelector('nav button[data-tab="chat"]')?.click();
+});
+on("#setup-open-connect", "click", async () => {
+  await completeSetup();
+  document.querySelector('nav button[data-tab="client-config"]')?.click();
+  _endpointsSubtab("connect");
+});
+on("#setup-access-create", "click", setupCreateRecommendedAccess);
+on("#setup-addons-skills", "click", setupInstallStarterSkills);
+on("#setup-addons-mcp", "click", setupAddStarterMcp);
+on("#setup-addons-prompts", "click", setupInstallStarterPrompts);
+on("#setup-addons-memory", "click", () => setupInstallAddon("qdrant"));
+on("#setup-addons-terminal", "click", () => setupInstallAddon("terminal"));
+on("#setup-addons-refresh", "click", () => loadSetupAddons());
+on("#setup-assistant-enable", "click", setupEnableAssistantDefaults);
+on("#setup-assistant-refresh", "click", () => loadSetupAssistantStatus());
+
+on("#setup-guide-open", "click", () => showSetupWizard(2));
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-setup-step]");
+  if (!b) return;
+  const n = Number(b.dataset.setupStep);
+  if (n >= 2 && n <= 8) showSetupWizard(n);
+});
+async function loadRpcSecurityStatus() {
+  const st = $("#set-rpc-security-status");
+  const btn = $("#set-rpc-security");
+  try {
+    const r = await api("GET", "/api/rpc/security/status");
+    const on = !!r.settings?.enabled;
+    if (st) st.innerHTML = on
+      ? '<span class="status-ok">RPC mTLS + agent HTTPS</span>'
+      : '<span class="status-warn">off — RPC plain TCP, agent HTTP</span>';
+    if (btn) btn.dataset.enabled = on ? "1" : "0";
+  } catch (e) {
+    if (st) st.textContent = e.message;
+  }
+}
+on("#set-rpc-security", "click", async (e) => {
+  const btn = e.currentTarget;
+  const box = $("#set-rpc-security-result");
+  const on = btn.dataset.enabled === "1";
+  const action = on ? "disable" : "enable";
+  if (!await uiConfirm(`${action} secure transport? ${on ? "This switches RPC back to plain TCP; agent HTTPS remains until reverted on the peers." : "Every peer must be online and updated; certs + agent HTTPS will be installed."}`)) return;
+  btn.disabled = true;
+  if (box) { box.style.display = ""; box.innerHTML = '<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Working…</p>'; }
+  try {
+    const r = await api("POST", `/api/rpc/security/${action}`, {}, 300000);
+    if (box) box.innerHTML = r.ok
+      ? `<p class="status-ok">RPC security ${r.enabled ? "enabled" : "disabled"}.</p>`
+      : `<p class="status-bad">${escHtml(r.detail || "failed")}</p>` +
+        (r.failures || []).map(f => `<p class="status-bad">${escHtml(f.machine)}: ${escHtml(f.error)}</p>`).join("");
+    await loadRpcSecurityStatus();
+  } catch (err) {
+    if (box) box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`;
+  }
+  btn.disabled = false;
+});
+on("#set-safety-check", "click", async (e) => {
+  const btn = e.currentTarget;
+  const box = $("#set-safety-result");
+  btn.disabled = true;
+  try {
+    const s = await api("GET", "/api/onboarding/safety");
+    if (box) {
+      box.style.display = "";
+      box.innerHTML = `<strong>Safety check</strong>` +
+        (s.checks || []).map(c => `<p style="margin:5px 0" class="${c.level === "bad" ? "status-bad" : c.level === "warn" ? "status-warn" : c.level === "ok" ? "status-ok" : "hint"}">${escHtml(c.title)} — ${escHtml(c.detail)}${c.fix ? ` <em>${escHtml(c.fix)}</em>` : ""}</p>`).join("");
+    }
+  } catch (err) {
+    if (box) { box.style.display = ""; box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`; }
+  }
+  btn.disabled = false;
+});
+
+/* Boot-time Access-tab gate: same decision loadAccess makes
+   (whoami.trusted), applied without loading the tab — hides the nav
+   button, deactivates the section (clicking Dashboard is the current
+   tab so nothing else needed), and re-arms the tab for trusted users. */
+async function accessGateCheck() {
+  try {
+    const w = await api("POST", "/api/views/whoami", {});
+    const btn = $("#tab-btn-access");
+    // admins keep the Access tab even when strict mode scopes their
+    // model visibility (visibility ≠ control of access itself)
+    const tabOk = !!(w.trusted || w.admin);
+    if (btn) btn.hidden = !tabOk;
+    if (!tabOk) {
+      const sec = $("#tab-access");
+      if (sec) {
+        sec.classList.remove("active");
+        sec.hidden = true;
+      }
+      document.querySelectorAll('nav button[data-tab="access"]')
+        .forEach(b => b.classList.remove("active"));
+    }
+  } catch (_) { /* whoami 404s for foreign peers — tab stays hidden */ }
+}
+let appSettings = null;
+async function getAppSettings() {
+  if (!appSettings) {
+    try { appSettings = await api("GET", "/api/settings"); }
+    catch (_) { appSettings = { model_dir: "store://llm-models", llama_bin: "" }; }
+  }
+  return appSettings;
+}
+// hardware-aware safe defaults — only on Configure, not Scan
+async function applySafeDefaultsForScan(path){
+  try{
+    const grp = $("#mo-group")?.value?.trim() || "";
+          const qs = new URLSearchParams({path});
+          if(grp) qs.set("group", grp);
+          const resp = await api("GET", `/api/safe-defaults?${qs}`);
+    const f = resp.flags || {};
+    if(f["ctx-size"]) $("#flag-ctx-size").value = f["ctx-size"];
+    if(f["cache-type-k"]) $("#flag-cache-k").value = f["cache-type-k"];
+    if(f["cache-type-v"]) $("#flag-cache-v").value = f["cache-type-v"];
+    if(f["flash-attn"]) $("#flag-flash-attn").checked = f["flash-attn"]==="on";
+    if(f["jinja"]!==undefined) $("#flag-jinja").checked = !!f["jinja"];
+    syncCommonFlagsToRows();
+    for(const k of ["threads","batch-size","ubatch-size","parallel","split-mode","n-gpu-layers","embedding","rope-scaling","rope-freq-scale","pooling"]){
+      if(f[k]!==undefined){
+        document.querySelectorAll("#flags-container .flag-row").forEach(row=>{
+          const key=row.querySelector(".flag-key")?.value.trim().replace(/^--/,"");
+          if(key===k) row.remove();
+        });
+        if(String(f[k]).trim()!=="") addFlagRow(k, f[k]);
+      }
+    }
+    try{ syncTensorChips(); syncOrderChips(); syncToggleChip("chip-flash-attn","flag-flash-attn"); syncToggleChip("chip-jinja","flag-jinja"); updateAdvancedBadge(); }catch(_){}
+  }catch(e){ console.warn("safe defaults failed", e); }
+}
+
+/* ---- recommend placement: read the GGUF, pick the best hardware ----
+   Math-only on the server (no loads). Fills the hardware chips, tensor
+   mode/policy and the known-good baseline flags in one click; Tune then
+   refines batches/KV/split. */
+function applyRecommendedFlags(f){
+  if(!f) return;
+  const common = new Set(["ctx-size","c","cache-type-k","cache-type-v","flash-attn","jinja"]);
+  if(f["ctx-size"]!==undefined) $("#flag-ctx-size").value = f["ctx-size"];
+  if(f["cache-type-k"]!==undefined) $("#flag-cache-k").value = f["cache-type-k"];
+  if(f["cache-type-v"]!==undefined) $("#flag-cache-v").value = f["cache-type-v"];
+  if(f["flash-attn"]!==undefined) $("#flag-flash-attn").checked = (f["flash-attn"]==="on"||f["flash-attn"]===true);
+  if(f["jinja"]!==undefined) $("#flag-jinja").checked = !!f["jinja"];
+  syncCommonFlagsToRows();
+  // replace rows for every non-common flag we were given, then add them
+  document.querySelectorAll("#flags-container .flag-row").forEach(row=>{
+    const key=row.querySelector(".flag-key")?.value.trim().replace(/^--/,"");
+    if(key && !common.has(key) && Object.prototype.hasOwnProperty.call(f,key)) row.remove();
+  });
+  for(const [k,v] of Object.entries(f)){
+    if(common.has(k)) continue;
+    if(v===undefined || v===null || String(v).trim()==="") continue;
+    addFlagRow(k, v);
+  }
+  try{ syncTensorChips(); syncOrderChips(); syncToggleChip("chip-flash-attn","flag-flash-attn"); syncToggleChip("chip-jinja","flag-jinja"); updateAdvancedBadge(); }catch(_){}
+}
+
+async function applyRecommendation(res){
+  const chipList = $("#mo-servers-chip-list");
+  // renderModelServers rebuilds chips from servers + device_order and
+  // resets the hidden servers input, so the form saves exactly what the
+  // recommender chose.
+  await renderModelServers({servers: res.servers || [], device_order: res.device_order || ""});
+  $("#mo-tensor-mode").value = res.tensor_split_mode || "fit";
+  $("#mo-tensor-split").value = res.tensor_split || "";
+  $("#mo-fit-margin").value = res.fit_margin ?? 1024;
+  $("#mo-fit-ram-allow").value = res.fit_ram_allow ?? 1024;
+  $("#mo-order-policy").value = res.device_order_policy || "vram-first";
+  applyTensorModeUI();
+  if(flagsMode === "text") setFlagsMode("rows");
+  applyRecommendedFlags(res.flags || {});
+  chipList._selectedHardware = new Set((res.device_order || "").split(",").map(s=>s.trim()).filter(Boolean));
+  updateServersFromHardware(chipList._selectedHardware, chipList._machinesData || [], chipList);
+  try { renderDeviceOrderPreview(chipList, chipList._machinesData || []); } catch(_){}
+}
+
+async function recommendPlacement(){
+  const btn = $("#mo-recommend");
+  const path = $("#mo-path").value.trim();
+  if(!path){ toast("Pick a model file first (step 1)", "bad"); mowizShow(1); return; }
+  const grp = $("#mo-group")?.value?.trim() || "";
+  let servers = [];
+  if(grp){
+    try{
+      const groups = await api("GET", "/api/groups");
+      const g = groups.find(x => x.name === grp);
+      if(g && (g.machines || []).length) servers = g.machines;
+    }catch(_){}
+  }
+  const mmproj = readFlags()["mmproj"] || "";
+  const label = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = "recommending…";
+  try{
+    const res = await api("POST", "/api/models/recommend", {
+      base_path: path, servers, allow_ram: true, mmproj,
+    });
+    await applyRecommendation(res);
+    const lines = (res.reasons || []).slice();
+    for(const w of (res.warnings || [])) lines.push("⚠ " + w);
+    const title = `Recommended placement — ${(res.servers || []).join(", ") || "no hardware"}`;
+    uiNotice(title, lines);
+    toast(`Applied ${res.single_box ? "single-box" : "multi-box RPC"} placement${res.fits ? "" : " (does not fit!)"}`, res.fits ? "ok" : "warn", 8000);
+  }catch(err){
+    toast(err.message || "recommendation failed", "bad");
+  }finally{
+    btn.disabled = false; btn.innerHTML = label;
+  }
+}
+on("#mo-recommend", "click", recommendPlacement);
+
+
+async function runScan(force = false) {
+  if (runScan._running) return;  // interval overlap guard
+  runScan._running = true;
+  scanIconPending.clear();
+  try {
+  if (!$("#scan-path").value.trim()) {
+    const s = await getAppSettings();
+    $("#scan-path").value = s.model_dir || "store://llm-models";
+  }
+  const path = $("#scan-path").value.trim();
+  const recursive = true;
+  const box = $("#scan-results");
+  // first load shows a placeholder; refreshes update silently (no flicker)
+  if (!box.querySelector(".scan-model") && !box.querySelector(".arch-section"))
+    box.innerHTML = loadingSpinner("Scanning for models…");
+  try {
+    const data = await api("GET", `/api/scan?path=${encodeURIComponent(path)}&recursive=${recursive}&refresh=${force ? 1 : 0}`);
+    // configured-ness rides the scan payload now: the server derives it
+    // from the FULL config set (not this viewer's view-filtered list),
+    // so restricted users can't mistake another view's configured model
+    // for an unconfigured download — those rows simply don't arrive.
+    // Trust but verify for older daemons: fall back to /api/models.
+    const normModel = v => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const baseModel = v => normModel(v).replace(/(?:q\d.*|iq\d.*|bf16|f16|f32|q8_0|q4.*)$/i, "");
+    const configured = m => {
+      if (m.configured) return true;
+      try {
+        if (configuredFallbackSet?.has(m.base_path)) return true;
+        const n = normModel(m.name);
+        if (configuredNames?.has(n)) return true;
+        if (configuredBaseNames?.has(baseModel(m.name))) return true;
+      } catch (_) {}
+      return false;
+    };
+    let configuredFallbackSet = null, configuredNames = null, configuredBaseNames = null;
+    try {
+      const configuredModels = await api("GET", "/api/models");
+      configuredFallbackSet = new Set(configuredModels.map(m => (m.base_path || "")));
+      configuredNames = new Set();
+      configuredBaseNames = new Set();
+      for (const m of configuredModels) {
+        for (const v of [m.model_id, m.name, (m.base_path || "").split("/").pop()]) {
+          const n = normModel(v);
+          if (n) { configuredNames.add(n); configuredBaseNames.add(baseModel(v)); }
+        }
+      }
+    } catch (_) {}
+    // ensure the fname -> model_id icon-reuse map exists even if the
+    // Models list hasn't rendered yet
+    if (!Object.keys(scanFileIconKey).length) {
+      try {
+        for (const mm of await api("GET", "/api/models")) {
+          const f = (mm.base_path || "").split("/").pop();
+          if (f && mm.model_id) scanFileIconKey[f] = mm.model_id;
+        }
+      } catch (_) {}
+    }
+    box.innerHTML = "";
+    // The scan list is for adding models; hide files already configured.
+    const scanModels = (data.models || []).filter(m => !configured(m));
+    if (!scanModels.length) {
+      box.innerHTML = '<div class="hint">No unconfigured model files found.</div>';
+      return;
+    }
+    // group scan results by architecture, then sort each group alphabetically
+    const groups = new Map();
+    for (const m of scanModels) {
+      const arch = (m.architecture || "unknown").toLowerCase();
+      if (!groups.has(arch)) groups.set(arch, []);
+      groups.get(arch).push(m);
+    }
+    const sortedArchs = Array.from(groups.keys()).sort();
+    for (const arch of sortedArchs) {
+      const archModels = groups.get(arch).sort((a, b) =>
+        (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase()));
+      const { sec, archBody } = makeArchSection(box, "scan:" + arch, arch, archModels.length);
+      for (const m of archModels) {
+      const isConfigured = configured(m);
+      const el = document.createElement("div");
+      el.className = "scan-model";
+      el.dataset.scanPath = m.base_path;
+      if (selectedScanPath === m.base_path) el.classList.add("row-selected");
+      el.innerHTML = `<span>${scanModelIconHTML(m.base_path)}${escHtml(m.name)} ${modelTagsHTML(m)} <small>${m.shard_count} shard(s), ${fmtBytes(m.total_size_bytes)}${isConfigured ? " · configured" : ""}</small></span>`;
+      /* click open space -> highlight + load into configure form */
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        selectedScanPath = (selectedScanPath === m.base_path) ? null : m.base_path;
+        box.querySelectorAll(".scan-model").forEach(r =>
+          r.classList.toggle("row-selected", r.dataset.scanPath === selectedScanPath));
+        if (selectedScanPath) {
+          modelFormLoad({}, false);
+          $("#mo-id").value = m.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          $("#mo-name").value = m.name;
+          $("#mo-path").value = m.base_path;
+        }
+      });
+      const actions = document.createElement("div");
+      actions.className = "scan-model-actions";
+      if (!isConfigured) {
+        const btn = document.createElement("button");
+        btn.className = "small";
+        btn.textContent = "Configure";
+        btn.onclick = () => {
+          selectedScanPath = m.base_path;
+          box.querySelectorAll(".scan-model").forEach(r =>
+            r.classList.toggle("row-selected", r.dataset.scanPath === m.base_path));
+          modelFormLoad({}, false);
+          $("#mo-id").value = m.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+          $("#mo-name").value = m.name;
+          $("#mo-path").value = m.base_path;
+          applySafeDefaultsForScan(m.base_path);
+          mowizShow(2);
+        };
+        actions.appendChild(btn);
+      }
+      const delBtn = document.createElement("button");
+      delBtn.className = "small danger";
+      delBtn.textContent = "Delete files";
+      delBtn.onclick = async () => {
+        if (!armed(delBtn, "Delete files")) return;
+        delBtn.disabled = true; delBtn.textContent = "deleting…";
+        try {
+          const r = await api("DELETE", `/api/models/scan-file?delete_file=true&path=${encodeURIComponent(m.base_path)}`, {});
+          const del = (r.deleted || []).map(p2 => p2.split("/").pop()).join(", ");
+          toast(r.errors && r.errors.length
+            ? `Delete failed: ${r.errors.join(" | ")}`
+            : `Deleted: ${del || "none found"}`,
+            r.errors && r.errors.length ? "bad" : "ok");
+        } catch (err) { toast(`Delete failed: ${err.message}`, "bad"); }
+        delBtn.disabled = false; delBtn.textContent = "Delete files";
+        runScan(true);
+      };
+      actions.appendChild(delBtn);
+      el.appendChild(actions);
+      archBody.appendChild(el);
+      }
+      box.appendChild(sec);
+    }
+    if (data.projectors.length) {
+      const p = document.createElement("p");
+      p.innerHTML = `<small>Projectors (not models): ${escHtml(data.projectors.map(x => x.name).join(", "))}</small>`;
+      box.appendChild(p);
+    }
+    if (scanIconPending.size) {
+      const items = [...scanIconPending].map(([key, path]) => ({key, path}));
+      scanIconPending.clear();
+      resolveModelIconsBatch(items);
+    }
+    // drop a highlight if its file vanished since (deleted/downloaded over)
+    if (selectedScanPath && !data.models.some(m => m.base_path === selectedScanPath))
+      selectedScanPath = null;
+  } catch (err) { box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`; }
+  } finally { runScan._running = false; }
+}
+runScan._running = false;
+
+/* self-refreshing scan list: 10s poll while Source step is visible, plus
+   immediate refresh when downloads land or files are deleted */
+let scanTimer = null;
+let scanDirty = false;
+function scanStepVisible() {
+  if (document.hidden) return false;
+  return $("#tab-models")?.classList.contains("active") && mowizStep === 1;
+}
+function startScanRefresh() {
+  stopScanRefresh();
+  scanTimer = setInterval(() => { if (scanStepVisible()) runScan(); }, 30000);
+}
+function stopScanRefresh() {
+  clearInterval(scanTimer);
+  scanTimer = null;
+}
+function noteScanDirty() {
+  scanDirty = true;
+  if (scanStepVisible()) { scanDirty = false; runScan(true); }
+}
+
+function swapPayload() {
+  return {
+    binary: $("#swap-binary").value.trim() || null,
+    listen_port: parseInt($("#swap-port").value, 10) || null,
+    config_path: $("#swap-config-path").value.trim() || null,
+    host_name: $("#swap-host-select").value || null,
+  };
+}
+
+function fmtSwapSteps(r) {
+  return (r.steps || []).map(s => {
+    const v = s.error ? "ERR " + s.error
+      : s.running !== undefined ? (s.running ? "up" : "DOWN")
+      : s.valid !== undefined ? (s.valid ? "valid" : "INVALID")
+      : s.written !== undefined ? "written"
+      : s.backed_up !== undefined ? (s.backed_up ? "backed up" : "no existing")
+      : s.models ? s.models.join(", ") : "?";
+    return `${s.step}: ${v}`;
+  }).join("\n");
+}
+
+// Start buttons mirror the daemon: while llama-swap is up, starting
+// again spawns another instance, so both entries stay disabled until
+// Stop. Engine wording ("Start All" / "Start llama-swap") is owned by
+// applyEngineHints — this only toggles the disabled state.
+function syncStartAll(st) {
+  const btn = $("#start-all");
+  if (!btn || btn.dataset.busy) return;
+  btn.disabled = !!(st && st.running);
+  if (st && st.running) btn.title = `llama-swap live on :${st.port} — Stop first to relaunch`;
+}
+async function loadSwap() {
+  try {    const [settings, st, machines] = await Promise.all([
+      api("GET", "/api/swap/settings"), api("GET", API_SWAP_STATUS),
+      api("GET", API_MACHINES),
+    ]);
+    $("#swap-host").textContent = `${settings.host} (${settings.host_os}, ${settings.host_ip})`;
+    const sel = $("#swap-host-select");
+    const cur = sel.value || settings.host_name || settings.host;
+    sel.innerHTML = machines.map(m => `<option value="${m.name}"${m.name === (settings.host_name || settings.host) ? " selected" : ""}>${m.name} (${m.os}${m.role === "master" ? ", master" : ""})</option>`).join("");
+    if (![...sel.options].some(o => o.value === cur)) sel.value = settings.host;
+    else sel.value = cur;
+    if (!$("#swap-binary").value) $("#swap-binary").value = settings.binary;
+    if (!$("#swap-port").value || $("#swap-port").value === "8080") $("#swap-port").value = settings.listen_port;
+    if (!$("#swap-config-path").value) $("#swap-config-path").value = settings.config_path;
+    const badge = $("#swap-status");
+    badge.textContent = st.running ? `live on :${st.port}` : "idle";
+    badge.className = `serving-ind ${st.running ? "status-ok" : "status-warn"}`;
+    // While the daemon is up, Start must stay disabled: every launch
+    // spawns a new daemon (port-rolled) and instances pile up. Stop
+    // re-enables it. Engine label ("Launch All" / "Start llama-swap")
+    // is owned by applyEngineHints — only the disabled state here.
+    const launchBtn = $("#swap-launch");
+    if (launchBtn && !launchBtn.dataset.busy) {
+      launchBtn.disabled = !!st.running;
+      launchBtn.textContent = st.running ? `Running on :${st.port}` : "Launch All";
+    }
+    syncStartAll(st);
+  } catch (err) {
+    $("#swap-status").textContent = err.message;
+    $("#swap-status").className = "serving-ind status-bad";
+  }
+  $("#swap-preview").onclick = async () => {
+    const out = $("#swap-output");
+    out.hidden = false; out.textContent = "generating…";
+    try {
+      const cp = $("#swap-config-path").value.trim();
+      const hn = $("#swap-host-select").value;
+      const qs = new URLSearchParams();
+      if (cp) qs.set("config_path", cp);
+      if (hn) qs.set("host_name", hn);
+      const r = await api("GET", "/api/swap/preview" + (qs.toString() ? `?${qs}` : ""));
+      out.textContent = (r.scripts.length ? `# scripts: ${r.scripts.join(", ")}\n\n` : "") + r.yaml;
+    } catch (err) { out.textContent = "ERR " + err.message; }
+  };
+  $("#swap-launch").onclick = async (e) => {
+    const btn = e.target;
+    const out = $("#swap-output");
+    btn.disabled = true; btn.dataset.busy = "1"; btn.textContent = "launching…";
+    try {
+      const r = await api("POST", "/api/swap/launch", swapPayload());
+      out.hidden = false;
+      const rolledNote = r.port_rolled ? ` (port ${swapPayload().listen_port} busy — moved to ${r.port})` : "";
+      out.textContent = `${r.failed ? "LAUNCH FAILED" : `llama-swap live on :${r.port} (${r.host})${rolledNote}`}\nmodels: ${(r.models || []).join(", ")}\n` + fmtSwapSteps(r);
+      try { await api("POST", "/api/swap/settings", swapPayload()); } catch (_) {}
+      delete btn.dataset.busy;
+      loadSwap(); loadLaunch();
+      if (r.failed) { btn.disabled = false; btn.textContent = "Launch All"; }
+      // on success loadSwap() leaves the button disabled ("Running on :port")
+    } catch (err) { toast(err.message, "bad"); delete btn.dataset.busy; btn.disabled = false; btn.textContent = "Launch All"; }
+  };
+  $("#swap-stop").onclick = async (e) => {
+    const btn = e.target;
+    btn.disabled = true; btn.textContent = "evicting…";
+    try { await api("POST", "/api/swap/stop", {}); loadSwap(); }
+    catch (err) { toast(err.message, "bad"); }
+    btn.disabled = false; btn.textContent = "Evict";
+  };
+  /* UX-3: the swap-install button is retired (bootstrap.py owns installs);
+     the hidden button has no handler — nothing to do here anymore. */
+}
+
+async function loadLaunch() {
+  loadSwap();
+  const [models, machines, swapLoaded, embModels] = await Promise.all([
+    api("GET", "/api/models"), api("GET", API_MACHINES),
+    api("GET", "/api/swap/loaded").catch(() => ({ loaded: [] })),
+    api("GET", "/api/embeddings/models").catch(() => []),
+  ]);
+  const loadedSet = new Set((swapLoaded && swapLoaded.loaded) || []);
+  const embSet = new Set((embModels || []).map(m => m.model_id));
+  const decSet = new Set(models.filter(m => m.decision_type).map(m => m.model_id));
+  // live reachability gate (non-blocking: cards render immediately as ready,
+  // then downgrade when stats arrive ~seconds later). A server counts as down
+  // ONLY on positive signal (stats succeeded AND status !== "online", or name
+  // unknown). If the stats call itself fails we fail open — a stats blip must
+  // never brick launches.
+  const statsByName = {};
+  let statsLoaded = false;
+  const knownNames = new Set(machines.map(m => m.name));
+  const isDown = (name) => statsLoaded && (!knownNames.has(name) || statsByName[name] !== "online");
+  // per-card readiness: checked servers all up? dims card + disables Launch.
+  // NOTE: server chips are display-only (locked to the model config —
+  // change servers in the Models tab). Checked state always == config.
+  function refreshLaunchCard(card) {
+    const checked = [...card.querySelectorAll("input[type=checkbox]:checked")].map(cb => cb.value);
+    const down = checked.filter(isDown);
+    const btn = card.querySelector('[data-act="launch"]');
+    const hint = card.querySelector(".launch-ready-hint");
+    const notReady = down.length > 0;
+    const key = card.dataset.variant
+      ? `${card.dataset.model}--${card.dataset.variant}`
+      : card.dataset.model;
+    const on = loadedSet.has(key);
+    if (btn) {
+      // already loaded: nothing to load (Evict first to reload)
+      btn.disabled = notReady || on || card.dataset.loading === "1";
+      btn.title = notReady ? `unavailable — down: ${down.join(", ")}`
+        : on ? "already loaded" : "Launch";
+    }
+    card.classList.toggle("not-ready", notReady);
+    if (hint) {
+      hint.innerHTML = notReady
+        ? `<i class="fa-solid fa-triangle-exclamation"></i> needs ${down.map(d => escHtml(d)).join(", ")} — offline (change servers in the Models tab)`
+        : "";
+    }
+    const cst = card.querySelector(".card-loaded");
+    if (cst) {
+      cst.className = `serving-ind card-loaded ${on ? "status-ok" : "status-warn"}`;
+      cst.textContent = on ? "loaded" : "idle";
+      // nothing to evict unless the model is loaded (or loading: evict
+      // then aborts the load)
+      const ev = card.querySelector('[data-act="stop"]');
+      if (ev) {
+        const busy = card.dataset.loading === "1";
+        ev.disabled = !on && !busy;
+        ev.title = ev.disabled ? "not loaded" : "Unload from llama-swap";
+      }
+    }
+  }
+  const grid = $("#launch-grid");
+  // flatten primary + variants into deployments
+  const deployments = [];
+  for (const m of models) {
+    // Launch-page disable: a swap-disabled model's card collapses to a
+    // compact "hidden" chip (still visible so the user can find the
+    // Enable button); its cards never launch or push to the swap.
+    if (m.swap_disabled) continue;
+    deployments.push({ model: m, variant: null, label: m.model_id, servers: m.servers||[], title: m.name||m.model_id,
+      sub: ((m.flags||{}).ctx_size ? `-c ${(m.flags||{}).ctx_size} · ${(m.tensor_split_mode === "manual" ? "fit" : m.tensor_split_mode||"auto")} split` : `${(m.tensor_split_mode === "manual" ? "fit" : m.tensor_split_mode||"auto")} split`) });
+    for (const v of (m.variants||[])) {
+      const lab = (v.label||"").trim(); if (!lab) continue;
+      deployments.push({ model: m, variant: lab, label: `${m.model_id}--${lab}`, servers: v.servers||[], title: `${m.name||m.model_id} <span class="badge" style="background:var(--accent-dim);color:var(--accent)">${escHtml(lab)}</span>`, sub: `variant ${escHtml(lab)} · ${(v.servers||[]).join(",")||"no servers"}` });
+    }
+  }
+  grid.innerHTML = deployments.map(dep => {
+    const m = dep.model;
+    const isVar = !!dep.variant;
+    const id = `launch-${dep.label}`;
+    const cardServers = dep.servers;
+    return `
+    <div class="card launch-card" data-model="${escHtml(m.model_id)}" data-variant="${escHtml(dep.variant||"")}">
+      <h3>${dep.title}${isVar ? ' <small style="color:var(--muted)">(variant)</small>' : ''}</h3>
+      <div class="chip-sub">${escHtml(dep.sub)}</div>
+      <div class="checkbox-list" id="${escHtml(id)}">
+        ${machines.map(mac => {
+          const down = isDown(mac.name);
+          const inConfig = cardServers.includes(mac.name);
+          if (!inConfig) return "";
+          return `
+          <label class="server-chip locked${down ? " machine-down" : ""}" title="${down ? "machine is down" : "as configured — change servers in the Models tab"}">
+            <input type="checkbox" value="${escHtml(mac.name)}" checked disabled>
+            <span class="chip-name">${escHtml(mac.name)}${mac.role === "master" ? ' <span class="badge badge-master">master</span>' : ""}</span>
+            <span class="chip-sub">${(mac.detected && mac.detected.gpu_names || []).length || "?"} GPU, ${(mac.detected && mac.detected.cores) || "?"} cores</span>
+            ${down ? '<span class="badge badge-down">down</span>' : ""}
+          </label>`;}).join("") || '<span class="hint">no servers configured — set them in the Models tab</span>'}
+      </div>
+      <div class="launch-ready-hint"></div>
+      <p class="hint">Served via llama-swap — the same path as the client API. Configure servers/flags in the Models tab.</p>
+      <div class="actions">
+        <button class="small" data-act="launch">Load</button>
+        <button class="small danger" data-act="stop">Evict</button>
+        <button class="small" data-act="swap-disable" title="Hide this model from the swap config until re-enabled (takes effect on next push / Launch All)">Disable</button>
+        <span class="serving-ind card-loaded status-warn">idle</span>
+      </div>
+    </div>`;
+  }).join("");
+
+  // swap-disabled models: compact strip (cards collapse to a single row
+  // with just the Enable action; groups/models stay discoverable, keep
+  // swap config clean)
+  const disabledModels = models.filter(m => m.swap_disabled);
+  let disabledHtml = "";
+  if (disabledModels.length) {
+    disabledHtml = `
+    <div class="card disabled-strip">
+      <h3><i class="fa-solid fa-eye-slash"></i> Disabled for swap (${disabledModels.length})</h3>
+      <div class="chip-list">
+        ${disabledModels.map(m => `
+        <span class="server-chip" data-model="${escHtml(m.model_id)}">
+          <span class="chip-name">${escHtml(m.name || m.model_id)}</span>
+          <button class="small" data-act="swap-enable" data-model="${escHtml(m.model_id)}">Enable</button>
+        </span>`).join("")}
+      </div>
+    </div>`;
+  }
+  const disabledHost = $("#disabled-models-strip");
+  if (disabledHost) disabledHost.innerHTML = disabledHtml;
+  disabledHost?.querySelectorAll('[data-act="swap-enable"]').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api("POST", `/api/models/${encodeURIComponent(btn.dataset.model)}/swap-disable`, { disabled: false });
+        toast(`Re-enabled ${btn.dataset.model} — push / Launch All to serve it`, "ok");
+      } catch (err) { toast(err.message, "bad"); }
+      btn.disabled = false;
+      loadLaunch();
+    };
+  });
+
+  grid.querySelectorAll(".launch-card").forEach(refreshLaunchCard);
+  // stats arrive late — re-evaluate every card (downgrades only, never blocks render)
+  api("GET", API_STATS).then(stats => {
+    if (stats && stats.data) for (const m of stats.data) statsByName[m.name] = m.status;
+    statsLoaded = true;
+    grid.querySelectorAll(".launch-card").forEach(refreshLaunchCard);
+  }).catch(() => { /* fail open: leave cards as rendered */ });
+
+  grid.querySelectorAll('[data-act="launch"]').forEach(btn => {
+    btn.onclick = async () => {
+      const card = btn.closest(".launch-card");
+      const mid = card.dataset.model;
+      const variant = card.dataset.variant || "";
+      const key = variant ? `${mid}--${variant}` : mid;
+      btn.disabled = true; btn.textContent = "loading…";
+      card.dataset.loading = "1";
+      refreshLaunchCard(card);
+      try {
+        // Same-origin server route: pushes the config, then warms the model
+        // through the gateway with this user's identity (decision/embedding/
+        // chat aware, transient-5xx retry). Never fetch http://…:8090 from
+        // this HTTPS page — the browser blocks it as mixed content.
+        await api("POST", "/api/swap/push");
+        await new Promise(res => setTimeout(res, 2300)); // watch-config poll
+        let loadErr = "";
+        try {
+          const r = await api("POST",
+                              `/api/swap/load/${encodeURIComponent(key)}`);
+          if (r && r.ok === false && r.error) loadErr = r.error;
+        } catch (e) { loadErr = e.message || String(e); }
+        // A warmup can load the model while its completion response errors;
+        // confirm against swap's loaded list either way.
+        let loaded = false;
+        for (let i = 0; i < 40; i++) {
+          await new Promise(res => setTimeout(res, 500));
+          try {
+            const l = await api("GET", "/api/swap/loaded");
+            if ((l.loaded || []).includes(key)) { loaded = true; break; }
+          } catch (_) { /* keep polling */ }
+        }
+        if (!loaded && loadErr) throw new Error(loadErr);
+        loadedNotice(key, key);
+        loadLaunch();
+      } catch (err) {
+        const hint = card.querySelector(".launch-ready-hint");
+        if (hint) hint.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> ' + escHtml(err.message);
+        toast(err.message, "bad");
+      }
+      delete card.dataset.loading;
+      refreshLaunchCard(card);
+      btn.disabled = false; btn.textContent = "Load";
+    };
+  });
+  grid.querySelectorAll('[data-act="stop"]').forEach(btn => {
+    btn.onclick = async () => {
+      const card = btn.closest(".launch-card");
+      const mid = card.dataset.model;
+      const variant = card.dataset.variant || "";
+      const key = variant ? `${mid}--${variant}` : mid;
+      btn.disabled = true; btn.textContent = "evicting…";
+      try {
+        await api("POST", `/api/swap/evict/${encodeURIComponent(key)}`);
+        clearLoadedNotice(key);
+        toast(`Evicted ${key} from llama-swap`, "ok");
+        loadLaunch();
+      } catch (err) { toast(err.message, "bad"); }
+      btn.disabled = false; btn.textContent = "Evict";
+    };
+  });
+  grid.querySelectorAll('[data-act="swap-disable"]').forEach(btn => {
+    btn.onclick = async () => {
+      const card = btn.closest(".launch-card");
+      const mid = card.dataset.model;
+      btn.disabled = true;
+      try {
+        await api("POST", `/api/models/${encodeURIComponent(mid)}/swap-disable`, { disabled: true });
+        toast(`${mid} hidden from swap — push / Launch All to apply to the daemon`, "ok");
+      } catch (err) { toast(err.message, "bad"); }
+      btn.disabled = false;
+      loadLaunch();
+    };
+  });
+}
+
+/* ---------------- embeddings test ---------------- */
+async function loadEmbeddingModels(){
+  const sel = $("#emb-model");
+  const status = $("#emb-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/embeddings/models");
+    const ids = models.map(m=>m.model_id);
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no embedding models — Scan for nomic-embed*.gguf and Configure)</option>';
+      if(status){ status.textContent="no embed models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(status){ status.textContent=`${ids.length} embed model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#emb-refresh","click", loadEmbeddingModels);
+on("#emb-run","click", async ()=>{
+  // manual model-id override (G-6): capability detection is a heuristic —
+  // a model it misses can be typed here and is used verbatim
+  const override = $("#emb-model-override")?.value?.trim();
+  const model = override || $("#emb-model")?.value?.trim();
+  const a = $("#emb-a")?.value?.trim();
+  const b = $("#emb-b")?.value?.trim();
+  const out = $("#emb-output");
+  if(!model){ toast("Pick an embedding model", "bad"); return; }
+  if(!a){ toast("Enter Text A", "bad"); return; }
+  const btn = $("#emb-run");
+  btn.disabled = true; btn.textContent = "embedding…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s)…</p>`;
+  try{
+    const rA = await api("POST", "/api/embeddings", {model, input: a});
+    const vecA = rA.data?.[0]?.embedding || rA.embedding || [];
+    const dimA = vecA.length;
+    let html = `<p class="status-ok">Text A: ${dimA} dims — [${vecA.slice(0,8).map(v=>v.toFixed(4)).join(", ")}${dimA>8?" …":""}]</p>`;
+    if(b){
+      const rB = await api("POST", "/api/embeddings", {model, input: b});
+      const vecB = rB.data?.[0]?.embedding || rB.embedding || [];
+      // cosine
+      let dot=0, na=0, nb=0;
+      const n = Math.min(vecA.length, vecB.length);
+      for(let i=0;i<n;i++){ dot+=vecA[i]*vecB[i]; na+=vecA[i]*vecA[i]; nb+=vecB[i]*vecB[i]; }
+      const cos = dot / (Math.sqrt(na)*Math.sqrt(nb) || 1);
+      html += `<p>Text B: ${vecB.length} dims</p><p class="${Math.abs(cos)>0.7?"status-ok":Math.abs(cos)>0.4?"status-warn":"status-bad"}">Cosine similarity: <strong>${cos.toFixed(4)}</strong> (${cos>0.8?"very similar":cos>0.6?"similar":cos>0.3?"weak":"dissimilar"})</p>`;
+    }
+    if(out) out.innerHTML = html;
+    toast("Embeddings done", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Get embeddings";
+});
+// auto-load when tab opened
+document.querySelectorAll('nav button[data-tab="embeddings"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadEmbeddingModels, 200));
+});
+
+/* ---------------- decision (TypeSafe /v1/systemone) test ---------------- */
+async function loadDecisionModels(){
+  const sel = $("#dec-model");
+  const status = $("#dec-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/decision/models");
+    const ids = models.map(m=>m.model_id);
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no decision models — Scan for a laya/kev GGUF and Configure)</option>';
+      if(status){ status.textContent="no decision models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(status){ status.textContent=`${ids.length} decision model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#dec-refresh","click", loadDecisionModels);
+// choice options: "key | description" lines -> {key: description|null}
+function parseDecChoiceOpts(text){
+  const out = {};
+  for(const line of (text||"").split("\n")){
+    const s = line.trim();
+    if(!s) continue;
+    const i = s.indexOf("|");
+    out[i>0 ? s.slice(0,i).trim() : s] = i>0 ? s.slice(i+1).trim() || null : null;
+  }
+  return out;
+}
+on("#dec-run","click", async ()=>{
+  const model = $("#dec-model")?.value?.trim();
+  const state = $("#dec-state")?.value?.trim();
+  const out = $("#dec-output");
+  if(!model){ toast("Pick a decision model", "bad"); return; }
+  if(!state){ toast("Enter a state to evaluate", "bad"); return; }
+  const questions = {};
+  const cq = $("#dec-choice-q")?.value?.trim();
+  const cOpts = parseDecChoiceOpts($("#dec-choice-opts")?.value);
+  if(cq && Object.keys(cOpts).length >= 2) questions.route = {type:"choice", instructions:cq, criteria:cOpts};
+  if(!Object.keys(questions).length){ toast("Fill in the choice question and at least 2 options", "bad"); return; }
+  const btn = $("#dec-run");
+  btn.disabled = true; btn.textContent = "asking…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s)…</p>`;
+  try{
+    // ONE test path: straight through the llama-swap frontend, which
+    // (v262+) routes POST /v1/systemone to the model named in the body —
+    // same single-endpoint pattern as the other test tabs' swap routes.
+    // Same-origin HTTPS route on the farm app; it forwards to the :8090
+    // gateway server-side (key scoping + usage). A direct browser fetch to
+    // http://host:8090 from this HTTPS page is blocked as mixed content and
+    // surfaced as a bogus "reconnecting" overlay.
+    const resp = await api("POST", "/api/decision",
+                           { model, state, questions });
+    let html = "";
+    for(const [qid, ans] of Object.entries(resp.answers || {})){
+      if(ans.type === "choice"){
+        const rows = Object.entries(ans.probabilities || {})
+          .sort((a,b)=>b[1]-a[1])
+          .map(([k,p])=>`<tr><td>${escHtml(k)}${k===ans.choice?' <span class="badge" style="background:var(--ok-dim);color:var(--ok)">top</span>':""}</td><td>${(p*100).toFixed(1)}%</td></tr>`).join("");
+        const conf = ans.confidence;
+        html += `<h4>${escHtml(qid)} → <strong>${escHtml(ans.choice)}</strong> <span class="${conf>0.7?"status-ok":conf>0.4?"status-warn":"status-bad"}">(confidence ${(conf*100).toFixed(1)}%)</span></h4>
+          <table class="gpu-table"><thead><tr><th>option</th><th>probability</th></tr></thead><tbody>${rows}</tbody></table>`;
+      }
+    }
+    if(resp.usage) html += `<p class="hint">input tokens: ${resp.usage.input_tokens} · output tokens: ${resp.usage.output_tokens}</p>`;
+    if(out) out.innerHTML = html || `<p class="status-warn">no answers in response</p>`;
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Ask decision model";
+});
+// auto-load when tab opened
+document.querySelectorAll('nav button[data-tab="decision"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadDecisionModels, 200));
+});
+
+/* ---------------- vision test ---------------- */
+async function loadVisionModels(){
+  const sel = $("#vis-model");
+  const status = $("#vis-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/vision/models");
+    const ids = models.map(m=>m.model_id);
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no vision models — set an mmproj flag in Configure)</option>';
+      if(status){ status.textContent="no vision models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(status){ status.textContent=`${ids.length} vision model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#vis-refresh","click", loadVisionModels);
+on("#vis-file","change", ()=>{
+  const f = $("#vis-file").files?.[0];
+  const prev = $("#vis-preview");
+  if(!f){ if(prev){ prev.style.display="none"; prev.src=""; } return; }
+  if(!/image\/(png|jpeg)/.test(f.type)){ toast("PNG or JPG only", "bad"); $("#vis-file").value=""; return; }
+  if(f.size > 20*1024*1024){ toast("Image too large (max 20 MB)", "bad"); $("#vis-file").value=""; return; }
+  const rd = new FileReader();
+  rd.onload = ()=>{ if(prev){ prev.src = rd.result; prev.style.display="block"; } };
+  rd.readAsDataURL(f);
+});
+on("#vis-run","click", async ()=>{
+  const model = $("#vis-model")?.value?.trim();
+  const prompt = $("#vis-prompt")?.value?.trim() || "Describe this image.";
+  const file = $("#vis-file").files?.[0];
+  const out = $("#vis-output");
+  if(!model){ toast("Pick a vision model", "bad"); return; }
+  if(!file){ toast("Choose a PNG/JPG image", "bad"); return; }
+  const btn = $("#vis-run");
+  btn.disabled = true; btn.textContent = "running…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s+)…</p>`;
+  try{
+    const image = await new Promise((res, rej)=>{
+      const rd = new FileReader();
+      rd.onload = ()=>res(rd.result); rd.onerror = ()=>rej(new Error("read failed"));
+      rd.readAsDataURL(file);
+    });
+    const r = await api("POST", "/api/vision", {model, prompt, image});
+    const msg = r.choices?.[0]?.message?.content || "(empty response)";
+    const ms = r.usage ? `${r.usage.prompt_tokens} prompt / ${r.usage.completion_tokens} completion tokens` : "";
+    if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
+    toast("Vision test done", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Run vision test";
+});
+// auto-load when tab opened
+document.querySelectorAll('nav button[data-tab="vision"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadVisionModels, 200));
+});
+
+function audioBufferToWav(buffer, targetRate){
+  // mixdown to mono + linear resample to targetRate + 16-bit PCM WAV.
+  // Pure JS (no OfflineAudioContext) — Firefox renders empty buffers for
+  // OfflineAudioContext on some configs, which produced silent WAVs.
+  const src = buffer.getChannelData(0);
+  const srcRate = buffer.sampleRate;
+  // mixdown other channels if present
+  let mono;
+  if(buffer.numberOfChannels > 1){
+    mono = new Float32Array(src.length);
+    for(let c = 0; c < buffer.numberOfChannels; c++){
+      const d = buffer.getChannelData(c);
+      for(let i = 0; i < d.length; i++) mono[i] += d[i] / buffer.numberOfChannels;
+    }
+  } else {
+    mono = src;
+  }
+  const n = Math.max(1, Math.round(mono.length * targetRate / srcRate));
+  const res = new Float32Array(n);
+  for(let i = 0; i < n; i++){
+    const j = Math.floor(i * (mono.length - 1) / (n - 1 || 1));
+    res[i] = mono[Math.min(j, mono.length - 1)];
+  }
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const ws = (o, s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
+  ws(0, "RIFF"); v.setUint32(4, 36 + n*2, true); ws(8, "WAVE");
+  ws(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, targetRate, true); v.setUint32(28, targetRate*2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  ws(36, "data"); v.setUint32(40, n*2, true);
+  let o = 44;
+  for(let i=0;i<n;i++, o+=2){ const x = Math.max(-1, Math.min(1, res[i])); v.setInt16(o, x < 0 ? x*0x8000 : x*0x7FFF, true); }
+  return Promise.resolve(new Blob([buf], { type: "audio/wav" }));
+}
+
+/* ---------------- audio (ASR) test: browser mic -> text ---------------- */
+const aud = { rec: null, chunks: [], stream: null, ac: null, an: null, raf: 0, t0: 0, blob: null };
+async function loadAudioModels(){
+  const sel = $("#aud-model");
+  const status = $("#aud-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/audio/models");
+    const ids = models.map(m=>m.model_id);
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no ASR models — scan/add a qwen3-asr gguf)</option>';
+      if(status){ status.textContent="no ASR models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(status){ status.textContent=`${ids.length} ASR model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#aud-refresh","click", loadAudioModels);
+function audTimerStop(){
+  cancelAnimationFrame(aud.t0 && aud.raf);
+  const t = $("#aud-timer"); if(t) t.textContent = "0.0s";
+  const lv = $("#aud-level"); if(lv) lv.textContent = "mic idle";
+}
+on("#aud-record","click", async ()=>{
+  const btn = $("#aud-record");
+  if(aud.rec && aud.rec.state === "recording"){ aud.rec.stop(); return; }
+  if(!navigator.mediaDevices?.getUserMedia){
+    const out = $("#aud-output");
+    const isFF = /firefox/i.test(navigator.userAgent);
+    const origin = location.origin;
+    if(out) out.innerHTML = isFF ? `
+      <p class="status-warn"><code>navigator.mediaDevices</code> is hidden — Firefox only exposes it on http for whitelisted origins.
+      <b>about:config</b> → set <b>both</b> prefs to <code>true</code>:<br>
+      <code>media.devices.insecure.enabled</code><br><code>media.getusermedia.insecure.enabled</code><br>
+      then <b>fully quit Firefox (all windows)</b> and reopen <code>${escHtml(origin)}</code> — a reload is not enough.<br>
+      Also check <code>privacy.resistFingerprinting</code> is <code>false</code> (it hides mediaDevices too).
+      If the prefs reset or still fail, use your existing VPN/tunnel to expose 8199 locally and open <code>http://localhost:8199</code> (localhost is always secure, zero browser hacks).</p>`
+      : `<p class="status-warn"><code>navigator.mediaDevices</code> is unavailable. Chrome/Edge/Brave: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> → add <code>${escHtml(origin)}</code> → enable → relaunch. Or use your VPN/tunnel to expose 8199 locally and open <code>http://localhost:8199</code>.</p>`;
+    toast("Mic API hidden by browser — see fix details below", "bad");
+    const lv0 = $("#aud-level"); if(lv0) lv0.textContent = "mic API blocked";
+    return;
+  }
+  // ask the user for permission first (browser prompt fires here).
+  // Chromium on plain-LAN http blocks getUserMedia by default; the catch
+  // below explains the per-browser override flag to enable it anyway.
+  const lv = $("#aud-level");
+  if(lv) lv.textContent = "awaiting mic permission…";
+  try{
+    aud.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  }catch(e){
+    const name = e && e.name || "";
+    if(name === "NotAllowedError" && !window.isSecureContext && location.hostname !== "localhost"){
+      toast("Browser blocked mic on LAN http — see hint below the button to whitelist this page (no HTTPS needed)", "bad");
+      const out = $("#aud-output");
+      if(out) out.innerHTML = `<p class="status-warn">Your browser refuses the mic on plain-http LAN addresses by default. One-time fix (keeps HTTP, no HTTPS):<br>
+      <b>Chrome/Edge/Brave:</b> open <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> → add <code>${escHtml(location.origin)}</code> → enable → relaunch.<br>
+      <b>Firefox:</b> <code>about:config</code> → <code>media.devices.insecure.enabled</code> = <code>true</code> → reload.<br>
+      Or open this dashboard via <code>http://${escHtml(location.hostname)}:8199</code> from the host itself (localhost is always allowed).</p>`;
+      if(lv) lv.textContent = "mic blocked (insecure origin)";
+      return;
+    }
+    const why = name === "NotAllowedError" ? "denied"
+      : name === "NotFoundError" ? "no microphone found"
+      : name === "NotReadableError" ? "mic busy (another app holds it)"
+      : "unavailable";
+    toast(`Microphone ${why} — allow mic access in the browser prompt (padlock icon to re-ask)`, "bad");
+    if(lv) lv.textContent = "mic blocked";
+    return;
+  }
+  // explicit user consent was granted by the prompt; remember choice for this page
+  try{ localStorage.setItem("aud-mic-ok", "1"); }catch(_){}
+  if(lv) lv.textContent = "mic allowed";
+  aud.chunks = [];
+  // Pick a recorder MIME this browser can ALSO decode with Web Audio.
+  // Firefox records WebM/Opus but its decodeAudioData rejects WebM
+  // ("unknown content type"), so its own recordings could never be
+  // re-encoded to WAV and were sent raw (llama.cpp then failed to load
+  // them). Ogg/Opus is recordable AND decodable on Firefox; Chromium
+  // prefers WebM; Safari falls back to MP4/AAC.
+  const _isFirefox = /firefox/i.test(navigator.userAgent);
+  const _mimePrefs = _isFirefox
+    ? ["audio/ogg;codecs=opus","audio/ogg","audio/webm;codecs=opus","audio/webm","audio/mp4"]
+    : ["audio/webm;codecs=opus","audio/webm","audio/ogg;codecs=opus","audio/mp4"];
+  const mime = _mimePrefs.find(t=>{ try{ return MediaRecorder.isTypeSupported(t); }catch(_){ return false; } }) || "";
+  aud.rec = new MediaRecorder(aud.stream, mime ? { mimeType: mime } : undefined);
+  aud.rec.ondataavailable = e => { if(e.data.size) aud.chunks.push(e.data); };
+  aud.rec.onstop = ()=>{
+    aud.blob = new Blob(aud.chunks, { type: aud.rec.mimeType || mime || "audio/webm" });
+    aud.chunks = [];
+    if(aud.stream){ aud.stream.getTracks().forEach(t=>t.stop()); aud.stream = null; }
+    if(aud.ac){ aud.ac.close().catch(()=>{}); aud.ac = null; }
+    cancelAnimationFrame(aud.raf);
+    const pb = $("#aud-playback");
+    if(pb){ pb.src = URL.createObjectURL(aud.blob); pb.style.display = "block"; }
+    const btn2 = $("#aud-record");
+    if(btn2){ btn2.disabled = false; btn2.textContent = "● Start recording"; }
+    const run = $("#aud-run");
+    if(run && aud.blob.size) run.disabled = false;
+    const t = $("#aud-timer"); if(t) t.textContent = `${(aud.blob.size/1024).toFixed(1)} KB clip`;
+    const lv = $("#aud-level"); if(lv) lv.textContent = "mic idle";
+  };
+  // live level meter
+  try{
+    aud.ac = new (window.AudioContext || window.webkitAudioContext)();
+    const src = aud.ac.createMediaStreamSource(aud.stream);
+    aud.an = aud.ac.createAnalyser();
+    aud.an.fftSize = 256;
+    src.connect(aud.an);
+    const buf = new Uint8Array(aud.an.frequencyBinCount);
+    const tick = ()=>{
+      aud.an.getByteFrequencyData(buf);
+      const avg = buf.reduce((a,b)=>a+b,0) / buf.length;
+      const lv = $("#aud-level");
+      if(lv) lv.textContent = avg > 5 ? `level: ${"▮".repeat(Math.min(10, Math.round(avg/10)))}` : "level: (quiet)";
+      aud.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  }catch(e){ /* meter optional */ }
+  aud.rec.start(250);
+  aud.t0 = Date.now();
+  btn.textContent = "■ Stop recording";
+  lv.textContent = "recording…";
+  const tickT = ()=>{
+    if(!aud.rec || aud.rec.state !== "recording") return;
+    const t = $("#aud-timer");
+    if(t) t.textContent = `${((Date.now()-aud.t0)/1000).toFixed(1)}s`;
+    aud.raf = requestAnimationFrame(tickT);
+  };
+  tickT();
+});
+on("#aud-run","click", async ()=>{
+  const model = $("#aud-model")?.value?.trim();
+  const prompt = $("#aud-prompt")?.value?.trim() || "Transcribe this audio.";
+  const out = $("#aud-output");
+  if(!model){ toast("Pick an ASR model", "bad"); return; }
+  if(!aud.blob || !aud.blob.size){ toast("Record some audio first", "bad"); return; }
+  const btn = $("#aud-run");
+  btn.disabled = true; btn.textContent = "transcribing…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s+)…</p>`;
+  try{
+    // llama.cpp's audio decoder (miniaudio) only accepts WAV/MP3/FLAC —
+    // MediaRecorder emits WebM/Opus, which falls through to the video
+    // decoder and fails. Decode the clip in the browser and re-encode
+    // as 16 kHz mono WAV before sending.
+    let payloadBlob = aud.blob;
+    // convert anything that isn't already WAV/MP3/FLAC (what llama.cpp's
+    // audio decoder accepts). Covers Firefox's audio/ogg, Chrome's webm, etc.
+    if(!/^audio\/(wav|x-wav|wave|mpeg|mp3|flac)/i.test(aud.blob.type)){
+      let acx = null;
+      try{
+        const ab = await aud.blob.arrayBuffer();
+        acx = new (window.AudioContext || window.webkitAudioContext)();
+        const audioBuf = await acx.decodeAudioData(ab);
+        payloadBlob = await audioBufferToWav(audioBuf, 16000);
+      }catch(e){
+        // llama.cpp's ASR decoder only reads WAV/MP3/FLAC. Forwarding a raw
+        // WebM/Ogg clip just yields a confusing server-side
+        // "Failed to load image or audio file"; stop with the real cause.
+        const why = "Could not convert this recording to WAV ("
+          + ((e && e.message) || e)
+          + "). llama.cpp's ASR decoder needs WAV, MP3, or FLAC.";
+        if(out) out.innerHTML = `<p class="status-bad">${escHtml(why)}</p>`;
+        toast("Audio conversion failed — see the panel for details", "bad");
+        btn.disabled = false; btn.textContent = "Transcribe";
+        return;
+      }finally{
+        if(acx){ try{ await acx.close(); }catch(_){} }
+      }
+    }
+    const dataUri = await new Promise((res, rej)=>{
+      const rd = new FileReader();
+      rd.onload = ()=>res(rd.result); rd.onerror = ()=>rej(new Error("read failed"));
+      rd.readAsDataURL(payloadBlob);
+    });
+    const language = $("#aud-language")?.value || "English";
+    const r = await api("POST", "/api/audio", { model, audio: dataUri, language });
+    const lang = r.choices?.[0]?.message?.language || "";
+    const msg = r.choices?.[0]?.message?.content || "(empty transcription)";
+    const ms = (lang ? `lang: ${escHtml(lang)} · ` : "") + (r.usage ? `${r.usage.prompt_tokens} prompt / ${r.usage.completion_tokens} completion tokens` : "");
+    if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
+    toast("Transcription done", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Transcribe";
+});
+// auto-load when tab opened
+document.querySelectorAll('nav button[data-tab="audio"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadAudioModels, 200));
+});
+
+/* ---------------- text-to-speech (TTS) test ---------------- */
+async function loadTtsModels(){
+  const sel = $("#tts-model");
+  const status = $("#tts-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/tts/models");
+    const ids = models.map(m=>m.model_id);
+    // Unlike Audio, TTS has no record step to gate on: the button is
+    // enabled as soon as a speaking model is selectable.
+    const run = $("#tts-run");
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no TTS models — add an omni/speech gguf)</option>';
+      if(run) run.disabled = true;
+      if(status){ status.textContent="no TTS models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(prev && ids.includes(prev)) sel.value = prev;
+    if(run) run.disabled = !sel.value;
+    if(status){ status.textContent=`${ids.length} TTS model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#tts-refresh","click", loadTtsModels);
+on("#tts-run","click", async ()=>{
+  const model = $("#tts-model")?.value?.trim();
+  const input = $("#tts-input")?.value ?? "";
+  const lang = $("#tts-lang")?.value || "en";
+  const voice = $("#tts-voice")?.value || "";
+  const out = $("#tts-output");
+  const btn = $("#tts-run");
+  if(!model){ toast("Pick a TTS model", "bad"); return; }
+  if(!input.trim()){ toast("Type some text to speak", "bad"); return; }
+  const t0 = Date.now();
+  btn.disabled = true; btn.textContent = "synthesizing…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s+)…</p>`;
+  try{
+    // llama.cpp answers /v1/audio/speech with raw WAV bytes; the /api/tts
+    // route wraps them in a data URI so the panel can play and re-play
+    // the clip without a second model call.
+    const r = await api("POST", "/api/tts", { model, input, lang, voice });
+    const secs = ((Date.now()-t0)/1000).toFixed(1);
+    const kb = (r.bytes/1024).toFixed(1);
+    if(out) out.innerHTML =
+      `<p class="status-ok">${secs}s · ${kb} KB · ${escHtml(r.mime)}</p>`
+      + `<audio controls autoplay style="width:100%" src="${r.audio}"></audio>`
+      + `<p class="hint"><a download="tts.wav" href="${r.audio}">Download WAV</a></p>`;
+    toast("Speech synthesized", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Synthesize";
+});
+document.querySelectorAll('nav button[data-tab="tts"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadTtsModels, 200));
+});
+
+/* ---------------- Connect a client ---------------- */
+let _connectKey = "";
+let _connectModels = [];
+async function _connectKeyOnce() {
+  if (_connectKey !== undefined && _connectKey !== "") return _connectKey;
+  try {
+    const k = await api("GET", "/api/auth/my-key");
+    _connectKey = k.key || "";
+  } catch (_) {
+    _connectKey = "";
+  }
+  return _connectKey;
+}
+async function loadConnect(model) {
+  const box = $("#connect-clients");
+  const sel = $("#connect-model");
+  const note = $("#connect-key-note");
+  const kindNote = $("#connect-kind-note");
+  if (!box) return;
+  box.innerHTML = '<p class="hint">Loading client configs…</p>';
+  try {
+    const key = await _connectKeyOnce();
+    if (note) {
+      note.textContent = key
+        ? "Using your logged-in key. Treat copied snippets as secrets."
+        : "No personal access key found (console session). Create one on the Access page; snippets use <your-key> for now.";
+    }
+    const qs = model ? `?model=${encodeURIComponent(model)}` : "";
+    const r = await api("GET", "/api/onboarding/clients" + qs);
+    _connectModels = r.models || [];
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML = _connectModels.length
+        ? _connectModels.map(m => {
+            const kinds = (m.kinds && m.kinds.length) ? m.kinds : [m.kind || "chat"];
+            const label = kinds.length > 1 || kinds[0] !== "chat"
+              ? ` · ${kinds.join(" · ")}` : "";
+            return `<option value="${escHtml(m.id)}">${escHtml(m.name || m.id)}${escHtml(label)}</option>`;
+          }).join("")
+        : '<option value="">(no configured models)</option>';
+      const want = model || r.model || prev;
+      if (want && _connectModels.some(m => m.id === want)) sel.value = want;
+    }
+    const kinds = (r.kinds && r.kinds.length) ? r.kinds : [r.kind || "chat"];
+    if (kindNote) {
+      kindNote.textContent = kinds.includes("chat")
+        ? (kinds.length > 1 ? `This model is ${kinds.join(" + ")}.` : "")
+        : `This model is ${kinds.join(" + ")}. Chat clients are shown but marked not applicable — pick a chat model to use them.`;
+    }
+    const token = key || "<your-key>";
+    const cards = (r.clients || []).map((c, i) => {
+      const snippet = String(c.snippet || "").split("<your-key>").join(token);
+      const bad = c.compatible === false;
+      return `
+      <div class="card" style="padding:12px${bad ? ";opacity:.62" : ""}">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+          <div><strong>${escHtml(c.name)}</strong>
+            <p class="hint" style="margin:4px 0">${escHtml(c.description || "")}</p></div>
+          <span class="serving-ind ${bad ? "status-warn" : ""}">${bad ? "not applicable" : escHtml(c.kind || "config")}</span>
+        </div>
+        <pre class="connect-snippet" id="connect-snippet-${i}">${escHtml(snippet)}</pre>
+        <button type="button" class="small" data-copy-target="connect-snippet-${i}" ${bad ? "disabled title=\"Not applicable to this model type\"" : ""}>Copy</button>
+      </div>`;
+    }).join("");
+    box.innerHTML = cards || '<p class="hint">No client configs available.</p>';
+    api("POST", "/api/onboarding/mark", { event: "connect_viewed" }).catch(() => {});
+  } catch (e) {
+    box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+  }
+}
+on("#connect-model", "change", (e) => loadConnect(e.currentTarget.value));
+async function testConnect() {
+  const btn = $("#connect-test");
+  const st = $("#connect-test-status");
+  btn.disabled = true;
+  if (st) st.textContent = "Testing…";
+  try {
+    const model = $("#connect-model")?.value || "";
+    const r = await api("POST", "/api/onboarding/test", { model }, 320000);
+    if (st) st.innerHTML = `<span class="status-ok">OK — ${escHtml(String(r.models))} models visible, ${escHtml(r.model)} replied ${escHtml(JSON.stringify(r.reply || ""))}</span>`;
+    api("POST", "/api/onboarding/mark", { event: "first_chat" }).catch(() => {});
+  } catch (e) {
+    if (st) st.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
+  }
+  btn.disabled = false;
+}
+on("#connect-test", "click", testConnect);
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("[data-copy-target]");
+  if (!b) return;
+  const el = document.getElementById(b.dataset.copyTarget);
+  if (!el) return;
+  try {
+    await copyText(el.textContent || "");
+    toast("copied", "ok");
+  } catch (_) {
+    toast("clipboard unavailable — select and copy manually", "bad");
+  }
+});
+
+/* ---------------- chat test (native, no chainlit) ---------------- */
+let chatHistory = [];
+let chatAbort = null;
+async function loadChat() {
+  // called on tab open: refresh the model list (cheap), keep history
+  await loadChatModels();
+}
+async function loadChatModels() {
+  const pill = $("#chat-status");
+  const sel = $("#chat-model");
+  const count = $("#chat-count");
+  if (!sel) return;
+  try {
+    const s = await api("GET", "/api/chat/models");
+    if (pill) {
+      pill.className = `serving-ind ${s.running ? "status-ok" : "status-warn"}`;
+      pill.textContent = s.running ? "ready" : "swap down";
+    }
+    const prev = sel.value;
+    const models = s.models || [];
+    sel.innerHTML = models.length
+      ? models.map(m => `<option value="${escHtml(m.id)}">${escHtml(m.id)} ${m.loaded ? "● loaded" : "○ will load"}</option>`).join("")
+      : '<option value="">(no models — Launch All first)</option>';
+    if (prev && models.some(m => m.id === prev)) sel.value = prev;
+    if (count) {
+      const nLoaded = models.filter(m => m.loaded).length;
+      count.textContent = s.running ? `${nLoaded}/${models.length} loaded — picking an unloaded model loads it on first message.` : "";
+    }
+    if (!s.running) toast("llama-swap is down — no models can load. Go to the Launch tab → Launch All.", "bad");
+  } catch (err) {
+    if (pill) { pill.className = "serving-ind status-bad"; pill.textContent = "error"; }
+  }
+}
+// shared fenced-code renderer: syntax highlight via highlight.js when loaded,
+// fall back to escaped plain text. Both chat surfaces use this so a code block
+// always gets the .chat-code treatment (marked's default <pre> does not).
+// The vendored bundle registers all 192 highlight.js languages; auto-detection
+// is restricted to a common subset so an unlabeled fence stays fast.
+const CHAT_HLJS_AUTO = [
+  "xml", "javascript", "typescript", "python", "bash", "shell", "json", "yaml",
+  "css", "sql", "go", "rust", "java", "cpp", "c", "csharp", "php", "ruby",
+  "markdown", "ini", "diff", "dockerfile", "powershell", "kotlin", "swift",
+];
+function chatCodeHtml(code, lang) {
+  const hl = window.hljs;
+  const l = String(lang || "").trim().split(/\s+/)[0].toLowerCase();
+  // Mermaid fences become diagram containers; mermaid.run() turns the text
+  // into an SVG after the block is in the DOM (see renderMermaidIn).
+  if (l === "mermaid" || l === "mmd") {
+    return `<pre class="mermaid">${escHtml(String(code))}</pre>`;
+  }
+  // Safety cap: a pathologically large block is escaped, not highlighted.
+  if (String(code).length > 160000) {
+    const langClsBig = l ? ` language-${escHtml(l)}` : "";
+    return `<pre class="chat-code"><code class="hljs${langClsBig}">${escHtml(String(code))}</code></pre>`;
+  }
+  let inner;
+  try {
+    if (hl && l && hl.getLanguage(l)) {
+      inner = hl.highlight(String(code), { language: l, ignoreIllegals: true }).value;
+    } else if (hl) {
+      inner = hl.highlightAuto(String(code), CHAT_HLJS_AUTO).value;
+    } else {
+      inner = escHtml(code);
+    }
+  } catch (_) {
+    inner = escHtml(code);
+  }
+  const langCls = l ? ` language-${escHtml(l)}` : "";
+  return `<pre class="chat-code"><code class="hljs${langCls}">${inner}</code></pre>`;
+}
+let _mermaidReady = false;
+let _mermaidLoadPromise = null;
+// Mermaid is ~2.6 MB, so it is loaded on demand the first time a chat message
+// actually contains a ```mermaid fence, never on the normal dashboard load.
+function _mermaidEnsure() {
+  if (window.mermaid) return Promise.resolve(true);
+  if (_mermaidLoadPromise) return _mermaidLoadPromise;
+  _mermaidLoadPromise = new Promise((resolve) => {
+    const s = document.createElement("script");
+    s.src = "/static/vendor/mermaid/mermaid.min.js";
+    s.async = true;
+    s.onload = () => resolve(!!window.mermaid);
+    s.onerror = () => { _mermaidLoadPromise = null; resolve(false); };
+    document.head.appendChild(s);
+  });
+  return _mermaidLoadPromise;
+}
+function _mermaidInit() {
+  const m = window.mermaid;
+  if (!m) return false;
+  if (_mermaidReady) return true;
+  try {
+    m.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "dark",
+      fontFamily: getComputedStyle(document.body).fontFamily || "sans-serif",
+    });
+    _mermaidReady = true;
+  } catch (_) {}
+  return _mermaidReady;
+}
+// Render any not-yet-processed mermaid fences inside an already-attached
+// message. Only called after a message is final (history load / stream end):
+// rendering a partial diagram mid-stream would fail and flicker.
+async function renderMermaidIn(root) {
+  if (!root || !root.querySelector("pre.mermaid:not([data-processed])")) return;
+  if (!(await _mermaidEnsure()) || !_mermaidInit()) return;
+  const nodes = root.querySelectorAll("pre.mermaid:not([data-processed])");
+  if (!nodes.length) return;
+  try {
+    await window.mermaid.run({ nodes: Array.from(nodes) });
+  } catch (_) {
+    nodes.forEach(n => {
+      if (!n.getAttribute("data-processed")) n.setAttribute("data-processed", "error");
+    });
+  }
+}
+// minimal markdown: code fences, inline code, bold, paragraphs (no deps)
+function chatMd(src) {
+  const parts = String(src || "").split("```");
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 1) {
+      const nl = parts[i].indexOf("\n");
+      const info = (nl >= 0 ? parts[i].slice(0, nl) : "").trim();
+      const code = (nl >= 0 ? parts[i].slice(nl + 1) : parts[i]).replace(/\n$/, "");
+      out += chatCodeHtml(code, info);
+    } else {
+      out += escHtml(parts[i])
+        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .split(/\n{2,}/).map(p => p.trim() ? `<p>${p.replace(/\n/g, "<br>")}</p>` : "").join("");
+    }
+  }
+  return out || "<p></p>";
+}
+function chatScroll() {
+  const log = $("#chat-log");
+  if (log) log.scrollTop = log.scrollHeight;
+}
+function chatAdd(role, text) {
+  const log = $("#chat-log");
+  if (!log) return null;
+  const div = document.createElement("div");
+  div.className = `chat-msg chat-${role} asst-msg-in`;
+  setTimeout(() => div.classList.remove("asst-msg-in"), 260);
+  div.innerHTML = role === "user" ? `<div>${escHtml(text)}</div>` : mdBlockHtml(text);
+  log.appendChild(div);
+  if (role !== "user") renderMermaidIn(div);
+  chatScroll();
+  return div;
+}
+async function sendChat() {
+  const model = $("#chat-model")?.value?.trim();
+  const input = $("#chat-input");
+  const text = (input?.value || "").trim();
+  if (!model) { toast("Pick a model first", "bad"); return; }
+  if (!text || chatAbort) return;
+  chatHistory.push({ role: "user", content: text });
+  chatAdd("user", text);
+  input.value = "";
+  const sendBtn = $("#chat-send");
+  const stopBtn = $("#chat-stop");
+  sendBtn.disabled = true;
+  stopBtn.disabled = false;
+  const t0 = performance.now();
+  let ttft = null, nTok = 0, full = "", reasoning = "", timings = null;
+  const holder = chatAdd("assistant", "");
+  // Persistent skeleton: rebuilding innerHTML on every token reset animations,
+  // selection and scroll. Only these two markdown blocks are patched (RAF).
+  holder.innerHTML = "";
+  const rBox = document.createElement("details");
+  rBox.className = "chat-reasoning";
+  rBox.hidden = true;
+  rBox.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+  const rMd = document.createElement("div");
+  rMd.className = "md-block";
+  rBox.querySelector(".chat-reasoning-body").appendChild(rMd);
+  const aBox = document.createElement("div");
+  aBox.className = "chat-answer";
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.innerHTML = `⏳ Loading <code>${escHtml(model)}</code>… (first load can take a while)`;
+  const aMd = document.createElement("div");
+  aMd.className = "md-block";
+  aBox.append(hint, aMd);
+  holder.append(rBox, aBox);
+  let renderRaf = 0;
+  const doRender = () => {
+    renderRaf = 0;
+    if (reasoning) {
+      rBox.hidden = false;
+      rMd.innerHTML = renderMarkdown(reasoning);
+    }
+    if (full) {
+      aMd.classList.add("asst-streaming");
+      aMd.innerHTML = renderMarkdown(full);
+      if (hint.parentNode) hint.remove();
+    }
+    chatScroll();
+  };
+  const render = () => {
+    if (!renderRaf) renderRaf = requestAnimationFrame(doRender);
+  };
+  const finalize = () => {
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    aMd.classList.remove("asst-streaming");
+    if (full) {
+      aMd.innerHTML = renderMarkdown(full);
+      if (hint.parentNode) hint.remove();
+    }
+    if (reasoning) {
+      rBox.hidden = false;
+      rMd.innerHTML = renderMarkdown(reasoning);
+    }
+  };
+  chatAbort = new AbortController();
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: chatHistory,
+        system_prompt: $("#chat-system")?.value || "",
+        temperature: parseFloat($("#chat-temp")?.value) || 0.7,
+        max_tokens: parseInt($("#chat-max")?.value, 10) || 1024,
+      }),
+      signal: chatAbort.signal,
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(d.detail || res.statusText);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("data:")) continue;
+        const payload = t.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let ev;
+        try { ev = JSON.parse(payload); } catch (_) { continue; }
+        if (ev.error) throw new Error(ev.error);
+        if (ev.timings) timings = ev.timings;
+        const d = (ev.choices && ev.choices[0] && ev.choices[0].delta) || {};
+        const delta = d.content || "";
+        const rDelta = d.reasoning_content || "";
+        if (!delta && !rDelta) continue;
+        if (ttft === null) ttft = (performance.now() - t0) / 1000;
+        nTok++;
+        if (rDelta) reasoning += rDelta;
+        if (delta) full += delta;
+        if (delta || rDelta) render();
+      }
+    }
+    finalize();
+    if (ttft === null) {
+      aBox.innerHTML = `<p class="status-bad">No output from \`${escHtml(model)}\` — check the Launch tab / swap log for load errors.</p>`;
+      chatAbort = null;
+      sendBtn.disabled = false;
+      stopBtn.disabled = true;
+      return;
+    }
+    if (full) {
+      chatHistory.push({ role: "assistant", content: full });
+      api("POST", "/api/onboarding/mark", { event: "first_chat",
+        extra: { model } }).catch(() => {});
+    } else if (reasoning) {
+      aBox.innerHTML = `<p class="chat-meta">Model streamed reasoning but no final answer.</p>`;
+    }
+    const genS = (performance.now() - t0) / 1000;
+    // Match the usage/Performance numbers: llama.cpp's final streamed
+    // `timings` block is the server's own decode measurement (predicted
+    // tokens / decode seconds, prefill excluded). The old math counted
+    // SSE delta CHUNKS and wall-clock time, so it drifted with chunking,
+    // network gaps, reasoning output, and load time.
+    const srv = timings || {};
+    const srvN = Number(srv.predicted_n);
+    const srvTps = Number(srv.predicted_per_second);
+    const tokCount = Number.isFinite(srvN) && srvN > 0 ? srvN : nTok;
+    const srvMs = Number(srv.predicted_ms);
+    const decodeS = Number.isFinite(srvMs) && srvMs > 0
+      ? srvMs / 1000 : Math.max(0, genS - ttft);
+    const tps = Number.isFinite(srvTps) && srvTps > 0
+      ? srvTps.toFixed(1)
+      : (decodeS > 0 && tokCount > 1 ? ((tokCount - 1) / decodeS).toFixed(1) : "0");
+    const label = (Number.isFinite(srvTps) && srvTps > 0) ? "" : "~";
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    meta.textContent = `${model} — TTFT ${ttft.toFixed(2)}s · ${label}${tps} tok/s · ${tokCount} tokens · ${decodeS.toFixed(1)}s decode`;
+    holder.appendChild(meta);
+    renderMermaidIn(holder);
+    chatScroll();
+  } catch (e) {
+    finalize();
+    if (e.name === "AbortError") {
+      if (full) {
+        chatHistory.push({ role: "assistant", content: full + " …(stopped)" });
+        renderMermaidIn(holder);
+      } else if (reasoning) {
+        aBox.innerHTML = `<p class="status-bad">Stopped before the final answer.</p>`;
+      } else {
+        aBox.innerHTML = `<p class="status-bad">Stopped.</p>`;
+      }
+    } else {
+      aBox.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    }
+  }
+  chatAbort = null;
+  sendBtn.disabled = false;
+  stopBtn.disabled = true;
+}
+on("#chat-send", "click", sendChat);
+on("#chat-stop", "click", () => { if (chatAbort) chatAbort.abort(); });
+on("#chat-clear", "click", () => { chatHistory = []; const log = $("#chat-log"); if (log) log.innerHTML = ""; });
+on("#chat-refresh", "click", loadChatModels);
+on("#chat-input", "keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") sendChat(); });
 
 /* ---------------- settings ---------------- */
 /* theme registry: each pair = [darkSuffix, lightSuffix, displayName, swatchColors] */
@@ -2333,6 +10167,146 @@ $("#theme-builder-wrap")?.addEventListener("toggle", (e) => {
 });
 // (light-mode checkbox was replaced by the segmented #theme-mode-seg control)
 
+let _modelSyncTimer = null;
+function syncStorageModeUi() {
+  const sel = $("#set-storage-mode");
+  const box = $("#model-sync-options");
+  if (!sel || !box) return;
+  box.style.display = sel.value === "sync" ? "" : "none";
+}
+on("#set-storage-mode", "change", syncStorageModeUi);
+function _renderModelSync(st, job) {
+  const box = $("#set-model-sync-status");
+  if (!box) return;
+  const cfg = st || {};
+  const parts = [];
+  parts.push(cfg.mode || (cfg.enabled ? "sync" : "shared"));
+  if (cfg.default_dir) parts.push(`default: <code>${escHtml(cfg.default_dir)}</code>`);
+  if (job) {
+    const cls = job.state === "failed" ? "status-bad"
+      : job.state === "done" ? "status-ok" : "";
+    parts.push(`<span class="${cls}">${escHtml(job.state)}</span>`);
+    const res = job.result || {};
+    if (job.state === "done") {
+      parts.push(`${(res.copied || []).length} copied · ${(res.skipped || []).length} present · ${(res.errors || []).length} errors`);
+      for (const e of (res.errors || [])) parts.push(`<span class="status-bad">${escHtml(e)}</span>`);
+    }
+    const log = (job.log || []).slice(-4);
+    if (log.length) parts.push(`<span class="hint">${log.map(escHtml).join("<br>")}</span>`);
+  }
+  box.innerHTML = parts.join(" · ");
+}
+async function loadModelSyncStatus() {
+  try {
+    const st = await api("GET", "/api/model-sync/status");
+    _renderModelSync(st.config, st.job);
+    if (st.job && (st.job.state === "queued" || st.job.state === "running")) {
+      if (_modelSyncTimer) clearTimeout(_modelSyncTimer);
+      _modelSyncTimer = setTimeout(loadModelSyncStatus, 2000);
+    }
+  } catch (_) {}
+}
+on("#set-model-sync-now", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true; btn.textContent = "syncing…";
+  try {
+    const res = await api("POST", "/api/model-sync/ensure", {});
+    if (res && res.job_id) {
+      const poll = async () => {
+        const st = await api("GET", `/api/model-sync/jobs/${encodeURIComponent(res.job_id)}`);
+        _renderModelSync(st ? {enabled: true} : {}, st);
+        if (st && (st.state === "queued" || st.state === "running")) {
+          setTimeout(poll, 2000);
+        } else {
+          btn.disabled = false; btn.textContent = "Sync models now";
+          toast(st && st.state === "done" ? "Model sync finished" : "Model sync failed",
+                st && st.state === "done" ? "ok" : "bad");
+        }
+      };
+      poll();
+      return;
+    }
+    toast(res?.error || "could not start sync", "bad");
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false; btn.textContent = "Sync models now";
+});
+
+let _endpointsData = null;
+let _endpointsModalText = "";
+let _endpointsModalFile = "farm-client-config.md";
+
+function _endpointsFilename(name) {
+  return String(name || "client").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") + "-config.md";
+}
+
+function _endpointsShowModal(title, text, filename) {
+  const m = $("#endpoints-modal");
+  if (m && m.parentElement !== document.body) document.body.appendChild(m);
+  const t = $("#endpoints-modal-title");
+  if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
+  const o = $("#endpoints-modal-out");
+  _endpointsModalText = String(text || "");
+  _endpointsModalFile = filename || "farm-client-config.md";
+  if (o) o.textContent = _endpointsModalText;
+  if (m) m.classList.remove("hidden");
+}
+
+function _endpointsOpenSystem(id) {
+  const s = (_endpointsData?.systems || []).find(x => x.id === id);
+  if (!s) return;
+  _endpointsShowModal(s.name || s.id, s.config_text || "",
+    _endpointsFilename(s.id || s.name));
+}
+
+function _endpointsOpenAll() {
+  if (!_endpointsData) return;
+  _endpointsShowModal("All-in-one AI setup config",
+    _endpointsData.all_in_one || "", "farm-all-in-one-client-config.md");
+}
+
+function _endpointsDownload() {
+  const blob = new Blob([_endpointsModalText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = _endpointsModalFile;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+function _endpointCard(s) {
+  const eps = (s.endpoints || []);
+  const labels = eps.slice(0, 4).map(e => `<span class="badge">${escHtml(e.label || e.url)}</span>`).join(" ")
+    + (eps.length > 4 ? ` <span class="badge">+${eps.length - 4}</span>` : "");
+  const status = s.status
+    ? `<span class="serving-ind ${s.status === "running" ? "status-ok" : "status-warn"}">${escHtml(s.status)}</span>`
+    : "";
+  return `<div class="card" data-endpoint-open="${escHtml(s.id)}" role="button" tabindex="0" style="padding:14px; display:flex; flex-direction:column; gap:10px; min-height:170px; cursor:pointer">
+    <div style="display:flex; align-items:flex-start; gap:10px">
+      <div style="width:38px;height:38px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:var(--accent-dim);color:var(--accent);flex:0 0 auto"><i class="fa-solid ${escHtml(s.icon || "fa-plug")}"></i></div>
+      <div style="flex:1;min-width:0"><strong>${escHtml(s.name || s.id)}</strong>${status ? "<br>" + status : ""}
+        <div class="hint" style="margin-top:3px">${escHtml(s.description || "")}</div></div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:5px">${labels}</div>
+    <div class="hint" style="margin-top:auto;text-align:right;color:var(--accent);font-weight:600">Click to open →</div>
+  </div>`;
+}
+
+function _endpointsRender() {
+  const host = $("#endpoints-list");
+  if (!host) return;
+  const systems = _endpointsData?.systems || [];
+  if (!systems.length) {
+    host.innerHTML = '<span class="hint">No configured systems available to this user yet.</span>';
+    return;
+  }
+  host.innerHTML = systems.map(_endpointCard).join("");
+  host.querySelectorAll("[data-endpoint-open]").forEach(b => {
+    b.addEventListener("click", () => _endpointsOpenSystem(b.dataset.endpointOpen));
+  });
+}
 
 let _usageData = null;
 let _usagePromise = null;
@@ -2683,7 +10657,7 @@ function _usageRenderDetail(data) {
   if (!data) { body.innerHTML = '<span class="hint">Loading…</span>'; return; }
   if (data.error) { body.innerHTML = `<p class="status-bad">${escHtml(data.error)}</p>`; return; }
   if (title) title.innerHTML = '<i class="fa-solid fa-gauge-high"></i> ' +
-    (all ? "All usage" : "Usage");
+    (all ? "All usage" : "Farm usage");
   const rows = [];
   const farm = data.farm || {};
   if (farm.windows) {
@@ -2738,6 +10712,8 @@ on("#asst-input-usage", "keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _usageOpen(false); }
 });
 on("#asst-chat", "change", _usageRenderSelected);
+on("#endpoints-usage-open", "click", () => _usageOpen(true));
+on("#endpoints-usage-refresh", "click", () => loadUsageSummary(true));
 on("#usage-modal-close", "click", () => {
   const m = $("#usage-modal"); if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
 });
@@ -2746,26 +10722,72 @@ on("#usage-modal-backdrop", "click", () => {
 });
 on("#usage-modal-refresh", "click", async () => { await loadUsageSummary(true); _usageOpen(_usageModalAll); });
 
-
-function _hfHint(set) {
-  const hint = $("#set-hf-token-hint");
-  if (hint) hint.textContent = set
-    ? "Token saved — gated models will use it. Paste a new one to replace."
-    : "Not set — gated downloads will fail.";
+async function loadEndpoints() {
+  const host = $("#endpoints-list");
+  if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  loadUsageSummary();
+  try {
+    _endpointsData = await api("GET", "/api/endpoints");
+    _endpointsRender();
+  } catch (e) {
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+  }
 }
+
+function _endpointsSubtab(name) {
+  document.querySelectorAll("#endpoints-subtabs [data-etab]").forEach(b => {
+    b.classList.toggle("active", b.dataset.etab === name);
+  });
+  const single = $("#endpoints-pane-single");
+  const all = $("#endpoints-pane-all");
+  const connect = $("#endpoints-pane-connect");
+  if (single) single.hidden = name !== "single";
+  if (all) all.hidden = name !== "all";
+  if (connect) connect.hidden = name !== "connect";
+  if (name === "connect") loadConnect();
+}
+document.querySelectorAll("#endpoints-subtabs [data-etab]").forEach(b => {
+  b.addEventListener("click", () => _endpointsSubtab(b.dataset.etab));
+});
+on("#endpoints-refresh", "click", loadEndpoints);
+on("#endpoints-all-card", "click", _endpointsOpenAll);
+on("#endpoints-modal-copy", "click", async () => {
+  try { await copyText(_endpointsModalText); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable — select and copy manually", "bad"); }
+});
+on("#endpoints-modal-download", "click", _endpointsDownload);
+on("#endpoints-modal-close", "click", () => $("#endpoints-modal")?.classList.add("hidden"));
+on("#endpoints-modal-backdrop", "click", () => $("#endpoints-modal")?.classList.add("hidden"));
 
 async function loadSettings() {
   try {
     const s = await api("GET", "/api/settings");
+    $("#set-model-dir").value = s.model_dir || "store://llm-models";
+    $("#set-llama-bin").value = s.llama_bin || "~/llama.cpp/build/bin";
+    const ms = s.model_sync || {};
+    const modeSel = $("#set-storage-mode");
+    if (modeSel) {
+      modeSel.value = s.storage_mode || (ms.enabled ? "sync" : "shared");
+    }
+    const msDir = $("#set-model-sync-dir");
+    if (msDir) msDir.value = ms.default_dir || "";
     const skDir = $("#set-skills-dir");
     if (skDir) skDir.value = s.skills_dir || "";
     const plainHttp = $("#set-addons-plain-http");
     if (plainHttp) plainHttp.checked = s.addons_plain_http !== false;
+    _setPerfModeUi(!!s.performance_mode);
     const skEff = $("#set-skills-dir-effective");
     if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
+    syncStorageModeUi();
+    loadModelSyncStatus();
     const tok = $("#set-hf-token");
     if (tok) tok.value = ""; // never fill the real token — placeholder shows state
-    _hfHint(s.hf_token_set);
+    const hint = $("#set-hf-token-hint");
+    if (hint) {
+      hint.textContent = s.hf_token_set
+        ? "Token saved — gated models will use it. Paste a new one to replace."
+        : "Not set — gated downloads will 401.";
+    }
     const okey = $("#set-ollama-key");
     if (okey) okey.value = "";
     const ohint = $("#set-ollama-hint");
@@ -2781,6 +10803,7 @@ async function loadSettings() {
       if (ou) ou.textContent = "";
     }
     appSettings = s;
+    applyEngineHints(s);
     applyServerUiSettings(s);
   } catch (err) { /* defaults fine */ }
 }
@@ -2791,6 +10814,11 @@ on("#set-save", "click", async (e) => {
   const box = $("#set-status");
   try {
     const payload = {
+      model_dir: $("#set-model-dir").value.trim(),
+      llama_bin: $("#set-llama-bin").value.trim(),
+      storage_mode: ($("#set-storage-mode")?.value || "shared"),
+      model_sync_enabled: ($("#set-storage-mode")?.value === "sync"),
+      model_sync_default_dir: ($("#set-model-sync-dir")?.value || "").trim(),
       skills_dir: ($("#set-skills-dir")?.value || "").trim(),
       addons_plain_http: !!$("#set-addons-plain-http")?.checked,
       theme_family: currentTheme(),
@@ -2802,19 +10830,52 @@ on("#set-save", "click", async (e) => {
     const tok = $("#set-hf-token")?.value.trim();
     if (tok) payload.hf_token = tok;
     const saved = await api("POST", "/api/settings", payload);
-    appSettings = saved;
-    const skEff = $("#set-skills-dir-effective");
-    if (skEff) skEff.textContent = "Effective: " + (saved.skills_dir_effective || "");
-    _hfHint(saved.hf_token_set);
+    // engine flip (T4-G7): wholesale refresh, not a merge. The POST
+    // response lacks ui_manifest (only GET injects it), and every
+    // engine-gated surface — editor sections, launch mode, downloads
+    // pane, models/scan lists, hidden tabs — renders from the ACTIVE
+    // engine's manifest. Merging kept the OLD engine's manifest until
+    // the next Settings visit, so a flip left stale UI everywhere.
+    // Re-GET is the only correct source; then re-render all four
+    // data-driven views immediately (models/scan/downloads/launch) so
+    // no tab keeps the retired engine's rows on screen.
+    const prevEngine = (appSettings || {}).engine;
+    appSettings = await api("GET", "/api/settings");
+    const skEff2 = $("#set-skills-dir-effective");
+    if (skEff2) skEff2.textContent = "Effective: " + (appSettings.skills_dir_effective || "");
+    loadModelSyncStatus();
+    applyEngineHints(appSettings);
+    if ((appSettings.engine || "llama_cpp") !== (prevEngine || "llama_cpp")) {
+      // wholesale re-render: models table + scan list are engine-filtered
+      // server-side (DEC-07/DEC-11), downloads pane is manifest-driven
+      // (DEC-11), launch renders engine-native views (DEC-12)
+      loadModels();
+      scanDirty = true;
+      if (document.querySelector("#tab-models.active")) {
+        runScan(true);
+        scanDirty = false;
+      }
+      loadDownloads();
+      loadLaunch();
+    }
+    // saved engine change re-gates the machine chips — refresh the group
+    // wizard list if it's on screen
+    if (document.querySelector("#g-machines-chip-list")) renderGroupMachines(readGroupMachines());
+    const hint = $("#set-hf-token-hint");
+    if (hint) {
+      hint.textContent = saved.hf_token_set
+        ? "Token saved — gated models will use it. Paste a new one to replace."
+        : "Not set — gated downloads will 401.";
+    }
     const tokInput = $("#set-hf-token");
     if (tokInput) tokInput.value = "";
-    box.innerHTML = `<p class="status-ok">Saved${tok ? " (HF token updated)." : "."}</p>`;
-    toast("Settings saved", "ok");
+    box.innerHTML = `<p class="status-ok">Defaults saved${tok ? " (HF token updated)." : "."}</p>`;
+    toast("Defaults saved", "ok");
   } catch (err) {
     box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`;
     toast(err.message, "bad");
   }
-  btn.disabled = false; btn.textContent = "Save";
+  btn.disabled = false; btn.textContent = "Save defaults";
 });
 
 on("#set-hf-token-toggle", "click", () => {
@@ -2827,10 +10888,20 @@ on("#set-hf-token-clear", "click", async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
   try {
-    const saved = await api("POST", "/api/settings", { clear_hf_token: true });
+    const saved = await api("POST", "/api/settings", {
+      model_dir: $("#set-model-dir").value.trim(),
+      llama_bin: $("#set-llama-bin").value.trim(),
+      storage_mode: ($("#set-storage-mode")?.value || "shared"),
+      model_sync_enabled: ($("#set-storage-mode")?.value === "sync"),
+      model_sync_default_dir: ($("#set-model-sync-dir")?.value || "").trim(),
+      theme_family: currentTheme(),
+      theme_mode: currentMode(),
+      clear_hf_token: true,
+    });
     const inp = $("#set-hf-token");
     if (inp) inp.value = "";
-    _hfHint(false);
+    const hint = $("#set-hf-token-hint");
+    if (hint) hint.textContent = "Not set — gated downloads will 401.";
     toast(saved.hf_token_set ? "HF token cleared" : "No token was saved", saved.hf_token_set ? "warn" : "ok");
   } catch (err) { toast(err.message, "bad"); }
   btn.disabled = false;
@@ -2871,6 +10942,2871 @@ async function loadOllamaStatus() {
   }
 }
 
+/* UX-3 (design §8): the install/uninstall buttons and their handlers are
+   RETIRED — the app never executes installs anymore. src/bootstrap.py owns
+   installs/uninstalls (copy-paste one-liner from the README/install docs).
+   The single "Tool status" panel below is the read-only replacement:
+   per-tool found/version/path from GET /api/tools/verify. The settings
+   install fields (llama_bin, swap binary) render read-only
+   from the same probed records (readonly inputs in index.html). */
+
+async function loadToolStatus() {
+  const panel = document.querySelector("#tool-status-panel");
+  if (!panel) return;
+  panel.innerHTML = '<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> probing…</p>';
+  try {
+    const v = await api("GET", "/api/tools/verify");
+    const order = [["llama.cpp", "llama.cpp"], ["llama-swap", "llama-swap"]];
+    panel.innerHTML = order.map(([key, label]) => {
+      const e = v[key] || {};
+      const ok = e.found;
+      const icon = ok ? "fa-circle-check status-ok" : "fa-circle-question status-warn";
+      const loc = e.path || e.configured || "not found";
+      const ver = e.version ? " · " + escHtml(e.version) : (ok ? " · version unknown" : "");
+      return '<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0">'
+        + '<span><i class="fa-solid ' + icon + '"></i> <strong>' + escHtml(label) + '</strong>'
+        + '<small style="color:var(--muted)">' + ver + '</small></span>'
+        + '<small style="color:var(--muted);text-align:right">' + escHtml(loc) + '</small>'
+        + '</div>';
+    }).join('');
+  } catch (err) {
+    panel.innerHTML = '<p class="status-bad">' + escHtml(err.message) + '</p>';
+  }
+}
+
+/* Farm-app version/update lives on the master machine row. */
+async function hydrateAppVersion(pill) {
+  if (!pill) return;
+  try {
+    const d = await api("GET", "/api/app-version");
+    // A clean source checkout can still carry a stale stamped VERSION from
+    // its last local build. The commit is current, but the displayed version
+    // is not — let the user resync it from the release wheel.
+    const needsVersionSync = !!(d.latest && d.current !== d.latest);
+    const label = `app ${d.current || "?"}${needsVersionSync ? ` → ${d.latest}` : ""}`;
+    const updatable = d.source
+      ? (!!(d.latest && (!d.on_latest || needsVersionSync)) && !d.dirty)
+      : !!(d.latest && (!d.on_latest || needsVersionSync));
+    pill.textContent = label;
+    pill.dataset.label = label;
+    pill.dataset.source = d.source ? "1" : "";
+    pill.disabled = !updatable;
+    pill.style.cursor = updatable ? "pointer" : "default";
+    pill.style.opacity = updatable ? "1" : "0.75";
+    pill.title = d.source
+      ? (d.dirty ? "source tree has local changes — commit or stash before updating"
+                 : updatable ? `Sync this checkout to release ${d.latest} and restart`
+                             : "source checkout is current")
+      : (updatable ? `Update to ${d.latest} and restart`
+                   : "farm app is current");
+  } catch (_) {
+    pill.textContent = "app ?";
+  }
+}
+
+function wireAppUpdate(btn) {
+  if (!btn) return;
+  btn.onclick = async (e) => {
+    const b = e.currentTarget;
+    const source = b.dataset.source === "1";
+    const msg = source
+      ? "Download the latest release source, update this checkout, and restart the app?"
+      : "Download and install the latest farm-app release? The app will restart.";
+    if (!await uiConfirm(msg)) return;
+    b.disabled = true; b.textContent = "Updating…";
+    try {
+      const r = await api("POST", "/api/app/update", {});
+      if (r.ok) {
+        toast(source ? "Source updated — restarting" : `Updated to ${r.version || "latest"} — restarting`, "ok");
+        setTimeout(() => location.reload(), 4000);
+      } else {
+        toast(r.detail || "update failed", "bad");
+        b.disabled = false; b.textContent = b.dataset.label || "app";
+      }
+    } catch (err) {
+      toast(err.message, "bad");
+      b.disabled = false; b.textContent = b.dataset.label || "app";
+    }
+  };
+}
+
+/* tool status rides along with the settings load (same panel, same tab) */
+const _loadSettings = loadSettings;
+loadSettings = async function () {
+  await _loadSettings();
+  loadToolStatus();
+};
+
+/* ---------------- file explorer modal (Settings + per-machine) ---------------- */
+let fsTargetInput = null;
+let fsTargetMachine = null;
+let fsCurrentPath = "";
+let fsCurrentAlias = "";
+
+async function fsLoad(path) {
+  const listEl = $("#fs-list");
+  const statusEl = $("#fs-status");
+  const pathEl = $("#fs-path");
+  fsCurrentPath = path;
+  if (pathEl) pathEl.value = path;
+  if (listEl) listEl.innerHTML = `<p class="hint" style="padding:14px"><i class="fa-solid fa-spinner fa-spin"></i> Loading…</p>`;
+  if (statusEl) statusEl.textContent = "";
+  try {
+    const qs = new URLSearchParams();
+    qs.set("path", path);
+    if (fsTargetMachine) qs.set("machine", fsTargetMachine);
+    if ($("#fs-show-hidden")?.checked) qs.set("show_hidden", "true");
+    const data = await api("GET", `/api/fs/browse?${qs}`);
+    fsCurrentPath = data.path;
+    fsCurrentAlias = data.alias || data.path;
+    if (pathEl) pathEl.value = data.path;
+    const parent = data.parent;
+    const entries = data.entries || [];
+    if (!entries.length) {
+      listEl.innerHTML = `<p class="hint" style="padding:14px">Empty folder</p>`;
+    } else {
+      listEl.innerHTML = entries.map(e => `
+        <div class="fs-row ${e.is_dir ? "is-dir" : ""}" data-path="${escHtml(e.path)}" data-dir="${e.is_dir}">
+          <span class="fs-icon"><i class="fa-solid ${e.is_dir ? "fa-folder" : "fa-file"}"></i></span>
+          <span class="fs-name">${escHtml(e.name)}</span>
+          ${e.is_dir ? `<span class="fs-arrow"><i class="fa-solid fa-chevron-right"></i></span>` : ""}
+        </div>`).join("");
+      listEl.querySelectorAll(".fs-row").forEach(row => {
+        row.onclick = () => {
+          const p = row.dataset.path;
+          const isDir = row.dataset.dir === "true";
+          if (isDir) fsLoad(p);
+        };
+      });
+    }
+    if (statusEl) statusEl.textContent = `${entries.length} items · ${data.os || ""} · ${data.path}`;
+    // store parent for up button
+    listEl.dataset.parent = parent || "";
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(err.message)}</p>`;
+    if (statusEl) statusEl.textContent = err.message;
+  }
+}
+
+function openFsBrowse(targetInputId, machineName) {
+  fsTargetInput = targetInputId;
+  fsTargetMachine = machineName || null;
+  const modal = $("#fs-modal");
+  if (!modal) return;
+  const init = $(`#${targetInputId}`)?.value?.trim() || "";
+  const hint = $("#fs-machine-hint");
+  if (hint) hint.textContent = fsTargetMachine ? `Browsing on ${fsTargetMachine} via the peer agent — pick a folder on that machine` : `Browsing on this host (app server) — works on Linux & Windows clients`;
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  fsLoad(init || "~");
+}
+
+function closeFsBrowse() {
+  const modal = $("#fs-modal");
+  if (modal) { modal.classList.add("hidden"); modal.setAttribute("aria-hidden", "true"); }
+  fsTargetInput = null;
+  fsTargetMachine = null;
+}
+
+on("#fs-modal-backdrop", "click", closeFsBrowse);
+on("#fs-modal-close", "click", closeFsBrowse);
+on("#fs-cancel", "click", closeFsBrowse);
+on("#fs-up", "click", () => {
+  const parent = $("#fs-list")?.dataset?.parent || "";
+  if (parent && parent !== fsCurrentPath) fsLoad(parent);
+});
+on("#fs-go", "click", () => {
+  const p = $("#fs-path")?.value?.trim();
+  if (p) fsLoad(p);
+});
+on("#fs-path", "keydown", (e) => { if (e.key === "Enter") { const p = e.target.value.trim(); if (p) fsLoad(p); }});
+on("#fs-show-hidden", "change", () => fsLoad(fsCurrentPath));
+on("#fs-select", "click", () => {
+  if (!fsTargetInput) return closeFsBrowse();
+  const inp = $(`#${fsTargetInput}`);
+  if (inp) {
+    let chosen = fsCurrentPath;
+    // for model directory, prefer portable store:// alias when available
+    if (fsTargetInput === "set-model-dir" && fsCurrentAlias && fsCurrentAlias.startsWith("store://")) {
+      chosen = fsCurrentAlias;
+    }
+    inp.value = chosen;
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  closeFsBrowse();
+  toast(`Picked ${fsCurrentPath}`, "ok");
+});
+
+on("#set-model-dir-browse", "click", () => openFsBrowse("set-model-dir", null));
+on("#setup-store-path-browse", "click", () => openFsBrowse("setup-store-path", null));
+on("#set-llama-bin-browse", "click", () => openFsBrowse("set-llama-bin", null));
+on("#m-llama-bin-browse", "click", () => {
+  const orig = $("#machine-original-name")?.value?.trim() || $("#m-name")?.value?.trim() || "";
+  const ip = $("#m-ip")?.value?.trim();
+  const user = $("#m-username")?.value?.trim();
+  // if editing an existing machine, browse that machine
+  let machine = null;
+  if (orig) machine = orig;
+  else if (ip && user) {
+    // unsaved machine — cannot browse remotely until saved; fall back to local with hint
+    toast("Save the machine first to browse its own filesystem through the agent — showing this host for now", "info");
+  }
+  openFsBrowse("m-llama-bin", machine);
+});
+
+// RDMA toggle enables/disables all RDMA sub-fields
+on("#m-rdma", "change", () => {
+  const on = $("#m-rdma").checked;
+  ["#m-rdma-ip", "#m-rdma-dev", "#m-rdma-gid"].forEach(sel => {
+    $(sel).disabled = !on;
+  });
+  $("#m-rdma-cm").disabled = !on;
+  if (on && !$("#m-rdma-ip").value && $("#m-ip").value.trim()) {
+    $("#m-rdma-ip").focus();
+  }
+});
+
+// Esc to close modal
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#fs-modal")?.classList.contains("hidden")) closeFsBrowse();
+});
+
+/* ---------------- downloads ---------------- */
+let downloadsTimer = null;
+function downloadsPageActive() {
+  return !document.hidden && (
+    !!document.querySelector("#tab-downloads.active") ||
+    !!document.querySelector("#tab-dljobs.active"));
+}
+
+async function loadDownloads() {
+  let stores = [];
+  try { stores = await api("GET", "/api/downloads/stores"); } catch (e) { /* non-fatal */ }
+  const sel = $("#dl-store");
+  if (sel && !sel.options.length) {
+    for (const s of stores) {
+      const opt = document.createElement("option");
+      opt.value = s; opt.textContent = s;
+      sel.appendChild(opt);
+    }
+  }
+  let jobs = [];
+  const box = $("#dl-jobs");
+  if (!box) return;
+  // spinner while the first fetch is in flight (before any data arrived)
+  const firstLoad = !box.dataset.loaded && !box._fetched;
+  if (firstLoad && !box.querySelector(".dl-loading"))
+    box.innerHTML = `<p class="hint dl-loading"><i class="fa-solid fa-spinner fa-spin"></i></p>`;
+  try { jobs = await api("GET", "/api/downloads"); } catch (e) { /* ignore */ }
+  box._fetched = true;
+  box.dataset.loaded = "1";
+  // tab header spinner while anything is still in flight
+  const h2 = $("#tab-dljobs h2");
+  if (h2) {
+    const n = jobs.filter(j => j.status === "downloading").length;
+    h2.innerHTML = `Downloads${n ? ` <i class="fa-solid fa-spinner fa-spin" title="${n} download(s) in flight"></i>` : ""}`;
+  }
+  if (!jobs.length) { box.innerHTML = emptyStateHTML("fa-cloud-arrow-down", "No downloads yet", "Search Hugging Face and download a GGUF model.", "Browse models", "hf-focus"); }
+  else {
+    /* each job renders its own card + bar; concurrent jobs update
+       independently on every poll. Progress bars must GLIDE, not
+       jump-cut: existing cards get their fill patched in place (the
+       CSS width transition then runs), only NEW/CHANGED-STATE jobs
+       get a full re-render. */
+    for (const j of jobs) {
+      const total = j.total_bytes || 0;
+      const pct = total ? Math.min(100, Math.round((j.done_bytes || 0) / total * 100)) : 0;
+      const active = j.status === "downloading";
+      const existing = box.querySelector(`.dl-job[data-job="${CSS.escape(j.id)}"]`);
+      if (existing && existing.dataset.status === j.status) {
+        // in-place patch: bar + bytes line only
+        const fill = existing.querySelector(".metric-fill");
+        if (fill) {
+          fill.style.width = `${pct}%`;
+          fill.style.background = pct >= 100 ? "var(--ok)" : "var(--warn)";
+        }
+        const meta = existing.querySelector("small");
+        if (meta) meta.innerHTML = `${fmtBytes(j.done_bytes || 0)} / ${fmtBytes(total)} (${pct}%)${j.error ? ` — <span class="status-bad">${escHtml(j.error)}</span>` : ""}`;
+        continue;
+      }
+      const badge = active
+        ? `<i class="fa-solid fa-spinner fa-spin"></i> downloading`
+        : escHtml(j.status);
+      const html = `
+      <div class="card dl-job" data-job="${j.id}" data-status="${j.status}">
+        <div class="row">
+          <div class="dl-job-info">
+            <div><strong>${escHtml(j.filename)}</strong>${active ? ` <i class="fa-solid fa-circle-notch fa-spin dl-spin" title="still coming over the network"></i>` : ""}</div>
+            <small>${escHtml(j.repo_id)} → ${escHtml(j.store)} · ${escHtml(j.dest)}</small>
+          </div>
+          <span class="serving-ind ${j.status === "done" ? "status-ok" : (active ? "status-warn" : "status-bad")}">${badge}</span>
+        </div>
+        <div class="metric-bar"><div class="metric-fill" style="width:${pct}%; background:${pct >= 100 ? "var(--ok)" : "var(--warn)"}"></div></div>
+        <small>${fmtBytes(j.done_bytes || 0)} / ${fmtBytes(total)} (${pct}%)${j.error ? ` — <span class="status-bad">${escHtml(j.error)}</span>` : ""}</small>
+        ${(j.log || []).length ? `<pre class="dl-log">${escHtml(j.log.slice(-8).join("\n"))}</pre>` : ""}
+        ${active ? `<div class="actions"><button class="small danger" data-act="cancel">Cancel</button></div>` : (j.status !== "done" ? `<div class="actions"><button class="small" data-act="retry"><i class="fa-solid fa-rotate"></i> Retry</button></div>` : "")}
+      </div>`;
+      if (existing) {
+        // status changed: replace in place so ordering stays stable
+        const tmp = document.createElement("div");
+        tmp.innerHTML = html;
+        existing.replaceWith(tmp.firstElementChild);
+      } else {
+        box.insertAdjacentHTML("beforeend", html);
+      }
+    }
+    // remove cards for vanished jobs
+    const liveIds = new Set(jobs.map(j => j.id));
+    box.querySelectorAll(".dl-job").forEach(c => {
+      if (!liveIds.has(c.dataset.job)) c.remove();
+    });
+    if (!box.querySelector(".dl-job")) box.innerHTML = emptyStateHTML("fa-cloud-arrow-down", "No downloads yet", "Search Hugging Face and download a GGUF model.", "Browse models", "hf-focus");
+    box.querySelectorAll('[data-act="cancel"]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.closest(".dl-job").dataset.job;
+        try { await api("POST", `/api/downloads/${id}/cancel`); loadDownloads(); }
+        catch (err) { toast(err.message, "bad"); }
+      };
+    });
+    box.querySelectorAll('[data-act="retry"]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.closest(".dl-job").dataset.job;
+        btn.disabled = true; btn.textContent = "retrying…";
+        try { await api("POST", `/api/downloads/${id}/retry`); toast("retry started", "ok"); loadDownloads(); }
+        catch (err) { toast(err.message || "retry failed", "bad"); btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-rotate"></i> Retry'; }
+      };
+    });
+  }
+  /* keep polling while ANY job is active -- each concurrent job gets
+     its own card and its own bar refreshed by the same 1s poll.
+     A job leaving "downloading" means store contents changed → flag the
+     models scan list for refresh (it picks it up on its poll/tab-enter). */
+  const prev = loadDownloads._prev || {};
+  for (const j of jobs) {
+    if (prev[j.id] === "downloading" && j.status !== "downloading") noteScanDirty();
+  }
+  loadDownloads._prev = Object.fromEntries(jobs.map(j => [j.id, j.status]));
+  const anyActive = jobs.some(j => j.status === "downloading");
+  clearInterval(downloadsTimer);
+  downloadsTimer = null;
+  if (anyActive) downloadsTimer = setInterval(() => {
+    if (downloadsPageActive()) loadDownloads();
+  }, 1000);
+}
+
+on("#dl-start", "click", async (e) => {
+  const btn = e.currentTarget;
+  const link = $("#dl-link").value.trim();
+  const store = $("#dl-store").value;
+  if (!link) { toast("paste an hf:// link first", "bad"); return; }
+  btn.disabled = true; btn.textContent = "starting…";
+  const box = $("#dl-status");
+  try {
+    const r = await api("POST", "/api/downloads", { link, store });
+    const jobs = r.jobs || [r];
+    const started = jobs.filter(j => j.status !== "done");
+    const existed = jobs.filter(j => j.status === "done");
+    const bundleName = r.bundle?.name || r.bundle?.bundle?.name || "";
+    const target = bundleName ? `${bundleName}/` : started[0]?.dest || jobs[0]?.dest || "";
+    box.innerHTML = started.length
+      ? `<p class="status-ok">${started.length} file${started.length > 1 ? "s" : ""} started${r.sharded ? " (all shards)" : ""} → ${escHtml(target)}${started.length > 1 ? " …" : ""}${r.bundle ? " — companions + metadata included" : ""}</p>`
+        + (existed.length ? `<p class="status-warn">${existed.length} file${existed.length > 1 ? "s" : ""} already existed — skipped</p>` : "")
+      : `<p class="status-warn">File${jobs.length > 1 ? "s" : ""} already exist${jobs.length > 1 ? "" : "s"} at ${escHtml(jobs[0].dest)}</p>`;
+    $("#dl-link").value = "";
+    loadDownloads();
+    // a download starting is the event of interest — jump to its subtab
+    if (started.length) dlSubTab("jobs");
+  } catch (err) { box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`; }
+  btn.disabled = false; btn.textContent = "Start download";
+});
+
+/* ---------------- HF GGUF browser (amazing search) ---------------- */
+let hfPage = 0, hfQuery = "", hfQuant = "", hfTask = "", hfCompany = "", hfCollection = "", hfSort = "downloads", hfActiveId = null, hfDebounce = null;
+let hfCursor = null, hfNextCursor = null, hfCursorMode = false, hfCursorStack = [];
+let hfFormat = "gguf"; // "gguf" | "safetensors" — which HF repo flavor the browse pane lists
+let hfVramTotal = 0; // for recommended highlight (VRAM, or RAM on CPU-only farms)
+let hfFitKind = "VRAM";
+let hfAvatarCache = {}; // author -> url
+let hfCompaniesFull = [];
+let hfCompanyFilterDebounce = null;
+let hfCompaniesPoll = null;
+let hfRecommended = false;
+const HF_RECOMMENDED = ["openai","google","Qwen","deepseek-ai","microsoft","meta-llama","mistralai","huihui-ai","orcarouter","unsloth","ornith-ai"];
+async function getHfAvatar(author){
+  if(!author) return null;
+  const key = author.toLowerCase();
+  if(hfAvatarCache[key] !== undefined) return hfAvatarCache[key];
+  try{
+    const r = await api("GET", `/api/hf/avatar/${encodeURIComponent(author)}`);
+    hfAvatarCache[key] = r.avatarUrl || null;
+    return r.avatarUrl || null;
+  }catch(_){
+    hfAvatarCache[key] = null;
+    return null;
+  }
+}
+async function loadHfCompanies(search=""){
+  const sel=$("#hf-company"); if(!sel) return;
+  if(hfCompaniesPoll){ clearTimeout(hfCompaniesPoll); hfCompaniesPoll=null; }
+  try{
+    // Backend "All companies" is backed by a complete GGUF publisher index;
+    // search is an exhaustive substring match over it, so typing reaches any
+    // author even though the visible picker is capped to keep the DOM sane.
+    const params = new URLSearchParams({limit: search ? "2000" : "1000"});
+    if(search) params.set("search", search);
+    if(hfTask) params.set("pipeline_tag", hfTask);
+    if(hfQuant) params.set("quant", hfQuant);
+    if(hfRecommended) params.set("recommended", "true");
+    const data = await api("GET", `/api/hf/companies?${params}`);
+    if(!search) hfCompaniesFull = data.companies||[];
+    const toShow = search ? (data.companies||[]) : hfCompaniesFull;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">All companies</option>';
+    for(const c of toShow){
+      const o=document.createElement("option");
+      o.value=c.author; o.textContent=`${c.author} (${c.count})`;
+      if(c.avatarUrl) o.dataset.avatar = c.avatarUrl;
+      sel.appendChild(o);
+    }
+    if(cur && [...sel.options].some(o=>o.value===cur)) sel.value=cur;
+    const hint=$("#hf-results-hint");
+    if(hint && data.totalUnique != null){
+      const total = Number(data.totalUnique).toLocaleString();
+      const scan = data.scanning
+        ? ` · indexing GGUF publishers… ${Number(data.scanned_models||0).toLocaleString()} models`
+        : "";
+      hint.textContent = `${toShow.length} shown · ${total} companies${scan}`;
+    }
+    // The index builds in the background (~1–2 min, persisted). Keep the
+    // picker growing until it is complete, but never clobber an active search.
+    if(data.scanning && !search && !hfRecommended){
+      hfCompaniesPoll = setTimeout(()=>{
+        if(!($("#hf-company-search")?.value||"").trim()) loadHfCompanies("");
+      }, 5000);
+    }
+  }catch(e){ console.warn("companies load failed", e.message); }
+}
+function filterHfCompaniesLocal(q){
+  const sel=$("#hf-company"); if(!sel || !hfCompaniesFull.length) return;
+  const cur = sel.value;
+  const needle = (q||"").toLowerCase();
+  sel.innerHTML = '<option value="">All companies</option>';
+  for(const c of hfCompaniesFull){
+    if(needle && !c.author.toLowerCase().includes(needle)) continue;
+    const o=document.createElement("option");
+    o.value=c.author; o.textContent=`${c.author} (${c.count})`;
+    if(c.avatarUrl) o.dataset.avatar = c.avatarUrl;
+    sel.appendChild(o);
+  }
+  if(cur && [...sel.options].some(o=>o.value===cur)) sel.value=cur;
+}
+async function loadHfPipelineTags(){
+  const sel=$("#hf-pipeline-select"); if(!sel) return;
+  try{
+    const data = await api("GET", "/api/hf/pipeline-tags?limit=200");
+    const cur = sel.value;
+    // keep All option, add tags
+    const existing = new Set([...sel.options].map(o=>o.value));
+    for(const t of (data.pipeline_tags||[])){
+      if(existing.has(t)) continue;
+      const o=document.createElement("option");
+      o.value=t; o.textContent=t;
+      sel.appendChild(o);
+    }
+    if(cur) sel.value=cur;
+  }catch(e){ console.warn("pipeline tags load failed", e.message); }
+}
+async function loadHfCollections(owner){
+  const sel=$("#hf-collection"); if(!sel) return;
+  sel.innerHTML = '<option value="">All collections</option>';
+  sel.disabled = !owner;
+  if(!owner) return;
+  try{
+    sel.disabled = true;
+    const params = new URLSearchParams({owner, limit:"100"});
+    if(hfTask) params.set("pipeline_tag", hfTask);
+    if(hfQuant) params.set("quant", hfQuant);
+    const data = await api("GET", `/api/hf/collections?${params}`);
+    for(const c of (data.collections||[])){
+      const o=document.createElement("option");
+      o.value=c.slug; o.textContent=`${c.title} (${c.itemCount})`;
+      sel.appendChild(o);
+    }
+    sel.disabled = false;
+  }catch(e){
+    sel.disabled = false;
+    console.warn("collections load failed", e.message);
+  }
+}
+/* downloads sub-tabs: Browse GGUFs | Custom link | Downloads (browse
+   inits once — filters persist across visits instead of resetting per open) */
+let hfInit = false;
+function dlSubTab(name) {
+  for (const n of ["browse", "custom", "jobs"]) {
+    $("#dl-sub-" + n)?.classList.toggle("active", n === name);
+    const pane = $("#dl-pane-" + n);
+    if (pane) pane.hidden = n !== name;
+  }
+  // opening the Downloads subtab refreshes its list
+  if (name === "jobs") loadDownloads();
+}
+on("#dl-sub-browse", "click", () => dlSubTab("browse"));
+on("#dl-sub-custom", "click", () => dlSubTab("custom"));
+on("#dl-sub-jobs", "click", () => dlSubTab("jobs"));
+async function initHfBrowse(){
+  if (hfInit) return;
+  hfInit = true;
+  // populate stores
+  try{
+    const stores = await api("GET","/api/downloads/stores");
+    const sel = $("#hf-store"), cur = sel.value;
+    if(sel && !sel.options.length){
+      for(const s of stores){ const o=document.createElement("option"); o.value=s; o.textContent=s; sel.appendChild(o); }
+    } else if(sel && cur) sel.value = cur;
+    if(sel && !sel.value && stores.length) sel.value = stores[0];
+    // also keep dl-store in sync
+    const dlSel = $("#dl-store");
+    if(dlSel && sel.value) dlSel.value = sel.value;
+  }catch(_){}
+  // populate companies + pipeline tags
+  loadHfCompanies();
+  loadHfPipelineTags();
+  // fetch vram for recommendation
+  try{
+    const st = await api("GET",API_STATS);
+    const vram = (st.totals?.vram?.total) || 0;
+    const ram = (st.totals?.ram?.total) || 0;
+    // GPU-less farms (CPU/RAM-only, Raspberry Pi) recommend by RAM.
+    hfVramTotal = vram > 0 ? vram : ram;
+    hfFitKind = vram > 0 ? "VRAM" : "RAM";
+  }catch(_){ hfVramTotal = 0; hfFitKind = "VRAM"; }
+  // Broad-discovery defaults: All quants, All tasks, Most downloads,
+  // All companies, Recommended OFF. Recommended is an opt-in curated
+  // shortlist; defaulting it on hid every GGUF publisher not in it.
+  $("#hf-query").value = "";
+  hfQuant = "";
+  document.querySelectorAll("#hf-quant-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.quant===hfQuant));
+  hfTask = "";
+  document.querySelectorAll("#hf-task-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.task===hfTask));
+  const pipeSel=$("#hf-pipeline-select"); if(pipeSel) pipeSel.value = hfTask;
+  const sortSel=$("#hf-sort"); if(sortSel) sortSel.value = "downloads";
+  hfSort = "downloads";
+  hfRecommended = false;
+  const recChip=$("#hf-recommended"); if(recChip){ recChip.classList.remove("active"); recChip.dataset.recommended="false"; }
+  hfCompany = ""; const compSel=$("#hf-company"); if(compSel) compSel.value="";
+  hfCollection = ""; const collSel=$("#hf-collection"); if(collSel) collSel.value="";
+  if(compSel) await loadHfCollections("");
+  doHfSearch(true);
+}
+async function doHfSearch(resetPage){
+  if(resetPage){ hfPage = 0; hfCursor = null; hfNextCursor = null;
+                 hfCursorMode = false; hfCursorStack = []; }
+  hfQuery = $("#hf-query")?.value.trim() || "";
+  hfSort = $("#hf-sort")?.value || "downloads";
+  hfCompany = $("#hf-company")?.value || "";
+  hfCollection = $("#hf-collection")?.value || "";
+  const list = $("#hf-results"), status=$("#hf-status"), hint=$("#hf-results-hint");
+  if(!list) return;
+  // safetensors mode: no collections (they are GGUF-curated), no quant chips
+  if(hfFormat === "safetensors" && hfCollection){ hfCollection = ""; const cs=$("#hf-collection"); if(cs) cs.value=""; }
+  // if collection selected, show collection items instead of search
+  if(hfCollection){
+    list.innerHTML = `<div style="padding:12px"><div class="hf-skeleton" style="width:80%"></div><div class="hf-skeleton" style="width:60%"></div></div>`.repeat(2);
+    if(status) status.textContent = "Loading collection…";
+    try{
+      const data = await api("GET", `/api/hf/collection?slug=${encodeURIComponent(hfCollection)}`);
+      // backend already verified GGUF siblings (gguf_only) — every item
+      // here is directly downloadable, no HF-page dead ends
+      const models = (data.items||[]).map(it=> ({
+        id: it.id, author: it.author, downloads: it.downloads||0, likes: it.likes||0, pipeline_tag: it.pipeline_tag||"", tags: it.tags||[], ggufCount: it.ggufCount||0, gated: false
+      }));
+      if(models.length){
+        renderHfResults({models, total: models.length});
+      } else {
+        // renderHfResults' generic empty state uses the search query, which
+        // reads as "No GGUF models found for “”" in collection mode.
+        list.innerHTML = `<p class="hint" style="padding:14px">No GGUF models in “${escHtml(data.title||hfCollection)}” — this collection is source/safetensors weights only. Search the model name for community GGUF quants.</p>`;
+        $("#hf-detail").style.display="none";
+      }
+      if(status) status.textContent = models.length
+        ? `${models.length} GGUF models in "${data.title||hfCollection}"`
+        : `No GGUF models in "${data.title||hfCollection}" — only source/safetensors repos`;
+      if(hint) hint.textContent = `${models.length} GGUF models in collection`;
+      $("#hf-prev").disabled = true;
+      $("#hf-next").disabled = true;
+      return;
+    }catch(e){
+      list.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(_friendlyError(e))} — try visiting <a href="https://huggingface.co/collections/${escHtml(hfCollection)}" target="_blank">HF collection page</a> to request access if gated.</p>`;
+      if(status) status.textContent = e.message;
+      return;
+    }
+  }
+  list.innerHTML = `<div style="padding:12px"><div class="hf-skeleton" style="width:80%"></div><div class="hf-skeleton" style="width:60%"></div><div class="hf-skeleton" style="width:90%"></div></div>`.repeat(3);
+  if(status) status.textContent = "Searching Hugging Face…";
+  try{
+    const qs = new URLSearchParams({query: hfQuery, sort: hfSort, limit:"50", page:String(hfPage), quant: hfQuant, pipeline_tag: hfTask, author: hfCompany, recommended: hfRecommended ? "true" : "false", fmt: hfFormat});
+    if(hfCursor) qs.set("cursor", hfCursor);
+    const data = await api("GET", `/api/hf/search?${qs}`);
+    renderHfResults(data);
+    // gated hint
+    // Pagination is cursor-based against HF's Link: rel="next" chain (the
+    // deprecated skip offset silently lost rows on deep pages). Cursor
+    // pages are batch-aligned and may be empty when a quant filter is
+    // sparse; the backend advances and refills, so nothing is skipped.
+    hfNextCursor = data.next_cursor || null;
+    hfCursorMode = data.paged_by === "cursor";
+    const gatedCount = (data.models||[]).filter(m=>m.gated).length;
+    const recHint = hfRecommended ? " · ★ Recommended" : "";
+    const exact = data.exact_total && data.total != null;
+    const totalAll = data.total ?? 0;
+    const hasMore = data.has_more ?? !!hfNextCursor;
+    const lastPage = exact ? Math.max(1, Math.ceil(totalAll/50)) : null;
+    const pageLabel = exact ? `page ${hfPage+1}/${lastPage}` : `page ${hfPage+1}${hasMore ? "" : " (end)"}`;
+    const countLabel = exact ? `${data.models?.length||0} of ${totalAll} models` : `${data.models?.length||0} models${hasMore ? " · more…" : ""}`;
+    if(status) status.textContent = `${countLabel} · ${pageLabel}` + (gatedCount?` · ${gatedCount} gated`:"") + recHint;
+    if(hint) hint.textContent = exact ? `${totalAll} ${hfFormat === "safetensors" ? "safetensors" : "GGUF"} models` + (hfCompany?` — ${hfCompany}`: hfRecommended?` — Recommended`:"") : `${hfFormat === "safetensors" ? "safetensors" : "GGUF"} models${hasMore ? " · more available" : ""}` + (hfCompany?` — ${hfCompany}`: hfRecommended?` — Recommended`:"");
+    $("#hf-prev").disabled = hfCursorMode ? !hfCursorStack.length : hfPage===0;
+    $("#hf-next").disabled = !hasMore;
+  }catch(e){
+    const msg = e.message||"";
+    const isGated = /gated|401|403|access.*restricted|invite/i.test(msg);
+    list.innerHTML = isGated
+      ? `<p class="status-bad" style="padding:14px">This model is invite-only or requires agreement. Visit <a href="https://huggingface.co/${escHtml(hfQuery||hfCompany||'')}" target="_blank">huggingface.co/${escHtml(hfQuery||hfCompany||'')}</a> and request access from the maintainer, then paste your token in <code>Settings → Defaults → Hugging Face token</code> (or set <code>HF_TOKEN</code> env).</p><p class="hint" style="padding:0 14px">${escHtml(msg)}</p>`
+      : `<p class="status-bad" style="padding:14px">${escHtml(msg)}</p>`;
+    if(status) status.textContent = e.message;
+  }
+}
+function renderHfResults(data){
+  const list=$("#hf-results"); if(!list) return;
+  const models = data.models||[];
+  const st = hfFormat === "safetensors";
+  if(!models.length){
+    const forQ = hfQuery ? ` for “${escHtml(hfQuery)}”` : "";
+    list.innerHTML = `<p class="hint" style="padding:14px">No ${st?"safetensors":"GGUF"} models found${forQ}. Try Qwen, Mistral, Phi.</p>`;
+    $("#hf-detail").style.display="none"; return;
+  }
+  list.innerHTML = models.map(m=>`
+    <div class="hf-card ${hfActiveId===m.id?'active':''}" data-id="${escHtml(m.id)}">
+      <img class="hf-avatar" data-author="${escHtml(m.author)}" src="${escHtml(proxiedImgSrc(`https://ui-avatars.com/api/?name=${encodeURIComponent(m.author)}&background=171c29&color=9aa5bd&size=56&bold=true`))}" alt="${escHtml(m.author)}" loading="lazy">
+      <div class="hf-card-body">
+        <div class="hf-card-title">${escHtml(m.id)} <span class="hf-quant-badge">${st?(m.safetensorsCount?"ST":""):(m.ggufCount||"")+" GGUF"}</span> ${m.gated?'<span class="badge" style="background:var(--warn-dim);color:var(--warn)"><i class="fa-solid fa-lock"></i> gated</span>':""}</div>
+        <div class="hf-card-meta">
+          <span><i class="fa-solid fa-download"></i> ${m.downloads.toLocaleString()}</span>
+          <span><i class="fa-solid fa-heart"></i> ${m.likes.toLocaleString()}</span>
+          ${m.pipeline_tag?`<span class="badge" style="background:var(--accent-dim);color:var(--accent)">${escHtml(m.pipeline_tag)}</span>`:""}
+          ${m.tags?.includes("gguf")?`<span class="badge">gguf</span>`:""}
+        </div>
+        <div class="hint" style="margin-top:4px; font-size:11px">${escHtml((m.tags||[]).slice(0,4).join(" · "))}</div>
+      </div>
+    </div>`).join("");
+  list.querySelectorAll(".hf-card").forEach(card=>{
+    card.onclick = ()=> selectHfModel(card.dataset.id);
+  });
+  // lazy load real company avatars
+  const uniq = [...new Set(models.map(m=>m.author).filter(Boolean))];
+  uniq.forEach(async author=>{
+    const url = await getHfAvatar(author);
+    if(url){
+      list.querySelectorAll(`img.hf-avatar[data-author="${CSS.escape(author)}"]`).forEach(img=>{
+        img.src = proxiedImgSrc(url);
+        img.onerror = ()=> { img.src = proxiedImgSrc(`https://ui-avatars.com/api/?name=${encodeURIComponent(author)}&background=171c29&color=9aa5bd&size=56&bold=true`); };
+      });
+    }
+  });
+}
+async function selectHfModel(modelId){
+  hfActiveId = modelId;
+  document.querySelectorAll("#hf-results .hf-card").forEach(c=> c.classList.toggle("active", c.dataset.id===modelId));
+  if(hfFormat === "safetensors") return selectHfSafetensorsModel(modelId);
+  const detail=$("#hf-detail"); if(!detail) return;
+  detail.style.display="block";
+  detail.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading GGUF files…</p>`;
+  try{
+    const [author, name] = modelId.split("/");
+    const data = await api("GET", `/api/hf/models/${encodeURIComponent(author)}/${encodeURIComponent(name)}/gguf`);
+    const files = data.siblings||[];
+    if(!files.length){
+      detail.innerHTML = `<p class="status-bad" style="padding:14px">No GGUF files in <strong>${escHtml(data.id)}</strong> — this is a source (safetensors) repo, not a downloadable quant. Pick a <code>-GGUF</code> repo from the list instead, or grab the files from <a href="https://huggingface.co/${escHtml(data.id)}" target="_blank">the HF page</a>.</p>`;
+      return;
+    }
+    // group split shards into one combined entry:
+    // base-00001-of-00002.gguf + base-00002-of-00002.gguf → single
+    // "base.gguf (2 shards)" row whose button downloads all shards together.
+    const entries = [];
+    {
+      const bySplit = new Map();
+      for (const f of files) {
+        const m = (f.rfilename || "").match(/^(.*)-(\d+)-of-(\d+)\.gguf$/i);
+        if (!m) {
+          entries.push({ single: true, file: f.rfilename, quant: f.quant || "", size: f.size || 0, shards: [f] });
+          continue;
+        }
+        const stem = m[1];
+        const total = (m[3] || "").replace(/^0+/, "") || m[3];
+        const key = `${stem.toLowerCase()}__of__${total}`;
+        let g = bySplit.get(key);
+        if (!g) {
+          g = { single: false, stem, total: parseInt(total, 10) || 0, shards: [] };
+          bySplit.set(key, g);
+          entries.push(g);
+        }
+        g.shards.push(f);
+      }
+      for (const e of entries) {
+        if (e.single) continue;
+        e.shards.sort((a, b) => String(a.rfilename).localeCompare(String(b.rfilename)));
+        e.file = e.shards[0].rfilename; // backend all_shards:true resolves the rest
+        e.quant = e.shards[0].quant || "";
+        e.size = e.shards.reduce((a, s) => a + (s.size || 0), 0);
+        const base = e.stem.includes("/") ? e.stem.split("/").pop() : e.stem;
+        e.display = `${base}.gguf (${e.shards.length} shards)`;
+      }
+      entries.sort((a, b) => (a.size || 0) - (b.size || 0));
+    }
+    // sort by size asc, find recommended (largest that fits 90% vram, else smallest)
+    let recIdx = -1;
+    if (hfVramTotal && entries.length) {
+      const limit = hfVramTotal * 0.9 * 1e9;
+      let best = -1;
+      for (let i = 0; i < entries.length; i++) { const sz = entries[i].size || 0; if (sz <= limit && sz > best) { best = sz; recIdx = i; } }
+      if (recIdx === -1) { // all too large, pick smallest
+        recIdx = entries.reduce((a, b, i, arr) => (arr[a].size || Infinity) < (b.size || Infinity) ? a : i, 0);
+      }
+    }
+    const storeVal = $("#hf-store")?.value || $("#dl-store")?.value || "llm-models";
+    const avatarUrl = await getHfAvatar(data.author) || `https://ui-avatars.com/api/?name=${encodeURIComponent(data.author)}&background=171c29&color=9aa5bd&size=56&bold=true`;
+    detail.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:start; gap:8px; margin-bottom:10px">
+        <div style="display:flex; gap:10px; align-items:center"><img class="hf-avatar" src="${escHtml(proxiedImgSrc(avatarUrl))}" alt="${escHtml(data.author)}" style="width:32px;height:32px"><div><strong>${escHtml(data.id)}</strong> ${data.gated?'<span class="badge" style="background:var(--warn-dim);color:var(--warn)"><i class="fa-solid fa-lock"></i> gated</span>':''}<br><small class="hint">${escHtml(data.pipeline_tag||"")} · <i class="fa-solid fa-download"></i> ${data.downloads.toLocaleString()} · <i class="fa-solid fa-heart"></i> ${data.likes.toLocaleString()}</small></div></div>
+        <a href="https://huggingface.co/${escHtml(data.id)}" target="_blank" class="small"><i class="fa-solid fa-external-link"></i> HF</a>
+      </div>
+      ${data.gated ? `<div id="hf-access-box" style="margin-bottom:10px"><p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking saved token against this repo…</p></div>` : ""}
+      <div class="hint" style="margin-bottom:8px">${entries.length} download option(s)${files.length !== entries.length ? ` (combined from ${files.length} files)` : ` — ${files.length} GGUF file(s)`} — pick quant/size. Highlighted = fits your ${hfFitKind} (~${hfVramTotal || "?"} GB). Split models show as one row and download <strong>all shards</strong> together.</div>
+      ${entries.map((e, i) => {
+        const label = e.single ? "Download" : `Download all ${e.shards.length} shards`;
+        const sub = e.single
+          ? `${escHtml(e.quant)} · ${fmtBytes(e.size)}`
+          : `${escHtml(e.quant)} · ${fmtBytes(e.size)} total`;
+        const shardTip = e.single ? "" : ` <span class="badge">${e.shards.length} shards</span>`;
+        const shardList = e.single ? "" : `<small class="hint" style="display:block; word-break:break-all" title="${escHtml(e.shards.map(s => s.rfilename).join("\n"))}">${escHtml(e.shards[0].rfilename)} … +${e.shards.length - 1} more</small>`;
+        return `
+        <div class="hf-file-row ${i === recIdx ? 'recommended' : ''}">
+          <div style="min-width:0; flex:1">
+            <div class="hf-detail-file">${escHtml(e.single ? e.file : e.display)}</div>
+            <small class="hint">${sub} ${i === recIdx ? '<span class="badge" style="background:var(--ok-dim);color:var(--ok)">recommended</span>' : ''}${shardTip}</small>
+            ${shardList}
+          </div>
+          <button class="small" data-file="${escHtml(e.file)}" style="background:var(--accent-dim);border-color:var(--accent);color:var(--accent); margin-left:8px">${label}</button>
+        </div>`;}).join("")}
+      <small class="hint" style="display:block; margin-top:8px">Downloads via <code>hf://</code> into its own folder under <code>store://${escHtml(storeVal)}</code> — selected weights + all shards, <strong>one</strong> <code>mmproj</code> (F16 when available) and the matching-quant MTP/draft head if the repo has one, plus config/tokenizer, LICENSE and README. Other quant/MTP variants are skipped. Streamed to disk, bypasses the HF cache.</small>`;
+    detail.querySelectorAll("button[data-file]").forEach(btn=>{
+      const origLabel = btn.textContent;
+      btn.onclick = async ()=>{
+        const file = btn.dataset.file;
+        const store = $("#hf-store")?.value || $("#dl-store")?.value || "llm-models";
+        const link = `hf://${data.id}/${file}`;
+        btn.disabled=true; btn.textContent="starting…";
+        try{
+          const r = await api("POST","/api/downloads",{link, store, all_shards:true});
+          const jobs = r.jobs || [r];
+          const started = jobs.filter(j => j.status !== "done");
+          const existed = jobs.filter(j => j.status === "done");
+          const bundleName = r.bundle?.name || r.bundle?.bundle?.name || "";
+          const modelJobs = r.model_jobs || jobs.filter(j => j.kind === "model").length || 1;
+          toast(started.length
+            ? `Download started → ${bundleName ? bundleName + "/" : started[0].dest} (${started.length} file${started.length > 1 ? "s" : ""}, ${modelJobs} model file${modelJobs > 1 ? "s" : ""}${r.bundle ? " + companions/metadata" : ""})${existed.length ? ` · ${existed.length} already existed` : ""}`
+            : `Already exists: ${jobs[0].dest}`, started.length ? "ok" : "warn");
+          loadDownloads();
+          // a download starting is the event of interest — jump to its subtab
+          if (started.length) dlSubTab("jobs");
+        }catch(e){
+          const msg = e.message||"";
+          const isGated = /gated|401|403|access.*restricted|invite|agree/i.test(msg);
+          if(isGated){
+            toast(`Gated model — visit https://huggingface.co/${data.id} to request access, paste your token in Settings → Defaults → Hugging Face token, then retry. ${msg}`, "bad", 9000);
+            detail.insertAdjacentHTML("afterbegin", `<p class="status-bad">Download failed: gated. <a href="https://huggingface.co/${escHtml(data.id)}" target="_blank">Open HF page to request access</a></p>`);
+          } else toast(msg,"bad");
+        }
+        btn.disabled=false; btn.textContent=origLabel;
+      };
+    });
+    if (data.gated) checkHfAccess(data, entries.length ? entries[0].file : "");
+  }catch(e){
+    const msg = e.message||"";
+    const isGated = /gated|401|403|access.*restricted|invite|agree/i.test(msg);
+    detail.innerHTML = isGated
+      ? `<p class="status-bad">This model is invite-only/gated. Visit <a href="https://huggingface.co/${escHtml(modelId)}" target="_blank">huggingface.co/${escHtml(modelId)}</a> and request access from the maintainer, then paste your token in <code>Settings → Defaults → Hugging Face token</code> and retry.</p><p class="hint">${escHtml(msg)}</p>`
+      : `<p class="status-bad">${escHtml(msg)}</p>`;
+  }
+}
+/* Live token check for gated repos: 1-byte range GET proves the saved
+   token can download. Granted → green banner, warning dismissed.
+   Denied → warning with the concrete reason + a Re-check button (use
+   right after clicking Agree on the HF page). */
+async function checkHfAccess(data, testFile) {
+  const box = $("#hf-access-box");
+  if (!box) return;
+  const hfLink = `https://huggingface.co/${data.id}`;
+  const deniedHTML = (reason) => `
+    <div class="hint-box" style="border-left:3px solid var(--warn); padding-left:8px">
+      <i class="fa-solid fa-lock"></i> <strong>Gated model</strong> — requires agreement.
+      Visit <a href="${escHtml(hfLink)}" target="_blank">${escHtml(data.id)}</a>, click “Agree and access repository”,
+      then paste your token in <code>Settings → Defaults → Hugging Face token</code> and retry.
+      <br><small class="hint">Check: ${escHtml(reason)}</small>
+      <div style="margin-top:6px"><button class="small" id="hf-recheck">Re-check access</button></div>
+    </div>`;
+  try {
+    const parts = (data.id || "").split("/");
+    const author = parts.shift() || "";
+    const name = parts.join("/");
+    const q = testFile ? `?file=${encodeURIComponent(testFile)}` : "";
+    const r = await api("GET", `/api/hf/access/${encodeURIComponent(author)}/${encodeURIComponent(name)}${q}`);
+    if (r.access === "granted") {
+      box.innerHTML = `
+        <div class="hint-box" style="border-left:3px solid var(--ok); padding-left:8px">
+          <i class="fa-solid fa-circle-check" style="color:var(--ok)"></i>
+          <strong>Access granted</strong> — your saved token works for this repo. Downloads will succeed.
+        </div>`;
+    } else {
+      box.innerHTML = deniedHTML(r.reason || `HF answered ${r.status || "denied"}`);
+      on("#hf-recheck", "click", () => {
+        box.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking saved token against this repo…</p>`;
+        checkHfAccess(data, testFile);
+      });
+    }
+  } catch (e) {
+    box.innerHTML = deniedHTML(`couldn't verify: ${e.message}`);
+    on("#hf-recheck", "click", () => {
+      box.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking saved token against this repo…</p>`;
+      checkHfAccess(data, testFile);
+    });
+  }
+}
+function hfSetQuant(q){
+  hfQuant = q||"";
+  document.querySelectorAll("#hf-quant-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.quant===hfQuant));
+  // reflective: company/collection lists depend on quant
+  loadHfCompanies();
+  if(hfCompany) loadHfCollections(hfCompany);
+  doHfSearch(true);
+}
+function hfSetTask(t){
+  hfTask = t||"";
+  document.querySelectorAll("#hf-task-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.task===hfTask));
+  const sel=$("#hf-pipeline-select"); if(sel) sel.value = hfTask;
+  // reflective: company/collection lists depend on task
+  loadHfCompanies();
+  if(hfCompany) loadHfCollections(hfCompany);
+  doHfSearch(true);
+}
+on("#hf-search-btn","click", ()=> doHfSearch(true));
+on("#hf-query","keydown", (e)=>{ if(e.key==="Enter") doHfSearch(true); });
+on("#hf-query","input", ()=>{
+  clearTimeout(hfDebounce);
+  hfDebounce = setTimeout(()=> doHfSearch(true), 400);
+});
+on("#hf-sort","change", ()=> doHfSearch(true));
+on("#hf-store","change", ()=>{
+  const v=$("#hf-store").value; if(v && $("#dl-store")) $("#dl-store").value=v;
+  // re-render detail to update store hint
+  if(hfActiveId) selectHfModel(hfActiveId);
+});
+document.querySelectorAll("#hf-quant-chips .hw-chip").forEach(b=>{
+  b.addEventListener("click", ()=> hfSetQuant(b.dataset.quant||""));
+});
+document.querySelectorAll("#hf-task-chips .hw-chip").forEach(b=>{
+  b.addEventListener("click", ()=> hfSetTask(b.dataset.task||""));
+});
+on("#hf-pipeline-select","change", ()=>{
+  const v=$("#hf-pipeline-select").value || "";
+  hfTask = v;
+  document.querySelectorAll("#hf-task-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.task===hfTask));
+  loadHfCompanies();
+  if(hfCompany) loadHfCollections(hfCompany);
+  doHfSearch(true);
+});
+on("#hf-recommended","click", ()=>{
+  hfRecommended = !hfRecommended;
+  const chip=$("#hf-recommended"); if(chip){ chip.classList.toggle("active", hfRecommended); chip.dataset.recommended = hfRecommended?"true":"false"; }
+  loadHfCompanies();
+  if(hfCompany) loadHfCollections(hfCompany);
+  doHfSearch(true);
+});
+on("#hf-company","change", async ()=>{
+  hfCompany = $("#hf-company").value || "";
+  hfCollection = "";
+  const sel=$("#hf-collection"); if(sel) sel.value="";
+  await loadHfCollections(hfCompany);
+  doHfSearch(true);
+});
+on("#hf-collection","change", ()=>{
+  hfCollection = $("#hf-collection").value || "";
+  doHfSearch(true);
+});
+on("#hf-company-search","input", (e)=>{
+  clearTimeout(hfCompanyFilterDebounce);
+  hfCompanyFilterDebounce = setTimeout(()=> loadHfCompanies((e.target.value||"").trim()), 250);
+});
+on("#hf-prev","click", ()=>{
+  if(hfCursorMode){
+    if(!hfCursorStack.length) return;
+    hfCursor = hfCursorStack.pop();
+    hfPage = Math.max(0, hfPage - 1);
+    doHfSearch(false);
+  } else if(hfPage>0){
+    hfPage--; doHfSearch(false);
+  }
+});
+on("#hf-next","click", ()=>{
+  if(hfCursorMode){
+    if(!hfNextCursor) return;
+    hfCursorStack.push(hfCursor);
+    hfCursor = hfNextCursor;
+    hfPage++;
+    doHfSearch(false);
+  } else {
+    hfPage++; doHfSearch(false);
+  }
+});
+/* format is always GGUF quants (llama.cpp). */
+function hfSetFormat(fmt){
+  hfFormat = "gguf";
+  document.querySelectorAll("#hf-fmt-chips .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.fmt==="gguf"));
+  const quantRow = $("#hf-quant-row");
+  if(quantRow) quantRow.style.display = "";
+  const hint = $("#hf-fmt-hint");
+  if(hint) hint.textContent = "GGUF = ready-to-run quantized weights for llama.cpp";
+  hfActiveId = null;
+  const detail = $("#hf-detail"); if(detail){ detail.style.display="none"; }
+  doHfSearch(true);
+}
+document.querySelectorAll("#hf-fmt-chips .hw-chip").forEach(b=>{
+  b.addEventListener("click", ()=> hfSetFormat("gguf"));
+});
+
+/* ---------------- flow visualizer ---------------- */
+let flowActive = false;
+let flowMachines = [];   // machine topology for the diagram
+let flowGpuActivity = {}; // machine -> gpu key -> {t: last activity ts, s: model_id source or null}
+let flowModelLoadedAt = {}; // model_id -> ts when first seen loaded (load-order sched attribution)
+let flowRenderTimer = null;
+let flowSchedWs = null;
+let flowUpstreamWs = null;
+let flowSchedEvents = [];   // recent per-tensor backend events
+let flowRpcMaps = null;     // model_id -> {file, maps: {variantLabel: {RPC0: {machine, resource}}}} from /api/rpc-map
+let flowLastServers = null; // servers of the model that streamed most recently (sched attribution hint)
+let flowLastModel = null;   // model_id that streamed most recently
+let flowModelLastSeen = {}; // model_id -> ts of last upstream chunk (per-model serving state)
+let flowFileToId = {};      // gguf filename -> model_id (incl. variant keys)
+let flowModelMachines = {}; // model filename -> servers
+let flowModelExposes = {}; // model_id -> expose map
+let flowModelIdServers = {}; // model_id -> servers
+let flowLoadedModels = [];  // model_ids currently loaded (left side)
+window.__flowDebugGet = () => ({loaded: flowLoadedModels, machines: flowModelMachines, idServers: flowModelIdServers, activity: flowGpuActivity});
+let flowViewport = { x: 0, y: 0, scale: 1 };
+let flowPanSetup = false;
+let flowLayout = {};        // node id -> {x,y} persisted to backend
+let flowDrag = null;        // {id, startX, startY, origX, origY}
+
+// window after which a model is considered no longer streaming (ms).
+// upstream chunks arrive per-token, so 2.5s of silence = stream ended.
+const FLOW_SERVING_WINDOW = 2500;
+
+// Rebuild all model->servers/expose/file maps from /api/models.
+// Called on init and every 3s poll so newly-saved models map correctly.
+function buildFlowModelMaps(models) {
+  flowModelMachines = {};
+  flowModelIdServers = {};
+  flowModelExposes = {};
+  flowFileToId = {};
+  for (const m of models) {
+    const fname = (m.base_path || "").split("/").pop();
+    const mid = (m.model_id || "").trim();
+    if (fname && (m.servers || []).length) flowModelMachines[fname] = m.servers;
+    if (fname && m.expose) flowModelExposes[fname] = m.expose;
+    if (mid && (m.servers || []).length) flowModelIdServers[mid] = m.servers;
+    if (mid && fname) flowFileToId[fname] = mid;
+    if (m.expose) flowModelExposes[mid] = m.expose;
+    for (const v of (m.variants || [])) {
+      const vf = (v.base_path || m.base_path || "").split("/").pop();
+      const vsrv = v.servers || m.servers || [];
+      const vexp = v.expose || m.expose;
+      const lab = (v.label || "").trim();
+      const vkey = lab ? `${mid}--${lab}` : mid;
+      // variants share the base model's GGUF filename — never let variant
+      // metadata overwrite the BASE fname keys, or streaming the plain
+      // single-node model lights the variant's extra machines (e.g. the
+      // rpc-X3 variant lighting aibox3 while only aibox1 serves)
+      const vfIsBase = !vf || vf === fname;
+      if (!vfIsBase && vsrv.length) flowModelMachines[vf] = vsrv;
+      if (!vfIsBase && vexp) flowModelExposes[vf] = vexp;
+      if (vkey && vsrv.length) flowModelIdServers[vkey] = vsrv;
+      if (!vfIsBase && vf && vkey) flowFileToId[vf] = vkey;
+      if (vexp) flowModelExposes[vkey] = vexp;
+    }
+  }
+}
+
+// model_id of the loaded model with the freshest upstream chunk, or null.
+// Sched log lines are anonymous, so only a still-streaming model is a safe attribution.
+function flowFreshestModelId() {
+  let best = null, bestTs = 0;
+  const now = Date.now();
+  for (const id of flowLoadedModels) {
+    const ts = flowModelLastSeen[id] || 0;
+    if (ts > bestTs && (now - ts) < FLOW_SERVING_WINDOW) { bestTs = ts; best = id; }
+  }
+  return best;
+}
+
+function flowActTs(v) {
+  return (v && typeof v === "object") ? (v.t || 0) : (v || 0);
+}
+
+function flowActSrc(v) {
+  return (v && typeof v === "object") ? (v.s || null) : null;
+}
+
+function flowSameModel(a, b) {
+  if (!a || !b || a === b) return !!a && a === b;
+  const ab = a.indexOf("--"), bb = b.indexOf("--");
+  const aBase = ab > 0 ? a.slice(0, ab) : a;
+  const bBase = bb > 0 ? b.slice(0, bb) : b;
+  return aBase === bBase;
+}
+
+function flowMarkActivity(machine, key, modelId) {
+  if (!machine) return;
+  flowGpuActivity[machine] = flowGpuActivity[machine] || {};
+  flowGpuActivity[machine][key] = { t: Date.now(), s: modelId || null };
+}
+
+// prune stale activity entries + unseen models so the activity maps can't
+// grow without bound over long sessions (memory-leak guard)
+setInterval(() => {
+  const now = Date.now();
+  for (const [mn, slots] of Object.entries(flowGpuActivity)) {
+    for (const [k, v] of Object.entries(slots)) {
+      if (now - flowActTs(v) > 60000) delete slots[k];
+    }
+    if (!Object.keys(slots).length) delete flowGpuActivity[mn];
+  }
+  for (const [id, ts] of Object.entries(flowModelLastSeen)) {
+    if (now - ts > 300000) delete flowModelLastSeen[id];
+  }
+}, 60000);
+
+function flowTrackLoadedModels(list) {
+  const now = Date.now();
+  const set = new Set(list || []);
+  for (const id of set) {
+    if (!(id in flowModelLoadedAt)) flowModelLoadedAt[id] = now;
+  }
+  for (const id of Object.keys(flowModelLoadedAt)) {
+    if (!set.has(id)) delete flowModelLoadedAt[id];
+  }
+}
+
+function flowNewestLoadedId() {
+  let best = null, bestTs = 0;
+  for (const id of flowLoadedModels) {
+    const ts = flowModelLoadedAt[id] || 0;
+    if (ts >= bestTs) { bestTs = ts; best = id; }
+  }
+  return best;
+}
+
+function stopFlowVisualizer() {
+  if (flowRenderTimer) { clearInterval(flowRenderTimer); flowRenderTimer = null; }
+  if (window._hostSimTimer) {
+    clearInterval(window._hostSimTimer);
+    window._hostSimTimer = null;
+  }
+  if (flowCometsRAF) { cancelAnimationFrame(flowCometsRAF); flowCometsRAF = 0; }
+  if (flowPacketRAF) { cancelAnimationFrame(flowPacketRAF); flowPacketRAF = 0; }
+  if (typeof flowWavesRAF !== "undefined" && flowWavesRAF) {
+    cancelAnimationFrame(flowWavesRAF);
+    flowWavesRAF = 0;
+  }
+  const cv = document.getElementById("flow-waves");
+  try { cv?._wavesStop?.(); } catch (_) {}
+  window._flowWavesStarted = false;
+  const sw = flowSchedWs;
+  flowSchedWs = null;
+  if (sw) { sw.onclose = null; try { sw.close(); } catch (_) {} }
+  const uw = flowUpstreamWs;
+  flowUpstreamWs = null;
+  if (uw) { uw.onclose = null; try { uw.close(); } catch (_) {} }
+  flowActive = false;
+}
+
+async function initFlowVisualizer() {
+  if (flowActive) {
+    // re-entering the tab: waves may have sized 0x0 while hidden
+    startFlowWaves();
+    requestFlowRender();
+    return;
+  }
+  flowActive = true;
+  startFlowWaves();   // waves are traffic-independent — run from first open
+  const status = $("#flow-status");
+  if (status) status.textContent = "connecting…";
+  // load machine topology for the diagram
+  try { flowMachines = await api("GET", API_MACHINES); } catch (_) { flowMachines = []; }
+  // build model filename -> servers map so we know which machines to light for each model
+  try {
+    const models = await api("GET", "/api/models");
+    buildFlowModelMaps(models);
+  } catch (_) { buildFlowModelMaps([]); }
+  // exact RPC<N> -> (machine, resource) maps for sched attribution
+  try { flowRpcMaps = await api("GET", "/api/rpc-map"); } catch (_) { flowRpcMaps = null; }
+  // loaded models for the left side
+  try {
+    const l = await api("GET", "/api/swap/loaded");
+    flowLoadedModels = l.loaded || [];
+  } catch (_) { flowLoadedModels = []; }
+  flowTrackLoadedModels(flowLoadedModels);
+  // persisted node positions
+  try { flowLayout = await api("GET", "/api/flow/layout"); } catch (_) { flowLayout = {}; }
+  if (!document.getElementById("tab-visualizer")?.classList.contains("active")) {
+    flowActive = false;
+    return;
+  }
+  renderFlowDiagram();
+  // upstream token stream -> which model is currently serving (direct or RPC)
+  try { connectUpstreamWs(); } catch (_) {}
+  // real per-tensor backend assignment (GGML_SCHED_DEBUG=2) -> cross-device movement
+  try {
+    flowSchedWs = new WebSocket(`ws://${location.host}/ws/flow/sched`);
+    flowSchedWs.onmessage = (e) => {
+      let ev;
+      try { ev = JSON.parse(e.data); } catch (_) { return; }
+      handleSchedEvent(ev);
+    };
+    flowSchedWs.onopen = () => { if (status) status.textContent = "live"; };
+    flowSchedWs.onclose = (e) => {
+      console.warn("[flow] sched ws closed", e.code, e.reason);
+      flowActive = false;
+      if (status) status.textContent = "disconnected";
+      if (!document.hidden && $("#tab-visualizer")?.classList.contains("active")) {
+        setTimeout(initFlowVisualizer, 2000);
+      }
+    };
+    flowSchedWs.onerror = (e) => { console.error("[flow] sched ws error", e); if (status) status.textContent = "error"; };
+  } catch (e) { console.error("[flow] sched ws failed", e); }
+  // warn if a loaded model is actively serving but no sched events arrive
+  // (single-GPU models legitimately have no cross-device sched, so only warn when streaming)
+  let flowWarnedNoSched = false;
+  let flowMachinesPollTick = 0;
+  let flowLoadedPollTick = 0;
+  setTimeout(() => {
+    const streaming = Object.keys(flowModelLastSeen).filter(id =>
+      Date.now() - (flowModelLastSeen[id] || 0) < FLOW_SERVING_WINDOW);
+    if (streaming.length && flowLoadedModels.length && !flowSchedEvents.length && !flowWarnedNoSched) {
+      flowWarnedNoSched = true;
+      console.warn("[flow] serving", streaming, "but no sched events — single-GPU models have no cross-device sched; upstream token stream drives the animation");
+    }
+  }, 8000);
+  // keep the diagram fresh and keep loaded-model list live. 500ms so the
+  // 1500ms activity decay visibly turns off promptly — a slow poll made
+  // lights/edges linger long after activity stopped (laggy feel).
+  if (flowRenderTimer) clearInterval(flowRenderTimer);
+  flowRenderTimer = setInterval(async () => {
+    if (!document.getElementById("tab-visualizer")?.classList.contains("active")) return;
+    // machine topology refresh (every 10s): a new card / RAM change
+    // shows up without re-fetching on every animation tick
+    if (++flowMachinesPollTick % 20 === 0) {
+      try {
+        const fresh = await api("GET", API_MACHINES);
+        if (JSON.stringify(fresh) !== JSON.stringify(flowMachines)) {
+          flowMachines = fresh;
+          flowLastSvg = null;  // force redraw even if layout looks same
+        }
+      } catch (_) {}
+    }
+    if (++flowLoadedPollTick % 4 === 0) {
+      try {
+        const l = await api("GET", "/api/swap/loaded");
+        const loaded = l.loaded || [];
+        if (JSON.stringify(loaded) !== JSON.stringify(flowLoadedModels)) flowLoadedModels = loaded;
+        flowTrackLoadedModels(flowLoadedModels);
+      } catch (_) {}
+    }
+    try {
+      const models = await api("GET", "/api/models");
+      buildFlowModelMaps(models);
+    } catch (_) {}
+    if (!flowDrag) renderFlowDiagram();
+  }, 500);
+  // n8n-style pan/zoom: wheel to zoom toward cursor, drag to pan
+  if (!flowPanSetup) {
+    flowPanSetup = true;
+    const canvas = $("#flow-canvas");
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const newScale = Math.min(3, Math.max(0.3, flowViewport.scale * factor));
+      flowViewport.x = mx - (mx - flowViewport.x) * (newScale / flowViewport.scale);
+      flowViewport.y = my - (my - flowViewport.y) * (newScale / flowViewport.scale);
+      flowViewport.scale = newScale;
+      const vp = document.getElementById("flow-viewport");
+      if (vp) vp.setAttribute("transform", `translate(${flowViewport.x},${flowViewport.y}) scale(${flowViewport.scale})`);
+    }, {passive: false});
+    let panning = false, startX, startY, startPanX, startPanY;
+    canvas.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      panning = true;
+      canvas.classList.add("grabbing");
+      startX = e.clientX; startY = e.clientY;
+      startPanX = flowViewport.x; startPanY = flowViewport.y;
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!panning) return;
+      flowViewport.x = startPanX + (e.clientX - startX);
+      flowViewport.y = startPanY + (e.clientY - startY);
+      const vp = document.getElementById("flow-viewport");
+      if (vp) vp.setAttribute("transform", `translate(${flowViewport.x},${flowViewport.y}) scale(${flowViewport.scale})`);
+    });
+    window.addEventListener("mouseup", () => {
+      if (panning) { panning = false; canvas.classList.remove("grabbing"); }
+    });
+    document.getElementById("flow-zoom-in")?.addEventListener("click", () => {
+      flowViewport.scale = Math.min(3, flowViewport.scale * 1.2);
+      document.getElementById("flow-viewport")?.setAttribute("transform", `translate(${flowViewport.x},${flowViewport.y}) scale(${flowViewport.scale})`);
+    });
+    document.getElementById("flow-zoom-out")?.addEventListener("click", () => {
+      flowViewport.scale = Math.max(0.3, flowViewport.scale / 1.2);
+      document.getElementById("flow-viewport")?.setAttribute("transform", `translate(${flowViewport.x},${flowViewport.y}) scale(${flowViewport.scale})`);
+    });
+    document.getElementById("flow-zoom-fit")?.addEventListener("click", () => {
+      flowViewport = {x:0, y:0, scale:1};
+      document.getElementById("flow-viewport")?.setAttribute("transform", `translate(0,0) scale(1)`);
+    });
+    document.getElementById("flow-zoom-reset")?.addEventListener("click", () => {
+      flowViewport = {x:0, y:0, scale:1};
+      document.getElementById("flow-viewport")?.setAttribute("transform", `translate(0,0) scale(1)`);
+    });
+    document.getElementById("flow-auto")?.addEventListener("click", async () => {
+      flowLayout = {};
+      try { await api("POST", "/api/flow/layout", {layout:{}}); } catch(_){}
+      renderFlowDiagram();
+    });
+  }
+}
+
+function connectUpstreamWs() {
+  const ws = new WebSocket(`ws://${location.host}/ws/flow/upstream`);
+  flowUpstreamWs = ws;
+  // ignore the first second after open — belt+braces against any backend
+  // history replay so a page reload never flares up old activity
+  const openedAt = Date.now();
+  ws.onmessage = (e) => {
+    if (Date.now() - openedAt < 1000) return;
+    let ev;
+    try { ev = JSON.parse(e.data); } catch (_) { console.warn("[flow] upstream bad json", e.data); return; }
+    handleUpstreamEvent(ev);
+  };
+  // reconnect on drop: llama-swap restarts / model swaps end the upstream
+  // SSE tail, which closes this ws — without reconnect the upstream
+  // fallback (the ONLY driver for single-node single-GPU models) stays
+  // dead until a manual page reload
+  ws.onclose = () => {
+    if (flowUpstreamWs !== ws) return; // replaced by a newer connection
+    flowUpstreamWs = null;
+    console.warn("[flow] upstream ws closed — reconnecting in 2s");
+    if (!document.hidden && $("#tab-visualizer")?.classList.contains("active")) {
+      setTimeout(() => {
+        if (!flowUpstreamWs && !document.hidden &&
+            $("#tab-visualizer")?.classList.contains("active")) {
+          try { connectUpstreamWs(); } catch (_) {}
+        }
+      }, 2000);
+    }
+  };
+  ws.onerror = (e) => console.error("[flow] upstream ws error", e);
+}
+
+function handleUpstreamEvent(ev) {
+  // hidden/inactive tab: still record lastSeen (cheap) but skip the
+  // machine-lighting work — nothing is visible to animate
+  if (document.hidden || !$("#tab-visualizer")?.classList.contains("active")) {
+    const raw0 = ev.model || "";
+    const fname0 = raw0.split("/").pop();
+    const mid0 = flowFileToId[fname0] || fname0;
+    flowModelLastSeen[mid0] = Date.now();
+    return;
+  }
+  const raw = ev.model || "";
+  const fname = raw.split("/").pop();
+  // upstream gives GGUF path, but also handle bare model_id
+  const servers = flowModelMachines[fname] || flowModelIdServers[fname] || flowModelIdServers[raw] || flowModelMachines[raw];
+  if (!servers) console.warn("[flow] upstream no servers for", fname, "known:", Object.keys(flowModelMachines).slice(0, 3));
+  if (servers && servers.length) {
+    // resolve to a model_id (so per-model serving state is keyed consistently
+    // even when several models co-serve). fall back to the raw id/fname.
+    const mid = flowFileToId[fname] || (flowModelIdServers[raw] ? raw : null) || (flowModelIdServers[fname] ? fname : null) || fname;
+    const now = Date.now();
+    flowModelLastSeen[mid] = now;
+    // variant keys ("id--label") may show up in the loaded list as just "id"
+    // (llama-swap registers under the base id), so record both so the node
+    // lights regardless of which form /api/swap/loaded returned.
+    const dash = mid.indexOf("--");
+    if (dash > 0) flowModelLastSeen[mid.slice(0, dash)] = now;
+    flowLastModel = mid;          // most-recently-streaming model (sched attribution hint)
+    flowLastServers = servers;    // kept for sched fallback + legacy references
+    // light up the serving machine(s) in real time (fallback when sched debug is quiet)
+    // SOURCE-TAGGED with this model so other models' edges can't claim it
+    for (const srv of servers) {
+      flowGpuActivity[srv] = flowGpuActivity[srv] || {};
+      const m = flowMachines.find(x => x.name === srv);
+      const nGpus = ((m && m.detected) || {}).gpu_names || [];
+      const alloc = (flowModelExposes[mid] || flowModelExposes[fname] || {})[srv];
+      const gi = alloc && alloc.gpus && alloc.gpus.length
+        ? parseInt((alloc.gpus[0].match(/\d+/) || [0])[0], 10)
+        : (nGpus.length ? 0 : "RAM");
+      flowMarkActivity(srv, gi, mid);
+    }
+    // HOST-ONLY models: upstream logs barely stream, so simulate the
+    // machine-style continuous GPU light — keep the host's GPU/RAM cells
+    // marked for 2.5s after each token, refreshed on a fast interval
+    // while the model is the most recent streamer
+    const isHostOnly = servers.length === 1 && flowMachines.find(x => x.name === servers[0] && x.role === "master");
+    if (isHostOnly && !window._hostSimTimer) {
+      // capture loop-scoped values — the interval closure outlives them
+      const hSrv = servers[0];
+      const hMid = mid;
+      const hAlloc = (flowModelExposes[mid] || flowModelExposes[fname] || {})[hSrv];
+      const hM = flowMachines.find(x => x.name === hSrv);
+      const hNGpus = ((hM && hM.detected) || {}).gpu_names || [];
+      const hGi = hAlloc && hAlloc.gpus && hAlloc.gpus.length
+        ? parseInt((hAlloc.gpus[0].match(/\d+/) || [0])[0], 10)
+        : (hNGpus.length ? 0 : "RAM");
+      window._hostSimTimer = setInterval(() => {
+        const seen = Date.now() - (flowModelLastSeen[hMid] || 0);
+        if (seen > 3000 || !$("#tab-visualizer")?.classList.contains("active")) {
+          clearInterval(window._hostSimTimer);
+          window._hostSimTimer = null;
+          return;
+        }
+        flowMarkActivity(hSrv, hGi, hMid);
+        requestFlowRender();
+      }, 400);
+    }
+    requestFlowRender();
+  }
+}
+
+function handleSchedEvent(ev) {
+  // hidden/inactive tab: drop the event entirely — sched floods are the
+  // heaviest stream (thousands of lines per load) and nothing is visible
+  if (document.hidden || !$("#tab-visualizer")?.classList.contains("active")) return;
+  // keep a rolling buffer of recent per-tensor backend assignments
+  flowSchedEvents.push(ev);
+  if (flowSchedEvents.length > 200) flowSchedEvents.shift();
+  // sched lines arrive at thousands/sec during loads — cap processing so
+  // the render loop can't be starved (memory leak fuel: every event bumps
+  // activity timestamps, forcing the SVG diff to always differ)
+  const t = Date.now();
+  if (t - (handleSchedEvent._last || 0) < 250) return;
+  handleSchedEvent._last = t;
+  const backend = (ev.backend || "").toLowerCase();
+  const now = Date.now();
+  // Sched lines carry NO model id, so attribution decides which model's
+  // edges light up. Policy:
+  //   1. A model still streaming (upstream chunk < SERVING_WINDOW old)
+  //      owns the sched — tokens flowing = graph is computing.
+  //   2. Nothing streaming: single loaded model -> it owns the sched
+  //      (LOAD-time events must light edges too).
+  //   3. Multiple loaded, none streaming: most-recently-loaded model.
+  const freshest = flowFreshestModelId();
+  let owner = freshest;
+  let targets;
+  if (owner) {
+    targets = flowModelIdServers[owner] || flowLastServers;
+  } else if (flowLoadedModels.length === 1) {
+    owner = flowLoadedModels[0];
+    targets = flowModelIdServers[owner] || flowLastServers;
+  } else if (flowLoadedModels.length > 1) {
+    owner = flowNewestLoadedId();
+    targets = flowModelIdServers[owner] || flowLastServers;
+  } else {
+    targets = flowLastServers && flowLastServers.length ? flowLastServers : null;
+  }
+  if (!targets) return;
+  // Exact RPC<N> -> {machine, resource} map from the backend (the same
+  // numbering the generated scripts count devices with). Fetched on
+  // visualizer init; falls back to the old modulo guess only if absent.
+  if (!flowRpcMaps) return;
+  const mapFor = flowRpcMaps[owner] || (owner && owner.indexOf("--") > 0
+    ? (flowRpcMaps[owner.split("--")[0]] || {}).maps
+    : null) || null;
+  const variantLabel = owner && owner.indexOf("--") > 0 ? owner.split("--")[1] : "";
+  const rpcMap = mapFor && mapFor.maps
+    ? (mapFor.maps[variantLabel] || mapFor.maps[""] || {})
+    : (mapFor || {});
+  if (backend.startsWith("rpc")) {
+    // Exact resolution: RPC<N> -> machine + resource (GPU index or RAM).
+    // No modulo guessing — an unknown id simply doesn't light anything.
+    const entry = rpcMap[backend.toUpperCase()];
+    if (entry && entry.machine) {
+      const gi = entry.resource === "RAM"
+        ? "RAM"
+        : parseInt((entry.resource.match(/\d+/) || [0])[0], 10);
+      flowMarkActivity(entry.machine, gi, owner);
+      requestFlowRender();
+      return;
+    }
+    // no map entry for this token: don't guess, don't light
+    return;
+  }
+  if (backend.startsWith("cuda") || backend.startsWith("rocm") || backend.startsWith("metal")) {
+    const gi = parseInt((backend.match(/\d+/) || [0])[0], 10);
+    // CUDA/ROCm/Metal lives on the host (first server) of the model
+    const host = targets[0];
+    const m = flowMachines.find(x => x.name === host);
+    const nGpus = ((m && m.detected) || {}).gpu_names || [];
+    if (nGpus.length) {
+      flowMarkActivity(host, Math.min(gi, nGpus.length - 1), owner);
+    }
+  } else if (backend === "cpu") {
+    // A CPU-backend node runs only where its graph split lives. With a
+    // known owner's rpc_map, RAM devices it names own the CPU work;
+    // without one, attribute to the host only (never broadcast to all).
+    const ramMachines = new Set(
+      Object.values(rpcMap || {})
+        .filter(e => e && e.resource === "RAM")
+        .map(e => e.machine));
+    if (ramMachines.size) {
+      for (const name of ramMachines) flowMarkActivity(name, "RAM", owner);
+    } else if (targets.length) {
+      flowMarkActivity(targets[0], "RAM", owner);
+    }
+  }
+  requestFlowRender();
+}
+
+// Coalesce render requests: WS event floods (sched/upstream) each used to
+// call renderFlowDiagram() directly — thousands of full innerHTML rebuilds
+// per load. RAF batches them to at most one draw per frame.
+let flowRenderPending = false;
+let flowLastSvg = null; // last rendered SVG string (skip identical rebuilds)
+function requestFlowRender() {
+  if (!window._flowWavesStarted) {
+    window._flowWavesStarted = true;
+    startFlowWaves();
+  }
+  if (flowRenderPending) return;
+  flowRenderPending = true;
+  requestAnimationFrame(() => {
+    flowRenderPending = false;
+    renderFlowDiagram();
+  });
+}
+// waves start lazily on first render (see requestFlowRender)
+
+/* Packet particles: glowing dots riding active edges. RAF loop walks
+   each active <line> with SVG geometry + spawns SVG circles that fade. */
+let flowPacketRAF = 0;
+/* Unified comet simulation: bright dots flowing along the chain rails.
+   Per leg: 4 comets at varying speeds, staggered, positioned via getPointAtLength on the
+   leg's measurer polyline — always exactly on the path. */
+let flowCometsRAF = 0;
+function startFlowComets() {
+  cancelAnimationFrame(flowCometsRAF);
+  const tick = (t) => {
+    flowCometsRAF = requestAnimationFrame(tick);
+    if (document.hidden || !$("#tab-visualizer")?.classList.contains("active")) return;
+    const liveVp = document.getElementById("flow-viewport");
+    if (!liveVp) return;
+    // every leg: independent comets, staggered, simple and stable.
+    // no cross-leg chaining — each rail owns its own dots.
+    // 4 comets per leg at varying speeds (read from data-speed so each dot
+    // keeps its own pace across re-renders).
+    const tNow = t / 1000;
+    for (const cm of [...liveVp.querySelectorAll("line.flow-chain-comet")]) {
+      const pathEl = [...liveVp.querySelectorAll(".flow-chain-path")].find(
+        p => p.getAttribute("data-flow-id") === cm.dataset.legId);
+      if (!pathEl || !pathEl.getTotalLength) continue;
+      const len = pathEl.getTotalLength();
+      if (!len || !isFinite(len) || len <= 0) continue;
+      const slot = parseFloat(cm.dataset.slot || "0");
+      const speed = parseFloat(cm.dataset.speed || "0.35");
+      const prog = ((tNow * speed + slot * 0.25) % 1);
+      const head = prog * len;
+      const tail = Math.max(0, head - 10);
+      const a = pathEl.getPointAtLength(tail);
+      const b = pathEl.getPointAtLength(head);
+      cm.setAttribute("x1", a.x); cm.setAttribute("y1", a.y);
+      cm.setAttribute("x2", b.x); cm.setAttribute("y2", b.y);
+      const edgeFade = Math.min(1, Math.min(prog, 1 - prog) * 5);
+      cm.setAttribute("opacity", (0.95 * edgeFade).toFixed(2));
+    }
+  };
+  flowCometsRAF = requestAnimationFrame(tick);
+}
+
+/* PS3-XMB-style flowing ribbon waves: layered translucent sine bands
+   drifting slowly behind the graph. Interval-driven; pauses when tab hidden.
+   Shared renderer: the visualizer's #flow-waves canvas AND the global
+   #bg-waves canvas (fixed behind every page) both use it. */
+let flowWavesRAF = 0;
+let bgWavesRAF = 0;
+function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
+  const cv = document.getElementById(canvasId);
+  if (!cv || cv._wavesStarted) return cv ? null : null;
+  const ctx = cv.getContext("2d", { alpha: true, desynchronized: true });
+  if (!ctx) return null;
+  cv._wavesStarted = true;
+  let W = 0, H = 0;
+  let ratio = 1;
+  const resize = () => {
+    const r = cv.getBoundingClientRect();
+    // Cap the backing-store scale: 2x/3x displays otherwise pay 4-9x the
+    // fill cost for a backdrop that is intentionally soft.
+    ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = cv.width = Math.max(1, Math.round(r.width * ratio));
+    H = cv.height = Math.max(1, Math.round(r.height * ratio));
+  };
+  resize();
+  window.addEventListener("resize", resize);
+  if (requireVisualizerTab) window.addEventListener("resize", () => requestFlowRender());
+  const rootEl = document.documentElement;
+  const readRibbon = () => {
+    const rs = getComputedStyle(rootEl);
+    return (rs.getPropertyValue("--ribbon").trim()
+      || rs.getPropertyValue("--accent").trim() || "#7aa2ff");
+  };
+  let accent = readRibbon();
+  let lastTheme = rootEl.getAttribute("data-theme");
+  let waveFrame = 0;
+  // ribbon FX: glow (alpha multiplier) + vivid (saturation multiplier),
+  // tunable per theme via --ribbon-glow / --ribbon-sat
+  const readFx = () => {
+    const rs = getComputedStyle(rootEl);
+    const num = (v, d) => {
+      const f = parseFloat(v);
+      return Number.isFinite(f) ? Math.min(2.5, Math.max(0, f)) : d;
+    };
+    return {
+      glow: num(rs.getPropertyValue("--ribbon-glow"), 1),
+      sat: num(rs.getPropertyValue("--ribbon-sat"), 1),
+      alpha: num(rs.getPropertyValue("--ribbon-alpha"), 1),
+    };
+  };
+  let ribbonFx = readFx();
+  const start = performance.now();
+  // 4 ribbon layers, each an independent phase/speed/opacity — organic
+  // overlap like the XMB background
+  const bands = [
+    { amp: 40, speed: 0.00014, phase: 0.9, width: 1.8, alpha: 0.12, yOff: 0.08 },
+    { amp: 52, speed: 0.00011, phase: 2.4, width: 1.4, alpha: 0.10, yOff: 0.18 },
+    { amp: 46, speed: 0.00016, phase: 0.0, width: 2.2, alpha: 0.16, yOff: 0.30 },
+    { amp: 62, speed: 0.00012, phase: 1.7, width: 1.6, alpha: 0.11, yOff: 0.44 },
+    { amp: 62, speed: 0.00020, phase: 3.1, width: 1.2, alpha: 0.08, yOff: 0.58 },
+    { amp: 38, speed: 0.00024, phase: 4.6, width: 3.0, alpha: 0.13, yOff: 0.72 },
+    { amp: 55, speed: 0.00010, phase: 5.9, width: 1.0, alpha: 0.07, yOff: 0.50 },
+    { amp: 50, speed: 0.00013, phase: 4.1, width: 1.6, alpha: 0.11, yOff: 0.84 },
+    { amp: 42, speed: 0.00018, phase: 2.8, width: 2.0, alpha: 0.12, yOff: 0.93 },
+  ];
+  const tick = (t) => {
+    if (document.hidden) return;
+    if (requireVisualizerTab && !$("#tab-visualizer")?.classList.contains("active")) return;
+    // theme switch = new ribbon color: re-read when data-theme changes.
+    // Custom-theme color dragging never changes data-theme, so also
+    // re-check the computed value every 15th frame (cheap, catches drags).
+    const th = rootEl.getAttribute("data-theme");
+    if (th !== lastTheme) { lastTheme = th; accent = readRibbon(); ribbonFx = readFx(); }
+    else if (++waveFrame % 15 === 0) {
+      const rb = readRibbon(); if (rb !== accent) accent = rb;
+      const fx = readFx();
+      if (fx.glow !== ribbonFx.glow || fx.sat !== ribbonFx.sat ||
+          fx.alpha !== ribbonFx.alpha) ribbonFx = fx;
+    }
+    // self-heal size: the tab starts hidden, so the first measure was 0x0
+    const r = cv.getBoundingClientRect();
+    if (Math.round(r.width * devicePixelRatio) !== W || Math.round(r.height * devicePixelRatio) !== H) resize();
+    ctx.clearRect(0, 0, W, H);
+    const time = t - start;
+    ctx.save();
+    ctx.scale(ratio, ratio);
+    const w = W / ratio, h = H / ratio;
+    // Bound path segments so a wide window does not multiply the CPU cost.
+    const step = Math.max(12, Math.ceil(w / 220));
+    for (const b of bands) {
+      const path = () => {
+        ctx.beginPath();
+        const yBase = h * b.yOff;
+        for (let x = -20; x <= w + 20; x += step) {
+          const y = yBase
+            + Math.sin(x * 0.006 + time * b.speed * 2 + b.phase) * b.amp
+            + Math.sin(x * 0.0021 - time * b.speed * 1.4 + b.phase * 2) * b.amp * 0.45;
+          if (x <= 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+      };
+      const ribbonColor = vividColor(accent, ribbonFx.sat);
+      // FX (halo + breathing) ONLY when the theme actually tunes glow/sat —
+      // defaults render exactly like the original plain ribbons
+      const fxOn = (ribbonFx.glow !== 1 || ribbonFx.sat !== 1);
+      // same glow fade in/out as the llama-swap core (flow-core-pulse):
+      // each band breathes on the same 2.4s rhythm, staggered by phase
+      const breathe = (!fxOn || ribbonFx.glow === 0)
+        ? 1 : (0.7 + 0.3 * Math.sin(time * (2 * Math.PI / 2400) + b.phase));
+      // glow 0 = halo off but core stays full plain brightness
+      const glowBoost = ribbonFx.glow === 0 ? 1 : (0.75 + 0.25 * ribbonFx.glow);
+      // Opacity control: 1 = original ribbon, >1 ramps aggressively so
+      // the high end actually becomes opaque instead of barely shifting.
+      const alphaMult = ribbonFx.alpha <= 1
+        ? ribbonFx.alpha : 1 + (ribbonFx.alpha - 1) * 10;
+      const baseAlpha = Math.min(
+        1, b.alpha * alphaScale * alphaMult *
+        (fxOn ? glowBoost * breathe : 1));
+      // pass 1 — glow fade: nested soft shells (wide→narrow, faint→less
+      // faint) so the halo FADES out instead of ending in a hard edge.
+      // No shadowBlur (it tanks the frame rate); layered round strokes
+      // approximate the same blurred falloff, like the visualizer halos.
+      if (fxOn && ribbonFx.glow > 0.02) {
+        const shells = [[7, 0.10], [4.5, 0.20], [2.5, 0.32]];
+        for (const [wm, am] of shells) {
+          path();
+          ctx.strokeStyle = ribbonColor;
+          ctx.shadowBlur = 0;
+          ctx.globalAlpha = Math.min(0.5, baseAlpha * am * ribbonFx.glow * breathe);
+          ctx.lineWidth = b.width * wm;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        }
+      }
+      // pass 2 — crisp core line
+      path();
+      ctx.shadowBlur = 0;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = ribbonColor;
+      ctx.globalAlpha = baseAlpha;
+      ctx.lineWidth = b.width;
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  // requestAnimationFrame instead of setInterval: no queued callbacks and
+  // the browser can naturally slow us down on a loaded machine. Ambient
+  // background ribbons run at 30fps; the visualizer stays at 60fps.
+  const minInterval = requireVisualizerTab ? 1000 / 60 : 1000 / 30;
+  let last = 0;
+  let raf = 0;
+  const frame = (t) => {
+    if (!cv._wavesStarted) { raf = 0; return; }
+    raf = requestAnimationFrame(frame);
+    if (t - last < minInterval) return;
+    last = t;
+    tick(t);
+  };
+  cv._wavesStop = () => {
+    cv._wavesStarted = false;
+    cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  raf = requestAnimationFrame(frame);
+  return raf;
+}
+function startFlowWaves() {
+  if (!flowWavesRAF) flowWavesRAF = startWaveRenderer("flow-waves", 1, true);
+}
+/* master ribbons toggle — independent of theme: kills the paint loops
+   entirely when off (not just hidden) */
+// Extend this list when adding new backdrop styles.
+const RIBBON_MODES = [
+  { id: "ribbons", name: "Ribbons" },
+  { id: "starfield", name: "Starfield" },
+  { id: "network", name: "Point Map" },
+  { id: "topography", name: "Topography" },
+  { id: "dotmatrix", name: "Dot Matrix" },
+  { id: "hexmesh", name: "Hex Mesh" },
+  { id: "floatinghex", name: "Floating Shapes" },
+  { id: "voronoi", name: "Voronoi" },
+  { id: "circuit", name: "Circuit Board" },
+  { id: "none", name: "None" },
+];
+function currentRibbonMode() {
+  let mode = localStorage.getItem("ui-ribbons-mode");
+  if (!mode) mode = localStorage.getItem("ui-ribbons") === "0" ? "none" : "ribbons";
+  return RIBBON_MODES.some(m => m.id === mode) ? mode : "ribbons";
+}
+function paintRibbonMode() {
+  const sel = $("#set-ribbons-mode");
+  if (!sel) return;
+  if (!sel.options.length) {
+    sel.innerHTML = RIBBON_MODES.map(m =>
+      `<option value="${m.id}">${escHtml(m.name)}</option>`).join("");
+  }
+  sel.value = currentRibbonMode();
+  const cb = $("#set-ribbons");
+  if (cb) cb.checked = currentRibbonMode() !== "none";
+}
+function stopBackground() {
+  cancelAnimationFrame(bgWavesRAF);
+  bgWavesRAF = 0;
+  const cv = document.getElementById("bg-waves");
+  if (!cv) return;
+  cv._wavesStarted = false;
+  if (cv._wavesStop) cv._wavesStop();
+}
+
+function vividColor(hex, sat) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec((hex || "").trim());
+  if (!m || sat === 1) return hex;
+  let r = parseInt(m[1].substr(0, 2), 16) / 255,
+      g = parseInt(m[1].substr(2, 2), 16) / 255,
+      b = parseInt(m[1].substr(4, 2), 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  let h = 0, s = 0; const l = (mx + mn) / 2;
+  if (mx !== mn) {
+    const d = mx - mn;
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+  s = Math.min(1, s * sat);
+  const hue2rgb = (p, q, t) => {
+    if (t < 0) t += 1; if (t > 1) t -= 1;
+    if (t < 1/6) return p + (q - p) * 6 * t;
+    if (t < 1/2) return q;
+    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+    return p;
+}
+  let rr, gg, bb;
+  if (s === 0) { rr = gg = bb = l; }
+  else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    rr = hue2rgb(p, q, h + 1/3); gg = hue2rgb(p, q, h); bb = hue2rgb(p, q, h - 1/3);
+  }
+  return `rgb(${Math.round(rr*255)},${Math.round(gg*255)},${Math.round(bb*255)})`;
+}
+
+function _clipPoly(poly, nx, ny, c) {
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const fa = nx * a[0] + ny * a[1] - c;
+    const fb = nx * b[0] + ny * b[1] - c;
+    if (fa <= 0) out.push(a);
+    if ((fa <= 0) !== (fb <= 0)) {
+      const t = fa / (fa - fb);
+      out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+    }
+  }
+  return out;
+}
+
+function _graphEdge(edges, map, adj, a, b) {
+  if (!a || !b) return;
+  const ka = `${Math.round(a[0] * 2)},${Math.round(a[1] * 2)}`;
+  const kb = `${Math.round(b[0] * 2)},${Math.round(b[1] * 2)}`;
+  if (ka === kb) return;
+  const key = ka < kb ? ka + "|" + kb : kb + "|" + ka;
+  if (map.has(key)) return;
+  const edge = { a, b, ka, kb, len: Math.hypot(b[0] - a[0], b[1] - a[1]) };
+  map.set(key, edge);
+  edges.push(edge);
+}
+
+function buildVoronoiGraph(w, h) {
+  const pad = 50;
+  const n = Math.max(50, Math.min(220, Math.round(w * h / 8000)));
+  const sites = Array.from({ length: n }, () => ({
+    x: 30 + Math.random() * (w - 60),
+    y: 30 + Math.random() * (h - 60),
+  }));
+  const edges = [], map = new Map();
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i];
+    let poly = [[-pad, -pad], [w + pad, -pad], [w + pad, h + pad], [-pad, h + pad]];
+    for (let j = 0; j < sites.length && poly.length >= 3; j++) {
+      if (i === j) continue;
+      const t = sites[j];
+      const dx = t.x - s.x, dy = t.y - s.y;
+      if (!dx && !dy) continue;
+      poly = _clipPoly(poly, dx, dy,
+        dx * (s.x + t.x) / 2 + dy * (s.y + t.y) / 2);
+    }
+    for (let k = 0; k < poly.length; k++) {
+      _graphEdge(edges, map, null, poly[k], poly[(k + 1) % poly.length]);
+    }
+  }
+  const adj = new Map();
+  edges.forEach((e, i) => {
+    for (const key of [e.ka, e.kb]) {
+      const list = adj.get(key) || [];
+      list.push(i);
+      adj.set(key, list);
+    }
+  });
+  return { edges, adj };
+}
+
+function buildCircuitGraph(w, h) {
+  const sx = 70, sy = 54;
+  const cols = Math.max(2, Math.ceil(w / sx)), rows = Math.max(2, Math.ceil(h / sy));
+  const nodes = [], nodeAt = new Map();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const key = `${r},${c}`;
+      const p = [c * sx + 35, r * sy + 27];
+      nodeAt.set(key, p);
+      nodes.push(p);
+    }
+  }
+  const edges = [], map = new Map();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = nodeAt.get(`${r},${c}`);
+      if (c + 1 < cols && Math.random() < 0.58) {
+        _graphEdge(edges, map, null, a, nodeAt.get(`${r},${c + 1}`));
+      }
+      if (r + 1 < rows && Math.random() < 0.58) {
+        _graphEdge(edges, map, null, a, nodeAt.get(`${r + 1},${c}`));
+      }
+    }
+  }
+  const adj = new Map();
+  edges.forEach((e, i) => {
+    for (const key of [e.ka, e.kb]) {
+      const list = adj.get(key) || [];
+      list.push(i);
+      adj.set(key, list);
+    }
+  });
+  return { edges, adj, nodes };
+}
+
+function _pickLight(graph, avoid) {
+  if (!graph || !graph.edges.length) return null;
+  let fallback = null, bestD = -1;
+  for (let tries = 0; tries < 32; tries++) {
+    const e = graph.edges[Math.floor(Math.random() * graph.edges.length)];
+    const flip = Math.random() < 0.5;
+    const fromKey = flip ? e.kb : e.ka;
+    const from = e.ka === fromKey ? e.a : e.b;
+    const cand = {
+      edge: e, fromKey, toKey: flip ? e.ka : e.kb,
+      pos: 0, speed: 15 + Math.random() * 30, wait: Math.random() * 2,
+      trail: [], state: "moving", fade: 1,
+    };
+    if (!avoid) return cand;
+    const d = Math.hypot(from[0] - avoid.x, from[1] - avoid.y);
+    if (d >= (avoid.min || 0)) return cand;
+    if (d > bestD) { bestD = d; fallback = cand; }
+  }
+  return fallback;
+}
+
+function _advanceLight(light, graph, h, dt) {
+  if (!light) return;
+  if (light.state === "waiting") {
+    light.wait -= dt;
+    if (light.wait <= 0) {
+      const fresh = _pickLight(graph, light.avoid);
+      if (fresh) {
+        Object.assign(light, fresh);
+        light.wait = 0;
+        light.fade = 0;
+        light.trail = [];
+      }
+    }
+    return;
+  }
+  if (light.wait > 0) { light.wait -= dt; return; }
+  light.pos += light.speed * dt;
+  light.fade = Math.min(1, (light.fade ?? 1) + dt / 0.35);
+  for (let guard = 0; guard < 24; guard++) {
+    const e = light.edge, vertex = light.toKey;
+    const vy = e.ka === vertex ? e.a[1] : e.b[1];
+    const pool = (graph.adj.get(vertex) || [])
+      .filter(i => graph.edges[i] !== e);
+    const dead = !pool.length;
+    const remaining = e.len - light.pos;
+    if (dead) {
+      if (remaining > 0) {
+        // Fade exactly over the last stretch so the light is already gone
+        // when it reaches the dead end — no visible pop at the endpoint.
+        const fadeDist = Math.max(1, light.speed * 0.55);
+        light.fade = Math.min(light.fade, remaining / fadeDist);
+      } else {
+        light.pos = e.len;
+        light.fade = 0;
+        light.state = "waiting";
+        light.wait = 0.25 + Math.random() * 0.75;
+        light.trail = [];
+        const end = e.ka === light.toKey ? e.a : e.b;
+        light.avoid = {
+          x: end[0], y: end[1],
+          min: Math.max(140, Math.min(280, h * 0.35)),
+        };
+      }
+      return;
+    }
+    if (remaining > 1e-6) return;
+    const ne = graph.edges[pool[Math.floor(Math.random() * pool.length)]];
+    const vxp = e.ka === vertex ? e.a[0] : e.b[0];
+    if (Array.isArray(light.trail)) {
+      light.trail.push([vxp, vy]);
+      if (light.trail.length > 140) light.trail.shift();
+    }
+    light.pos -= e.len;
+    light.edge = ne;
+    light.fromKey = vertex;
+    light.toKey = ne.ka === vertex ? ne.kb : ne.ka;
+  }
+}
+
+function floatShape(kind) {
+  const V = [], E = [], F = [];
+  const add = (x, y, z) => { V.push([x, y, z]); return V.length - 1; };
+  const edge = (a, b) => E.push([a, b]);
+  const loop = (arr) => arr.forEach((a, i) => edge(a, arr[(i + 1) % arr.length]));
+  if (kind === "box") {
+    const v = [
+      [-0.85, -0.85, -0.85], [0.85, -0.85, -0.85],
+      [0.85, 0.85, -0.85], [-0.85, 0.85, -0.85],
+      [-0.85, -0.85, 0.85], [0.85, -0.85, 0.85],
+      [0.85, 0.85, 0.85], [-0.85, 0.85, 0.85],
+    ].map(([x, y, z]) => add(x, y, z));
+    loop([v[0], v[1], v[2], v[3]]);
+    loop([v[4], v[5], v[6], v[7]]);
+    for (let i = 0; i < 4; i++) edge(v[i], v[i + 4]);
+    F.push([v[0], v[1], v[2], v[3]], [v[4], v[5], v[6], v[7]],
+      [v[0], v[1], v[5], v[4]], [v[1], v[2], v[6], v[5]],
+      [v[2], v[3], v[7], v[6]], [v[3], v[0], v[4], v[7]]);
+  } else if (kind === "pyramid") {
+    const base = [[-0.9, 0.7, -0.9], [0.9, 0.7, -0.9],
+      [0.9, 0.7, 0.9], [-0.9, 0.7, 0.9]].map(([x, y, z]) => add(x, y, z));
+    const apex = add(0, -1.2, 0);
+    loop(base);
+    for (const b of base) edge(b, apex);
+    F.push(base.slice().reverse(), ...base.map((b, i) => [b, base[(i + 1) % 4], apex]));
+  } else if (kind === "tetra") {
+    const v = [[0.9, 0.9, 0.9], [-0.9, -0.9, 0.9],
+      [-0.9, 0.9, -0.9], [0.9, -0.9, -0.9]].map(([x, y, z]) => add(x, y, z));
+    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) edge(v[i], v[j]);
+    F.push([v[0], v[1], v[2]], [v[0], v[1], v[3]],
+      [v[0], v[2], v[3]], [v[1], v[2], v[3]]);
+  } else if (kind === "octa") {
+    const v = [[0.95, 0, 0], [-0.95, 0, 0], [0, 0.95, 0],
+      [0, -0.95, 0], [0, 0, 0.95], [0, 0, -0.95]].map(([x, y, z]) => add(x, y, z));
+    for (let i = 0; i < 6; i++) for (let j = i + 1; j < 6; j++) {
+      if ((i >> 1) === (j >> 1)) continue;
+      edge(v[i], v[j]);
+    }
+    F.push([v[0], v[2], v[4]], [v[0], v[2], v[5]], [v[0], v[3], v[4]],
+      [v[0], v[3], v[5]], [v[1], v[2], v[4]], [v[1], v[2], v[5]],
+      [v[1], v[3], v[4]], [v[1], v[3], v[5]]);
+  } else if (kind === "sphere") {
+    const rows = 6, cols = 9, grid = [];
+    for (let i = 0; i <= rows; i++) {
+      const lat = -Math.PI / 2 + Math.PI * i / rows;
+      grid[i] = [];
+      for (let j = 0; j < cols; j++) {
+        const lon = 2 * Math.PI * j / cols;
+        grid[i][j] = add(Math.cos(lat) * Math.cos(lon),
+          Math.sin(lat), Math.cos(lat) * Math.sin(lon));
+      }
+    }
+    for (let i = 0; i <= rows; i++) loop(grid[i]);
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      edge(grid[i][j], grid[i + 1][j]);
+    }
+  } else if (kind === "torus") {
+    const rows = 8, cols = 10, grid = [];
+    for (let i = 0; i < rows; i++) {
+      const u = 2 * Math.PI * i / rows;
+      grid[i] = [];
+      for (let j = 0; j < cols; j++) {
+        const v = 2 * Math.PI * j / cols;
+        const rr = 1 + 0.38 * Math.cos(v);
+        grid[i][j] = add(rr * Math.cos(u), 0.38 * Math.sin(v), rr * Math.sin(u));
+      }
+    }
+    for (let i = 0; i < rows; i++) loop(grid[i]);
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+      edge(grid[i][j], grid[(i + 1) % rows][j]);
+    }
+  } else if (kind === "cylinder") {
+    const n = 12, top = [], bot = [];
+    for (let j = 0; j < n; j++) {
+      const a = 2 * Math.PI * j / n;
+      top.push(add(0.8 * Math.cos(a), -0.9, 0.8 * Math.sin(a)));
+      bot.push(add(0.8 * Math.cos(a), 0.9, 0.8 * Math.sin(a)));
+    }
+    loop(top); loop(bot);
+    for (let j = 0; j < n; j++) {
+      edge(top[j], bot[j]);
+      F.push([top[j], top[(j + 1) % n], bot[(j + 1) % n], bot[j]]);
+    }
+    F.push(top.slice(), bot.slice().reverse());
+  } else {
+    const n = 12, base = [];
+    for (let j = 0; j < n; j++) {
+      const a = 2 * Math.PI * j / n;
+      base.push(add(0.85 * Math.cos(a), 0.85, 0.85 * Math.sin(a)));
+    }
+    const apex = add(0, -1.2, 0);
+    loop(base);
+    for (let j = 0; j < n; j++) {
+      edge(base[j], apex);
+      F.push([base[j], base[(j + 1) % n], apex]);
+    }
+    F.push(base.slice().reverse());
+  }
+  return { v: V, e: E, f: F };
+}
+
+function updateMeshCells(cells, tt, t, dt, max = 25) {
+  const active = [];
+  for (const c of cells) {
+    const s = Math.sin(tt * c.sp + c.ph);
+    const inten = (s - c.thr) / (1 - c.thr);
+    if (inten > 0) active.push([inten, c]);
+  }
+  active.sort((a, b) => b[0] - a[0]);
+  let chosen = 0;
+  for (const c of cells) {
+    if (c.target === 1) {
+      if (t >= c.until) c.target = 0;
+      else chosen++;
+    }
+  }
+  for (const [, c] of active) {
+    if (chosen >= max) break;
+    if (c.target === 1 || c.level > 0.01) continue;
+    c.target = 1;
+    c.until = t + 8000 + Math.random() * 9000;
+    chosen++;
+  }
+  const ease = 1 - Math.exp(-dt / 9000);
+  for (const c of cells) c.level += (c.target - c.level) * ease;
+}
+
+function startParticleBackdrop(mode) {
+  const cv = document.getElementById("bg-waves");
+  if (!cv) return 0;
+  const ctx = cv.getContext("2d", { alpha: true, desynchronized: true });
+  if (!ctx) return 0;
+  cv._wavesStarted = true;
+  const root = document.documentElement;
+  let W = 0, H = 0, ratio = 1, raf = 0, last = 0;
+  let colorA = "#7aa2ff", colorB = "#7aa2ff", lastTheme = null, frameNo = 0;
+  let fx = { glow: 1, sat: 1, alpha: 1 };
+  let parts = [];
+  let hexes = [];
+  let floaters = [];
+  let falls = [];
+  let graph = null, lights = [];
+  const num = (v, d) => {
+    const f = parseFloat(v);
+    return Number.isFinite(f) ? Math.min(2.5, Math.max(0, f)) : d;
+  };
+  const readLook = () => {
+    const cs = getComputedStyle(root);
+    fx = {
+      glow: num(cs.getPropertyValue("--ribbon-glow"), 1),
+      sat: num(cs.getPropertyValue("--ribbon-sat"), 1),
+      alpha: num(cs.getPropertyValue("--ribbon-alpha"), 1),
+    };
+    colorA = vividColor(cs.getPropertyValue("--ribbon").trim() || "#7aa2ff", fx.sat);
+    colorB = vividColor(cs.getPropertyValue("--accent").trim() || colorA, fx.sat);
+  };
+  readLook();
+  const rgba = (color, a) => {
+    const m = /^\s*#([0-9a-fA-F]{6})\s*$/.exec(color || "");
+    if (m) {
+      const n = parseInt(m[1], 16);
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    }
+    const r = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(color || "");
+    if (r) return `rgba(${r[1]},${r[2]},${r[3]},${a})`;
+    return `rgba(122,162,255,${a})`;
+  };
+  const resize = () => {
+    const r = cv.getBoundingClientRect();
+    ratio = Math.min(window.devicePixelRatio || 1, 1.25);
+    W = cv.width = Math.max(1, Math.round(r.width * ratio));
+    H = cv.height = Math.max(1, Math.round(r.height * ratio));
+    const w = W / ratio, h = H / ratio;
+    if (mode === "starfield") {
+      const n = Math.max(60, Math.min(220, Math.round(w * h / 14000)));
+      parts = Array.from({ length: n }, () => {
+        const ang = Math.random() * Math.PI * 2;
+        const sp = 0.06 + Math.random() * 0.16;
+        return {
+          x: Math.random() * w, y: Math.random() * h,
+          r: 0.5 + Math.random() * 1.2,
+          vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp,
+          tw: 0.5 + Math.random() * 2, ph: Math.random() * Math.PI * 2,
+        };
+      });
+    } else if (mode === "network") {
+      // floating vector points; each connects to its 5 nearest neighbours
+      const n = Math.max(30, Math.min(64, Math.round(w * h / 28000)));
+      parts = Array.from({ length: n }, () => ({
+        x: Math.random() * w, y: Math.random() * h,
+        r: 1.2 + Math.random() * 1.4,
+        vx: (Math.random() - 0.5) * 0.10,
+        vy: (Math.random() - 0.5) * 0.10,
+        ph: Math.random() * Math.PI * 2,
+      }));
+    } else if (mode === "dotmatrix") {
+      const step = Math.max(18, Math.min(30, Math.round(Math.min(w, h) / 38)));
+      parts = [];
+      for (let y = step / 2; y < h; y += step) {
+        for (let x = step / 2; x < w; x += step) {
+          parts.push({
+            x, y, base: 1.1 + Math.random() * 0.8,
+            ph: Math.random() * Math.PI * 2,
+            sp: 0.22 + Math.random() * 0.55,
+            thr: 0.48 + Math.random() * 0.32,
+          });
+        }
+      }
+      falls = [];
+      for (let x = step / 2; x < w; x += step) {
+        falls.push({
+          x, y: Math.random() * h,
+          speed: 0.7 + Math.random() * 1.1,
+          wait: Math.floor(Math.random() * 120),
+          len: 4 + Math.floor(Math.random() * 5),
+        });
+      }
+    } else if (mode === "voronoi" || mode === "circuit") {
+      graph = mode === "voronoi" ? buildVoronoiGraph(w, h) : buildCircuitGraph(w, h);
+      lights = Array.from({ length: mode === "circuit" ? 28 : 24 },
+        () => _pickLight(graph)).filter(Boolean);
+    } else if (mode === "hexmesh") {
+      const R = Math.max(20, Math.min(34, Math.round(Math.min(w, h) / 28)));
+      const dx = Math.sqrt(3) * R, dy = 1.5 * R;
+      hexes = [];
+      for (let row = 0, y = -R; y < h + R; row++, y += dy) {
+        const off = (row % 2) ? dx / 2 : 0;
+        for (let x = -dx; x < w + dx; x += dx) {
+          const cx = x + off;
+          const pts = [];
+          for (let k = 0; k < 6; k++) {
+            const ang = Math.PI / 180 * (60 * k - 30);
+            pts.push([cx + R * Math.cos(ang), y + R * Math.sin(ang)]);
+          }
+          hexes.push({
+            cx, cy: y, pts,
+            ph: Math.random() * Math.PI * 2,
+            sp: 0.03 + Math.random() * 0.05,
+            thr: 0.45 + Math.random() * 0.30,
+            level: 0, target: 0, until: 0,
+          });
+        }
+      }
+    } else if (mode === "floatinghex") {
+      const n = Math.max(14, Math.min(26, Math.round(w * h / 65000)));
+      const kinds = ["box", "pyramid", "tetra", "octa",
+        "sphere", "torus", "cylinder", "cone"];
+      floaters = Array.from({ length: n }, () => {
+        const kind = kinds[Math.floor(Math.random() * kinds.length)];
+        return {
+          x: Math.random() * w, y: Math.random() * h,
+          R: 18 + Math.random() * 44,
+          vx: (Math.random() - 0.5) * 10,
+          vy: (Math.random() - 0.5) * 10,
+          rx: Math.random() * Math.PI * 2,
+          ry: Math.random() * Math.PI * 2,
+          rz: Math.random() * Math.PI * 2,
+          vrx: (Math.random() - 0.5) * 0.16,
+          vry: (Math.random() - 0.5) * 0.16,
+          vrz: (Math.random() - 0.5) * 0.12,
+          ph: Math.random() * Math.PI * 2,
+          sp: 0.12 + Math.random() * 0.18,
+          off: 0.06 + Math.random() * 0.06,
+          offAng: Math.random() * Math.PI * 2,
+          alt: Math.random() < 0.35,
+          geo: floatShape(kind),
+        };
+      });
+    }
+  };
+  resize();
+  window.addEventListener("resize", resize);
+  const draw = (t) => {
+    if (root.getAttribute("data-theme") !== lastTheme || ++frameNo % 15 === 0) {
+      lastTheme = root.getAttribute("data-theme");
+      readLook();
+    }
+    const alphaMult = fx.alpha <= 1 ? fx.alpha : 1 + (fx.alpha - 1) * 10;
+    const glowBoost = fx.glow === 0 ? 1 : 0.75 + 0.25 * fx.glow;
+    const glowScale = fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1;
+    const w = W / ratio, h = H / ratio;
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    ctx.scale(ratio, ratio);
+    if (mode === "voronoi" || mode === "circuit") {
+      if (graph) {
+        const dt = Math.min(0.12, (t - (draw._lightPrev || t)) / 1000);
+        draw._lightPrev = t;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = rgba(colorA,
+          Math.min(1, 0.085 * alphaMult * glowBoost));
+        ctx.beginPath();
+        for (const e of graph.edges) {
+          ctx.moveTo(e.a[0], e.a[1]);
+          ctx.lineTo(e.b[0], e.b[1]);
+        }
+        ctx.stroke();
+        for (const light of lights) {
+          _advanceLight(light, graph, h, dt);
+          if (!light || light.state === "waiting") continue;
+          const fade = light.fade ?? 1;
+          const e = light.edge;
+          const f = Math.min(1, light.pos / (e.len || 1));
+          // pos is measured from fromKey, not always from edge.a. Ignoring
+          // that made flipped edges run backwards and blink at junctions.
+          const from = e.ka === light.fromKey ? e.a : e.b;
+          const to = e.ka === light.fromKey ? e.b : e.a;
+          const hx = from[0] + (to[0] - from[0]) * f;
+          const hy = from[1] + (to[1] - from[1]) * f;
+          light.trail.push([hx, hy]);
+          if (light.trail.length > 140) light.trail.shift();
+          for (let i = 1; i < light.trail.length; i++) {
+            const a = light.trail[i - 1], b = light.trail[i];
+            // Never bridge a respawn or a multi-edge catch-up jump.
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 36) continue;
+            const g = i / light.trail.length;
+            ctx.strokeStyle = rgba(colorB,
+              Math.min(1, g * g * 0.55 * fade * alphaMult * glowBoost));
+            ctx.lineWidth = (0.6 + g * 1.4) * glowScale;
+            ctx.beginPath();
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+            ctx.stroke();
+          }
+          ctx.fillStyle = rgba(colorB,
+            Math.min(1, 0.9 * fade * alphaMult * glowBoost));
+          ctx.beginPath();
+          ctx.arc(hx, hy, 1.4 * glowScale, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (mode === "dotmatrix") {
+      const tt = t / 1000;
+      for (const p of parts) {
+        const s = Math.sin(tt * p.sp + p.ph);
+        const inten = Math.max(0, (s - p.thr) / (1 - p.thr));
+        const r = p.base * (1 + inten * 0.9);
+        ctx.fillStyle = rgba(inten > 0.2 ? colorB : colorA,
+          Math.min(1, (0.10 + inten * 0.34) * alphaMult * glowBoost));
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (const f of falls) {
+        if (f.wait > 0) { f.wait--; continue; }
+        f.y += f.speed;
+        if (f.y > h + 40) {
+          f.y = -20;
+          f.wait = Math.floor(Math.random() * 120);
+          f.speed = 0.7 + Math.random() * 1.1;
+        }
+        for (let k = 0; k < f.len; k++) {
+          const yy = f.y - k * 6;
+          if (yy < 0 || yy > h) continue;
+          const a = (1 - k / f.len) * 0.24;
+          ctx.fillStyle = rgba(k === 0 ? colorB : colorA,
+            Math.min(1, a * alphaMult * glowBoost));
+          ctx.fillRect(f.x, yy, 1.6, 4);
+        }
+      }
+    } else if (mode === "floatinghex") {
+      const tt = t / 1000;
+      const dt = Math.min(0.12, (t - (draw._floatPrev || t)) / 1000);
+      draw._floatPrev = t;
+      for (const f of floaters) {
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+        f.rx += f.vrx * dt;
+        f.ry += f.vry * dt;
+        f.rz += f.vrz * dt;
+        if (f.x < -f.R) f.x = w + f.R;
+        if (f.x > w + f.R) f.x = -f.R;
+        if (f.y < -f.R) f.y = h + f.R;
+        if (f.y > h + f.R) f.y = -f.R;
+        const breath = 0.5 + 0.5 * Math.sin(tt * f.sp + f.ph);
+        const e = breath * breath * (3 - 2 * breath);
+        const scale = f.R * (1 + e * 0.06);
+        const ox = Math.cos(f.offAng) * f.R * f.off;
+        const oy = Math.sin(f.offAng) * f.R * f.off;
+        const cx = Math.cos(f.rx), sx = Math.sin(f.rx);
+        const cy = Math.cos(f.ry), sy = Math.sin(f.ry);
+        const cz = Math.cos(f.rz), sz = Math.sin(f.rz);
+        const pts = [], zs = [];
+        for (const [vx0, vy0, vz0] of f.geo.v) {
+          const x1 = vx0 * cy + vz0 * sy;
+          const z1 = -vx0 * sy + vz0 * cy;
+          const y2 = vy0 * cx - z1 * sx;
+          const z2 = vy0 * sx + z1 * cx;
+          const x3 = x1 * cz - y2 * sz;
+          const y3 = x1 * sz + y2 * cz;
+          const persp = 1 / (1 - z2 * 0.18);
+          pts.push([f.x + x3 * scale * persp, f.y + y3 * scale * persp]);
+          zs.push(z2);
+        }
+        const trace = (idx, offX = 0, offY = 0) => {
+          ctx.beginPath();
+          idx.forEach((i, k) => {
+            const [px, py] = pts[i];
+            if (k) ctx.lineTo(px + offX, py + offY);
+            else ctx.moveTo(px + offX, py + offY);
+          });
+          ctx.closePath();
+        };
+        ctx.strokeStyle = rgba(f.alt ? colorB : colorA,
+          Math.min(1, e * 0.06 * alphaMult * glowBoost));
+        ctx.lineWidth = 0.7 * glowScale;
+        ctx.beginPath();
+        for (const [a, b] of f.geo.e) {
+          ctx.moveTo(pts[a][0] + ox, pts[a][1] + oy);
+          ctx.lineTo(pts[b][0] + ox, pts[b][1] + oy);
+        }
+        ctx.stroke();
+        ctx.strokeStyle = rgba(f.alt ? colorB : colorA,
+          Math.min(1, (0.10 + e * 0.11) * alphaMult * glowBoost));
+        ctx.lineWidth = 0.9 * glowScale;
+        ctx.beginPath();
+        for (const [a, b] of f.geo.e) {
+          ctx.moveTo(pts[a][0], pts[a][1]);
+          ctx.lineTo(pts[b][0], pts[b][1]);
+        }
+        ctx.stroke();
+      }
+    } else if (mode === "hexmesh") {
+      const tt = t / 1000;
+      ctx.beginPath();
+      for (const hx of hexes) {
+        for (let k = 0; k < 6; k++) {
+          const [vx, vy] = hx.pts[k];
+          if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+      }
+      ctx.strokeStyle = rgba(colorA,
+        Math.min(1, 0.10 * alphaMult * glowBoost));
+      ctx.lineWidth = 0.8 * glowScale;
+      ctx.stroke();
+      const dt = Math.min(120, t - (draw._meshPrev || t));
+      draw._meshPrev = t;
+      updateMeshCells(hexes, tt, t, dt);
+      ctx.fillStyle = rgba(colorB, 1);
+      for (const hx of hexes) {
+        if (hx.level <= 0.005) continue;
+        const e = hx.level * hx.level * (3 - 2 * hx.level);
+        ctx.globalAlpha = Math.min(1, e * 0.55 * alphaMult * glowBoost);
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const [vx, vy] = hx.pts[k];
+          if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else if (mode === "topography") {
+      // Nested slowly-warping contour rings: cheap to draw, reads like a
+      // topographic map, and stays subtle behind content.
+      const tt = t / 1000;
+      const rings = Math.max(10, Math.min(18, Math.round(h / 55)));
+      const cx = w * 0.34, cy = h * 0.52;
+      ctx.lineWidth = 0.8 * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1);
+      for (let k = 0; k < rings; k++) {
+        const baseR = 34 + k * (Math.min(w, h) * 0.045);
+        const wob = 10 + (k % 3) * 4;
+        ctx.beginPath();
+        for (let a = 0; a <= Math.PI * 2 + 0.06; a += 0.06) {
+          const r = baseR
+            + Math.sin(a * 3 + tt * 0.18 + k * 0.55) * wob
+            + Math.sin(a * 5 - tt * 0.13 + k * 0.9) * (wob * 0.55);
+          const x = cx + Math.cos(a) * r * 1.7;
+          const y = cy + Math.sin(a) * r;
+          if (a === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = rgba(k % 4 === 0 ? colorB : colorA,
+          Math.min(1, (0.10 + (k % 3) * 0.025) * alphaMult * glowBoost));
+        ctx.stroke();
+      }
+    } else if (mode === "network") {
+      const tt = t / 1000;
+      for (const p of parts) {
+        p.x += p.vx + Math.sin(tt * 0.5 + p.ph) * 0.008;
+        p.y += p.vy + Math.cos(tt * 0.45 + p.ph) * 0.008;
+        if (p.x < 0) { p.x = 0; p.vx = Math.abs(p.vx); }
+        if (p.x > w) { p.x = w; p.vx = -Math.abs(p.vx); }
+        if (p.y < 0) { p.y = 0; p.vy = Math.abs(p.vy); }
+        if (p.y > h) { p.y = h; p.vy = -Math.abs(p.vy); }
+      }
+      const maxD = Math.max(120, Math.min(w, h) * 0.26);
+      ctx.lineWidth = 1;
+      for (let i = 0; i < parts.length; i++) {
+        const a = parts[i], near = [];
+        for (let j = i + 1; j < parts.length; j++) {
+          const b = parts[j];
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d < maxD) near.push([d, b]);
+        }
+        near.sort((x, y) => x[0] - y[0]);
+        for (const [d, b] of near.slice(0, 5)) {
+          ctx.strokeStyle = rgba(colorB,
+            Math.min(1, (1 - d / maxD) * 0.24 * alphaMult * glowBoost));
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+      for (const p of parts) {
+        ctx.fillStyle = rgba(colorA, Math.min(1, 0.78 * alphaMult * glowBoost));
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = rgba(colorB, Math.min(1, 0.50 * alphaMult * glowBoost));
+        ctx.lineWidth = 0.8 * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.35 : 1);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r + 2.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      const tt = t / 1000;
+      for (const p of parts) {
+        p.x += p.vx + Math.sin(tt * 0.7 + p.ph) * 0.015;
+        p.y += p.vy + Math.cos(tt * 0.6 + p.ph) * 0.015;
+        if (p.x < -4) p.x = w + 4; if (p.x > w + 4) p.x = -4;
+        if (p.y < -4) p.y = h + 4; if (p.y > h + 4) p.y = -4;
+        const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(tt * p.tw + p.ph));
+        ctx.fillStyle = rgba(colorA, Math.min(1, a * alphaMult * glowBoost));
+        ctx.beginPath();
+        ctx.arc(p.x, p.y,
+          p.r * (fx.glow > 1 ? 1 + (fx.glow - 1) * 0.2 : 1),
+          0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  };
+  const minInterval = 1000 / 30;
+  const frame = (t) => {
+    if (!cv._wavesStarted) { raf = 0; return; }
+    raf = requestAnimationFrame(frame);
+    if (t - last < minInterval) return;
+    last = t;
+    draw(t);
+  };
+  cv._wavesStop = () => {
+    cv._wavesStarted = false;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    window.removeEventListener("resize", resize);
+  };
+  raf = requestAnimationFrame(frame);
+  return raf;
+}
+
+function applyRibbons() {
+  paintRibbonMode();
+  const mode = currentRibbonMode();
+  const cv = document.getElementById("bg-waves");
+  stopBackground();
+  if (!cv) return;
+  if (mode === "none") { cv.style.display = "none"; return; }
+  cv.style.display = "";
+  if (mode === "starfield" || mode === "network" || mode === "topography" ||
+      mode === "dotmatrix" || mode === "hexmesh" ||
+      mode === "floatinghex" || mode === "voronoi" || mode === "circuit") {
+    bgWavesRAF = startParticleBackdrop(mode);
+    return;
+  }
+  bgWavesRAF = startWaveRenderer("bg-waves", 0.55, false);
+}
+
+/* Morph the live SVG toward the freshly rendered string instead of
+   innerHTML-swapping: reuses existing nodes (so CSS animations keep
+   running and nodes never blink), updates attributes in place, adds
+   new / removes gone elements. Keyed by data-flow-id for nodes, by
+   index for edges/packets (edges have data-packet, GPU rings by path). */
+function flowMorphSvg(canvas, svgStr) {
+  const tmp = document.createElement("div");
+  tmp.innerHTML = svgStr;
+  const freshSvg = tmp.firstElementChild;
+  if (!freshSvg) return;
+  // "Waiting for traffic…" placeholder: hide once the graph exists
+  const empty = canvas.querySelector(".flow-empty");
+  if (empty) empty.style.display = "none";
+  let live = canvas.querySelector("svg.flow-svg");
+  if (!live) { canvas.appendChild(freshSvg); return; }
+  // defs: replace wholesale (cheap, no animation state)
+  const liveDefs = live.querySelector("defs");
+  const freshDefs = freshSvg.querySelector("defs");
+  if (liveDefs && freshDefs && liveDefs.innerHTML !== freshDefs.innerHTML) liveDefs.innerHTML = freshDefs.innerHTML;
+  const liveVp = live.querySelector("#flow-viewport");
+  const freshVp = freshSvg.querySelector("#flow-viewport");
+  if (!liveVp || !freshVp) return;
+  // keyed diff of the viewport's children (nodes, edges, packets)
+  const freshKids = [...freshVp.children];
+  const liveById = new Map();
+  for (const k of [...liveVp.children]) {
+    const key = k.getAttribute("data-flow-id") || k.getAttribute("data-packet")
+      || (k.tagName === "line" ? `edge:${k.getAttribute("x1")},${k.getAttribute("y1")},${k.getAttribute("x2")},${k.getAttribute("y2")}` : null)
+      || `idx:${[...liveVp.children].indexOf(k)}`;
+    if (!liveById.has(key)) liveById.set(key, k);
+  }
+  const used = new Set();
+  for (const fk of freshKids) {
+    const key = fk.getAttribute("data-flow-id") || fk.getAttribute("data-packet")
+      || (fk.tagName === "line" ? `edge:${fk.getAttribute("x1")},${fk.getAttribute("y1")},${fk.getAttribute("x2")},${fk.getAttribute("y2")}` : `idx:${freshKids.indexOf(fk)}`);
+    let target = liveById.get(key);
+    if (!target || target.tagName !== fk.tagName) {
+      // for stateless elements reuse an orphan of the SAME kind only —
+      // never let a comet steal a flow-edge (or vice versa), that halves
+      // lines/glows when keys churn.
+      if (fk.classList.contains("flow-chain-comet")) {
+        target = [...liveVp.querySelectorAll("line.flow-chain-comet")].find(l => !l.dataset.used);
+      } else if (fk.classList.contains("flow-chain-path")) {
+        target = [...liveVp.querySelectorAll(".flow-chain-path")].find(l => !l.dataset.used);
+      } else if (fk.tagName === "line") {
+        target = [...liveVp.querySelectorAll("line.flow-edge")].find(l => !l.dataset.used);
+      } else if (fk.classList.contains("flow-packet")) {
+        target = [...liveVp.querySelectorAll("circle.flow-packet")].find(l => !l.dataset.used);
+      }
+    }
+    if (target && target.tagName === fk.tagName) {
+      target.dataset.used = "1";
+      // copy attributes except style (drag persists via attr anyway) and
+      // data-prog (comet live progress must survive re-renders).
+      // For live comets also skip geometry (x1/y1/x2/y2/opacity): the RAF
+      // positions them every frame, and re-copying the fresh 0,0/opacity-0
+      // values on every render makes them flicker/disappear.
+      const isLiveComet = target.classList.contains("flow-chain-comet");
+      for (const a of fk.attributes) {
+        if (a.name === "style" || a.name === "data-prog") continue;
+        if (isLiveComet && (a.name === "x1" || a.name === "y1" || a.name === "x2" || a.name === "y2" || a.name === "opacity")) continue;
+        if (target.getAttribute(a.name) !== a.value) target.setAttribute(a.name, a.value);
+      }
+      // carry progress over from the fresh render's perspective
+      if (fk.dataset.prog !== undefined && target.dataset.prog === undefined) target.dataset.prog = fk.dataset.prog;
+      // inner content (texts, icons)
+      if (target.innerHTML !== fk.innerHTML) target.innerHTML = fk.innerHTML;
+      if (target.parentNode !== liveVp) liveVp.appendChild(target);
+    } else {
+      liveVp.appendChild(fk);   // brand new node — entrance animation plays
+    }
+    if (target) target.dataset.used = "1";
+  }
+  // remove elements that disappeared — including comets whose leg
+  // measurer is gone (otherwise they linger at stale/0,0 coords)
+  for (const [key, el] of liveById) {
+    if (el.classList.contains("flow-packet")) continue;
+    if (el.classList.contains("flow-chain-comet")) {
+      const legStillThere = liveVp.querySelector('[data-flow-id="' + (el.dataset.legId || "").replace(/"/g, '\\"') + '"]');
+      if (!legStillThere) { el.remove(); continue; }
+    }
+    if (!el.dataset.used && el.parentNode === liveVp) el.remove();
+    delete el.dataset.used;
+  }
+}
+
+function renderFlowDiagram() {
+  const canvas = $("#flow-canvas");
+  if (!canvas) return;
+  // DEBUG: force all legs/edges active for testing comets without traffic
+  const forceAllActive = localStorage.getItem("flow-debug-all-active") === "1";
+  // (visualizer ribbon loop retired: the transparent wrap shows the single
+  // global #bg-waves loop instead — see style.css)
+  // background tabs / hidden visualizer: don't draw at all — a flood of
+  // WS events (sched lines fire thousands of times during a load) used
+  // to trigger full innerHTML rebuilds per event in every open tab,
+  // which is what piled up CPU/RAM on the peers' browsers
+  if (document.hidden) return;
+  if (!$("#tab-visualizer")?.classList.contains("active")) return;
+  if (!flowMachines.length) {
+    canvas.innerHTML = `<div class="flow-empty"><i class="fa-solid fa-diagram-project"></i><span>No machines configured</span></div>`;
+    return;
+  }
+  const now = Date.now();
+  const W = canvas.clientWidth || 900;
+  const H0 = 520;
+  // left-to-right: llama-swap (left) -> loaded models (center) -> machines (right)
+  const nCenter = flowLoadedModels.length || 1;
+  const nRight = flowMachines.length;
+  const longestLoaded = Math.max(12, ...flowLoadedModels.map(m => m.length));
+  const boxWCenter = Math.min(420, Math.max(110, longestLoaded * 6.8 + 28));
+  const boxW = nRight > 6 ? 100 : 120;
+  const leftX = 90;
+  const rightX = W - 90;
+  // dynamic height so all nodes fit without clipping — like n8n's fitView with padding
+  const maxBoxH = Math.max(...flowMachines.map(m =>
+    46 + ((m.detected || {}).gpu_names || []).length * 26 + (((m.detected || {}).ram_total_gb > 0) ? 26 : 0)));
+  const needH = Math.max(nCenter * 44 + 80, nRight * (maxBoxH + 8) + 80, H0);
+  const H = needH;
+  const cx = W / 2, cy = H / 2;
+  const gapCenter = nCenter > 1 ? 44 : 0;
+  const gapRight = nRight > 1 ? maxBoxH + 8 : 0;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" class="flow-svg">
+    <defs>
+      <clipPath id="flow-icon-clip"><rect x="0" y="0" width="18" height="18" rx="4"/></clipPath>
+      <linearGradient id="flow-edge-grad" x1="0%" y1="0%" x2="100%" y2="0%" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.35"/>
+        <stop offset="50%" stop-color="var(--accent)" stop-opacity="1"/>
+        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.35"/>
+      </linearGradient>
+      <radialGradient id="flow-core-grad">
+        <stop offset="0%" stop-color="color-mix(in srgb, var(--accent) 35%, var(--raised))"/>
+        <stop offset="100%" stop-color="var(--raised)"/>
+      </linearGradient>
+      <filter id="flow-glow" x="-60%" y="-60%" width="220%" height="220%">
+        <feGaussianBlur stdDeviation="3" result="blur"/>
+        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+    <g id="flow-viewport" transform="translate(${flowViewport.x},${flowViewport.y}) scale(${flowViewport.scale})">`;
+  // positions: left (llama-swap single), center (loaded models), right (machines)
+  const centerPos = [];
+  for (let i = 0; i < nCenter; i++) {
+    const id = flowLoadedModels[i] || 'idle';
+    const key = `model:${id}`;
+    if (flowLayout[key]) { centerPos.push({ x: flowLayout[key].x, y: flowLayout[key].y }); }
+    else { const y = cy - (nCenter - 1) * gapCenter / 2 + i * gapCenter; centerPos.push({ x: cx, y }); }
+  }
+  const rightPos = [];
+  for (let i = 0; i < nRight; i++) {
+    const key = `machine:${flowMachines[i].name}`;
+    if (flowLayout[key]) rightPos.push({ x: flowLayout[key].x, y: flowLayout[key].y });
+    else { const y = cy - (nRight - 1) * gapRight / 2 + i * gapRight; rightPos.push({ x: rightX, y }); }
+  }
+  // left single may also be dragged
+  let leftPos = { x: leftX, y: cy };
+  if (flowLayout['swap']) leftPos = { x: flowLayout['swap'].x, y: flowLayout['swap'].y };
+  // edges: drawn for any LOADED model whose servers have recent GPU
+  // activity — during load, sched events light GPUs before any upstream
+  // chunk streams, so gating on "streaming" alone would leave the GPU
+  // lit but no edge (the original bug). Per-model so several co-served
+  // models light independently.
+  const serving = (label) => {
+    if (!label) return false;
+    if (forceAllActive) return true;   // debug: all lines active
+    const ts = flowModelLastSeen[label] || 0;
+    return (now - ts) < FLOW_SERVING_WINDOW;
+  };
+  // a model "has activity" if it's loaded AND one of ITS OWN servers'
+  // GPU/RAM slots is recently lit AND that activity belongs to this
+  // model (source-tagged). Unattributed entries (s=null, e.g. legacy
+  // or unknown-model) still count for any loaded model on that server,
+  // but entries owned by ANOTHER model never do — this is what stops
+  // model B's edges lighting up while only model A is streaming.
+  const hasActivity = (label) => {
+    if (!label) return false;
+    if (forceAllActive) return true;   // debug: glow all machines/nodes
+    const servers = flowModelIdServers[label] || flowModelMachines[label] || [];
+    return servers.some(srv => {
+      const a = flowGpuActivity[srv] || {};
+      return Object.entries(a).some(([k, v]) => {
+        if (now - flowActTs(v) >= 1500) return false;
+        const src = flowActSrc(v);
+        return !src || flowSameModel(src, label);
+      });
+    });
+  };
+  // swap -> model rail: always while loaded
+  const chainPolylines = [];  // per loaded model: {label, trunk, branches, modelRight}
+  for (let i = 0; i < nCenter; i++) {
+    const label = flowLoadedModels[i];
+    if (!label) continue;
+    const y = centerPos[i].y;
+    svg += `<line class="flow-edge active" data-flow-id="edge-swap:${escHtml(label)}" x1="${leftPos.x + 34}" y1="${leftPos.y}" x2="${centerPos[i].x - boxWCenter/2}" y2="${y}"/>`;
+  }
+  // model -> machine rails: only while that machine has per-model activity.
+  // The chain comet always exists while the model is loaded (minimum chain:
+  // llama-swap -> model); active machine hops extend the chain live.
+  for (let ci = 0; ci < nCenter; ci++) {
+    const label = flowLoadedModels[ci];
+    if (!label) continue;
+    const cp = centerPos[ci];
+    // DEBUG all-active = preview as if every GPU were streaming: draw a rail
+    // from this model to EVERY machine, not just its assigned servers.
+    // Normal mode keeps per-model servers so model B never lights model A's
+    // machines.
+    const servers = forceAllActive
+      ? flowMachines.map(m => m.name)
+      : (flowModelIdServers[label] || flowModelMachines[label] || []);
+    // STAR topology: trunk (swap->model-left) + one branch per machine
+    // (model-right->machine). Never daisy-chain machine endpoints together —
+    // that built bogus vertical rails down the machine column with comets
+    // flying machine-to-machine instead of along the visible edge lines.
+    const trunk = [[leftPos.x + 34, leftPos.y], [cp.x - boxWCenter/2, cp.y]];
+    const branches = [];  // [srv, [x, y]] — only fresh machines get comets
+    for (const srv of servers) {
+      const ri = flowMachines.findIndex(m => m.name === srv);
+      if (ri === -1) continue;
+      const rp = rightPos[ri];
+      const active = flowGpuActivity[flowMachines[ri].name] || {};
+      const fresh = forceAllActive || Object.entries(active).some(([k, v]) => {
+        if (now - flowActTs(v) >= 1500) return false;
+        const src = flowActSrc(v);
+        return !src || flowSameModel(src, label);
+      });
+      console.debug("[flow-debug] machine hop:", label, srv, "fresh:", fresh);
+      svg += `<line class="flow-edge${fresh ? " active" : ""}" data-flow-id="edge-machine:${escHtml(label)}:${escHtml(srv)}" data-packet="${escHtml(label)}" x1="${cp.x + boxWCenter/2}" y1="${cp.y}" x2="${rp.x - boxW/2}" y2="${rp.y}"/>`;
+      if (forceAllActive || fresh) branches.push([srv, [rp.x - boxW/2, rp.y]]);
+    }
+    chainPolylines.push({label, trunk, branches, modelRight: [cp.x + boxWCenter/2, cp.y]});
+  }
+  // comets per leg: leg "trunk" = swap->model (always, while loaded);
+  // one leg per fresh machine, each riding EXACTLY its visible edge line.
+  // Leg ids are stable per machine (not positional) so comets never jump
+  // rails when machines appear/disappear.
+  for (const ch of chainPolylines) {
+    const legs = [["trunk", ch.trunk[0], ch.trunk[1]]];
+    for (const [srv, pt] of ch.branches) {
+      legs.push([`m:${srv}`, ch.modelRight, pt]);
+    }
+    legs.forEach(([legKey, a, b]) => {
+      const legId = `leg:${escHtml(ch.label)}:${escHtml(legKey)}`;
+      svg += `<polyline class="flow-chain-path" points="${Math.round(a[0])},${Math.round(a[1])} ${Math.round(b[0])},${Math.round(b[1])}" data-flow-id="${legId}" fill="none"/>`;
+      // 4 comets per leg at varying speeds so the flow feels organic
+      const speeds = [0.42, 0.30, 0.36, 0.24];
+      for (let k = 0; k < 4; k++) {
+        svg += `<line class="flow-chain-comet" data-flow-id="comet:${legId}:${k}" data-slot="${k}" data-speed="${speeds[k]}" data-leg-id="${legId}" opacity="0" x1="0" y1="0" x2="0" y2="0"/>`;
+      }
+    });
+  }
+  // left: llama-swap (single)
+  const coreActive = flowLoadedModels.some(l => hasActivity(l));
+  svg += `<g class="flow-node flow-center ${coreActive ? "active" : ""}" data-flow-id="swap" transform="translate(${leftPos.x},${leftPos.y})">
+    <circle r="34" class="flow-core-halo ${coreActive ? "active" : ""}"/>
+    <circle r="46" class="flow-core-halo ${coreActive ? "active" : ""}" style="animation-delay:0.8s"/>
+    <circle r="34" class="flow-node-ring" fill="url(#flow-core-grad)"/>
+    <circle r="24" class="flow-core-inner"/>
+    <text y="-2" text-anchor="middle" class="flow-node-label">llama</text>
+    <text y="10" text-anchor="middle" class="flow-node-label">-swap</text>
+  </g>`;
+  // center: loaded models — hidden when idle (position remembered in flowLayout)
+  for (let i = 0; i < nCenter; i++) {
+    const label = flowLoadedModels[i];
+    if (!label) continue;
+    const isIdle = false;
+    if (!isIdle) resolveModelIcon(label);
+    const iconUrl = !isIdle ? (modelIconCache[label] || "") : "";
+    const p = centerPos[i];
+    const active = !isIdle && (serving(label) || hasActivity(label));
+    svg += `<g class="flow-node ${active ? "active" : "loaded"}" data-flow-id="model:${escHtml(label)}" transform="translate(${p.x},${p.y})">
+      <rect x="${-boxWCenter/2}" y="-20" width="${boxWCenter}" height="40" rx="10" class="flow-box-halo ${active ? "active" : ""}"/>
+      <rect x="${-boxWCenter/2}" y="-20" width="${boxWCenter}" height="40" rx="10" class="flow-node-box"/>
+      ${iconUrl ? `<image href="${escHtml(iconUrl)}" x="${-boxWCenter/2 + 6}" y="-11" width="18" height="18" clip-path="url(#flow-icon-clip)"/>` : ""}
+      <text y="5" text-anchor="middle" class="flow-node-name" dx="${iconUrl ? "10" : "0"}">${escHtml(label)}</text>
+    </g>`;
+  }
+  // machine nodes (right side) with GPU sub-nodes INSIDE each node box
+  for (let i = 0; i < nRight; i++) {
+    const m = flowMachines[i];
+    const p = rightPos[i];
+    const gpus = (m.detected || {}).gpu_names || [];
+    const active = flowGpuActivity[m.name] || {};
+    const nodeActive = forceAllActive || Object.values(active).some(v => now - flowActTs(v) < 1500);
+    // box height grows with GPU count + RAM row
+    const hasRam = (m.detected || {}).ram_total_gb > 0;
+    const boxH = 46 + gpus.length * 26 + (hasRam ? 26 : 0);
+    const topY = p.y - boxH / 2;
+    svg += `<g class="flow-node ${nodeActive ? "active" : ""}" data-flow-id="machine:${escHtml(m.name)}" transform="translate(${p.x},${p.y})">
+      <rect x="${-boxW / 2}" y="${-boxH / 2}" width="${boxW}" height="${boxH}" rx="12" class="flow-box-halo ${nodeActive ? "active" : ""}"/>
+      <rect x="${-boxW / 2}" y="${-boxH / 2}" width="${boxW}" height="${boxH}" rx="12" class="flow-node-box"/>
+      <text y="${-boxH / 2 + 16}" text-anchor="middle" class="flow-node-name">${escHtml(m.name)}</text>
+      <text y="${-boxH / 2 + 30}" text-anchor="middle" class="flow-node-sub">${escHtml(m.ip)}</text>`;
+    // GPU sub-nodes inside the box (no connecting lines — circles light up)
+    gpus.forEach((g, gi) => {
+      const gy = -boxH / 2 + 44 + gi * 26;
+      const gActive = forceAllActive || now - flowActTs(active[gi]) < 1500;
+      svg += `<g class="flow-gpu ${gActive ? "active" : ""}" transform="translate(${-boxW / 2 + 20},${gy})">
+        <circle r="9" class="flow-gpu-ring"/>
+        <text y="3" text-anchor="middle" class="flow-gpu-label">${gi}</text>
+      </g>`;
+      svg += `<text x="${-boxW / 2 + 34}" y="${gy + 3}" class="flow-gpu-name">${escHtml(g.split(" ").slice(-2).join(" "))}</text>`;
+    });
+    // RAM sub-node inside the box
+    if (hasRam) {
+      const ry = -boxH / 2 + 44 + gpus.length * 26;
+      const ramActive = forceAllActive || now - flowActTs(active["RAM"]) < 1500;
+      svg += `<g class="flow-gpu flow-ram ${ramActive ? "active" : ""}" transform="translate(${-boxW / 2 + 20},${ry})">
+        <circle r="9" class="flow-gpu-ring"/>
+        <text y="3" text-anchor="middle" class="flow-gpu-label">R</text>
+      </g>`;
+      svg += `<text x="${-boxW / 2 + 34}" y="${ry + 3}" class="flow-gpu-name">RAM ${(m.detected || {}).ram_total_gb}GB</text>`;
+    }
+    svg += `</g>`;
+  }
+  svg += `</g></svg>`;
+  // skip identical rebuilds: the 500ms poll + RAF coalescing often produce
+  // byte-identical SVGs; reassigning innerHTML destroys and recreates every
+  // node (plus rebinds drag listeners + restarts CSS transitions), which is
+  // the expensive part
+  flowLastSvg = svg;
+  window.__lastSvg = svg;   // debug hook
+  window.__flowBuild = "star-3-4comets";  // bump on every visualizer fix; verifies browser runs latest
+  if (!window.__flowBuildLogged) { window.__flowBuildLogged = true; console.info("[flow] build", window.__flowBuild); }
+  flowMorphSvg(canvas, svg);
+  // reconcile: every chain rail must own exactly 4 live comets. If the morph
+  // dropped one (stale keys from an older build, orphan-steal, render race),
+  // re-create it so no line is ever missing its comet set.
+  try {
+    const liveVp = canvas.querySelector("#flow-viewport");
+    if (liveVp) {
+      const speeds = ["0.42", "0.30", "0.36", "0.24"];
+      for (const p of liveVp.querySelectorAll(".flow-chain-path")) {
+        const legId = p.getAttribute("data-flow-id");
+        if (!legId) continue;
+        const have = liveVp.querySelectorAll(`line.flow-chain-comet[data-leg-id="${CSS.escape(legId)}"]`).length;
+        for (let k = have; k < 4; k++) {
+          const ln = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          ln.setAttribute("class", "flow-chain-comet");
+          ln.setAttribute("data-flow-id", `comet:${legId}:${k}`);
+          ln.setAttribute("data-slot", String(k));
+          ln.setAttribute("data-speed", speeds[k % speeds.length]);
+          ln.setAttribute("data-leg-id", legId);
+          ln.setAttribute("opacity", "0");
+          ln.setAttribute("x1", "0"); ln.setAttribute("y1", "0");
+          ln.setAttribute("x2", "0"); ln.setAttribute("y2", "0");
+          liveVp.appendChild(ln);
+        }
+        if (have > 4) console.debug("[flow] leg has extra comets:", legId, have);
+      }
+    }
+  } catch (e) { console.debug("[flow] comet reconcile failed:", e); }
+  startFlowComets();
+    // draggable — simple persist
+  try {
+    const vp2=document.getElementById('flow-viewport');
+    if(vp2){
+      const toSvg=(e)=>{const r=canvas.getBoundingClientRect();return{x:(e.clientX-r.left-flowViewport.x)/flowViewport.scale,y:(e.clientY-r.top-flowViewport.y)/flowViewport.scale}};
+      canvas.querySelectorAll('.flow-node').forEach(n=>{
+        // use the explicit data-flow-id so long/truncated model names still
+        // persist under the right key (textContent matching broke for labels >16 chars)
+        const id=n.getAttribute('data-flow-id');
+        if(!id)return;
+        const key=id;  // already "swap" | "model:<id>" | "machine:<name>"
+        n.style.cursor='grab';
+        n.addEventListener('mousedown',(e)=>{e.stopPropagation();const s=toSvg(e);const tr=n.getAttribute('transform')||'';const mm=tr.match(/translate\(([^,]+),([^)]+)\)/);const ox=mm?parseFloat(mm[1]):0,oy=mm?parseFloat(mm[2]):0;flowDrag={id:key,startX:s.x,startY:s.y,origX:ox,origY:oy,node:n};n.style.cursor='grabbing';canvas.classList.add('grabbing');});
+      });
+      if(!canvas._flowDragBound){canvas._flowDragBound=true;
+        window.addEventListener('mousemove',(e)=>{if(!flowDrag)return;const c=toSvg(e);const dx=c.x-flowDrag.startX,dy=c.y-flowDrag.startY;flowLayout[flowDrag.id]={x:flowDrag.origX+dx,y:flowDrag.origY+dy};flowDrag.node.setAttribute('transform',`translate(${flowLayout[flowDrag.id].x},${flowLayout[flowDrag.id].y})`);requestFlowRender();});
+        window.addEventListener('mouseup',()=>{if(!flowDrag)return;const id=flowDrag.id;flowDrag.node.style.cursor='grab';canvas.classList.remove('grabbing');flowDrag=null;requestFlowRender();api('POST','/api/flow/layout',{layout:flowLayout}).catch(()=>{});});
+      }
+    }
+  } catch(e){}
+
+}
 
 /* ---------------- collapsible close animation ----------------
    Native <details> un-opens instantly; intercept the toggle, play the
@@ -2890,6 +13826,8 @@ document.addEventListener("click", (e) => {
 }, true);
 
 /* ---------------- init ---------------- */
+startAutoRefresh();
+initFaultWatch();
 // Heavy, feature-specific vendor bundles load after first paint. The dashboard
 // and login do not need either one.
 setTimeout(() => loadVendor("highlight").catch(() => {}), 900);
@@ -2945,6 +13883,897 @@ if (themeGenreSel) {
     renderThemeGrid();
   });
 }
+/* ---------------- live logs (Fleet > Logs) ----------------
+   Real-time raw tail of llama-swap's proxy + upstream feeds over
+   /ws/logs/stream. Lines arrive as {src, line} JSON; kept in a bounded
+   buffer and rendered as diff-friendly rows (append-only, trim from top)
+   so a fast stream can't rebuild the whole DOM per line. */
+const LOGS_BUFFER_MAX = 2000;   // lines kept in the buffer
+const LOGS_DOM_MAX = 600;       // rows kept in the DOM (older ones pruned)
+let logsWs = null;
+let logsBuffer = [];            // [{src, line, ts, hit}]
+let logsPaused = false;
+let logsAutoScroll = true;
+let logsFilterText = "";
+let logsFilterRe = null;
+let logsInitDone = false;
+
+function logsStatus(text, cls) {
+  const el = $("#logs-status");
+  if (el) { el.textContent = text; el.className = `serving-ind ${cls || ""}`; }
+}
+
+function logsLineMatches(entry) {
+  const srcOk = (entry.src === "proxy")
+    ? $("#logs-src-proxy")?.checked !== false
+    : $("#logs-src-upstream")?.checked !== false;
+  if (!srcOk) return false;
+  if (!logsFilterText) return true;
+  if (logsFilterRe) return logsFilterRe.test(entry.line);
+  return entry.line.toLowerCase().includes(logsFilterText);
+}
+
+function logsRenderAppend(entry) {
+  const view = $("#logs-view");
+  if (!view) return;
+  const empty = view.querySelector(".log-empty");
+  if (empty) empty.remove();
+  const row = document.createElement("span");
+  row.className = "logs-line" + (entry.hit ? " log-hit" : "");
+  const t = new Date(entry.ts);
+  const hh = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}:${String(t.getSeconds()).padStart(2, "0")}`;
+  row.innerHTML = `<span class="log-src ${escHtml(entry.src)}">${escHtml(entry.src)}</span>` +
+    `<span class="log-time">${hh}</span>` +
+    escHtml(entry.line);
+  view.appendChild(row);
+  while (view.children.length > LOGS_DOM_MAX) view.firstChild.remove();
+}
+
+function logsRefilter() {
+  // full pass (filter edits / src toggles): rebuild the visible tail
+  const view = $("#logs-view");
+  if (!view) return;
+  view.innerHTML = "";
+  const tail = logsBuffer.slice(-LOGS_DOM_MAX);
+  let shown = 0;
+  for (const e of tail) {
+    e.hit = logsLineMatches(e);
+    if (e.hit) { logsRenderAppend(e); shown++; }
+  }
+  if (!shown) view.innerHTML = '<span class="log-empty">Waiting for activity…</span>';
+  const count = $("#logs-count");
+  if (count) count.textContent = `${shown} shown / ${logsBuffer.length} buffered`;
+  if (logsAutoScroll) view.scrollTop = view.scrollHeight;
+}
+
+function logsUpdateCount() {
+  const count = $("#logs-count");
+  if (count) {
+    const shown = [...$("#logs-view").children].filter(c => c.classList.contains("logs-line")).length;
+    count.textContent = `${shown} shown / ${logsBuffer.length} buffered`;
+  }
+}
+
+function handleLogLine(src, line) {
+  if (!line) return;
+  if (document.hidden || !$("#tab-logs")?.classList.contains("active")) return;
+  const entry = { src, line, ts: Date.now(), hit: false };
+  logsBuffer.push(entry);
+  if (logsBuffer.length > LOGS_BUFFER_MAX) logsBuffer.splice(0, logsBuffer.length - LOGS_BUFFER_MAX);
+  if (logsPaused) return;
+  entry.hit = logsLineMatches(entry);
+  if (!entry.hit) { logsUpdateCount(); return; }
+  const view = $("#logs-view");
+  const empty = view?.querySelector(".log-empty");
+  if (empty) empty.remove();
+  logsRenderAppend(entry);
+  const stick = logsAutoScroll && (view.scrollHeight - view.scrollTop - view.clientHeight < 60);
+  if (stick || logsAutoScroll) view.scrollTop = view.scrollHeight;
+  logsUpdateCount();
+}
+
+function logsDisconnect() {
+  const ws = logsWs;
+  logsWs = null;
+  if (ws) {
+    ws.onclose = null;
+    try { ws.close(); } catch (_) {}
+  }
+}
+
+function logsConnect() {
+  if (logsWs && logsWs.readyState <= 1) return;
+  logsDisconnect();
+  const ws = new WebSocket(`ws://${location.host}/ws/logs/stream`);
+  logsWs = ws;
+  const openedAt = Date.now();
+  ws.onopen = () => logsStatus("live", "status-ok");
+  ws.onmessage = (e) => {
+    if (Date.now() - openedAt < 1500) return;  // backend priming window
+    let ev;
+    try { ev = JSON.parse(e.data); } catch (_) { return; }
+    if (ev.ping) { logsStatus("live", "status-ok"); return; }
+    if (typeof ev.line === "string") handleLogLine(ev.src || "proxy", ev.line);
+  };
+  ws.onclose = () => {
+    if (logsWs !== ws) return;
+    logsWs = null;
+    logsStatus("disconnected — retrying", "status-warn");
+    if (!document.hidden && $("#tab-logs")?.classList.contains("active"))
+      setTimeout(logsConnect, 2000);
+  };
+  ws.onerror = () => logsStatus("error", "status-bad");
+}
+
+function initLogsTab() {
+  logsStatus("connecting…");
+  if (!logsInitDone) {
+    logsInitDone = true;
+    $("#logs-clear")?.addEventListener("click", () => {
+      logsBuffer = [];
+      const view = $("#logs-view");
+      if (view) view.innerHTML = '<span class="log-empty">buffer cleared — waiting for lines…</span>';
+      logsUpdateCount();
+    });
+    $("#logs-copy")?.addEventListener("click", async () => {
+      const text = logsBuffer.filter(x => logsLineMatches(x)).map(x => `[${x.src}] ${x.line}`).join("\n");
+      try { await copyText(text); toast(`copied ${logsBuffer.length} lines`, "ok"); }
+      catch (_) { toast("clipboard unavailable", "bad"); }
+    });
+    $("#logs-pause")?.addEventListener("click", (e) => {
+      logsPaused = !logsPaused;
+      e.currentTarget.classList.toggle("active", logsPaused);
+      e.currentTarget.innerHTML = logsPaused
+        ? '<i class="fa-solid fa-play"></i>' : '<i class="fa-solid fa-pause"></i>';
+      if (!logsPaused) logsRefilter();
+    });
+    $("#logs-scroll")?.addEventListener("click", (e) => {
+      logsAutoScroll = !logsAutoScroll;
+      e.currentTarget.classList.toggle("active", logsAutoScroll);
+      if (logsAutoScroll) {
+        const view = $("#logs-view");
+        if (view) view.scrollTop = view.scrollHeight;
+      }
+    });
+    $("#logs-filter")?.addEventListener("input", (e) => {
+      const v = e.target.value;
+      logsFilterText = v;
+      // literal search by default; /regex/ syntax opts into regex mode
+      if (v.length > 1 && v.startsWith("/") && v.endsWith("/") && v.length > 2) {
+        try { logsFilterRe = new RegExp(v.slice(1, -1), "i"); }
+        catch (_) { logsFilterRe = null; }
+      } else logsFilterRe = null;
+      logsRefilter();
+    });
+    for (const id of ["logs-src-proxy", "logs-src-upstream"]) {
+      document.getElementById(id)?.addEventListener("change", logsRefilter);
+    }
+    // user scrolled up = manual reading; re-enable only by clicking the button
+    $("#logs-view")?.addEventListener("scroll", (e) => {
+      const el = e.target;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 60) logsAutoScroll = false;
+    });
+    document.getElementById("logs-scroll")?.classList.add("active");
+  }
+  const view = $("#logs-view");
+  if (view && !view.children.length) {
+    view.innerHTML = '<span class="log-empty">connecting — lines appear as llama-swap serves traffic…</span>';
+  }
+  logsConnect();
+}
+
+/* ---------------- user page usage graphs (pure SVG, no deps) -------- */
+
+let usagePeriod = "day";
+
+function _uc_sub(el, text) {
+  const e = $(el);
+  if (e) e.textContent = text;
+}
+
+/* ── gauge skeleton (theme classed) ──────────────────────────────
+   Uniform dial for every speedometer: 270° arc track (neutral),
+   value arc relative to max, big center value, unit sub, peak note.
+   `color` = css-Class suffix (accent|ok|ribbon|warn): arcs/texts use
+   currentColor; theme re-skin is automatic on change. */
+function _gaugeSkel(value, max, color, fmt, unit, label, note) {
+  const W = 300, H = 175, cx = W/2, cy = H*0.78, R = 105;
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+  const frac = Math.max(0, Math.min(1, max > 0 ? value / max : 0));
+  const arc = (f0, f1, wdt, op) => {
+    const r0 = a0 + (a1 - a0) * f0, r1 = a0 + (a1 - a0) * f1;
+    const large = (r1 - r0) > Math.PI ? 1 : 0;
+    const x0 = cx + R * Math.cos(r0), y0 = cy + R * Math.sin(r0);
+    const x1 = cx + R * Math.cos(r1), y1 = cy + R * Math.sin(r1);
+    return `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${R} ${R} 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke-width="${wdt}" stroke-linecap="round" opacity="${op}"/>`;
+  };
+  const v = Math.max(0, value || 0);
+  let noteText;
+  if (note === undefined) noteText = `peak ${fmt(max)}`;
+  else if (note === null) noteText = "";
+  else noteText = typeof note === "function" ? note(max) : String(note);
+  return `<span class="gauge-wrap gauge-${color}" style="display:contents">
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto">
+      ${arc(0, 1, 14, 1)}
+      ${frac > 0 ? arc(0, frac, 14, 0.95) : ""}
+      <text class="gauge-val" x="${cx}" y="${cy - 34}" font-size="30" font-weight="700" text-anchor="middle">${escHtml(fmt(v))}</text>
+      <text x="${cx}" y="${cy - 15}" font-size="10.5" text-anchor="middle" fill="var(--muted)">${escHtml(unit || label || "")}</text>
+      <text class="gauge-note" x="${cx}" y="${cy + 14}" font-size="9.5" text-anchor="middle" fill="var(--muted)">${escHtml(noteText)}</text>
+    </svg></span>`;
+}
+
+function renderDecodeSpeedByModel(r, speed, peaks) {
+  /* per-model dials: value = that model's average decode tok/s, peak =
+     that model's own highest exact single-request rate. Never share one
+     model's scale across the grid (that made every card show the same
+     "peak"). fastest = highest average; colors inherit the theme. */
+  const box = $("#user-dspeed");
+  const sub = $("#udsp-sub");
+  if (!box) return;
+  const peakMap = peaks || {};
+  const entries = Object.entries(speed || {}).
+    filter(([m, v]) => v && v > 0 && Number.isFinite(v)).
+    sort((a, b) => b[1] - a[1]);
+  if (sub) sub.textContent = entries.length
+    ? `${entries[0][0]} fastest avg · ${entries[0][1]} tok/s · ${entries.length} model(s)`
+    : "";
+  if (!entries.length) {
+    box.innerHTML = '<div class="card gauge-card accent" style="display:flex; align-items:center; justify-content:center"><span class="hint">no decode volume yet — chat a decoder model through the gateway; decision models (laya) emit no completion tokens</span></div>';
+    return;
+  }
+  box.innerHTML =
+    entries.map(([m, v], idx) => {
+      const p = Number(peakMap[m]);
+      const peak = (Number.isFinite(p) && p > 0) ? p : v;
+      const gaugeMax = Math.max(peak, v, 0.1);
+      return `
+    <div class="card gauge-card accent" style="display:flex; flex-direction:column;
+      align-items:center; justify-content:center;">
+      <div style="font-size:0.95em; font-weight:600; width:100%; text-align:center;
+        overflow:hidden; text-overflow:ellipsis" title="${escHtml(m)}">
+        ${escHtml(m.length > 30 ? m.slice(0,29) + "…" : m)}${idx === 0 ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">fastest</span>' : ""}
+      </div>
+      ${_gaugeSkel(v, gaugeMax, "accent", x => x.toFixed(1), "tok/s", "")}
+    </div>`;
+    }).join("");
+}
+
+function _fmtTok(n) {
+  n = n || 0;
+  return n >= 1e9 ? (n/1e9).toFixed(2)+"B"
+       : n >= 1e6 ? (n/1e6).toFixed(2)+"M"
+       : n >= 1e3 ? (n/1e3).toFixed(1)+"K" : String(n);
+}
+function _fmtHours(h) {
+  h = h || 0;
+  if (h >= 1) return h.toFixed(1) + " h";
+  const m = h * 60;
+  if (m >= 1) return m.toFixed(1) + " min";
+  return Math.round(h * 3600) + " s";
+}
+
+/* ── chart panel ─────────────────────────────────────────────
+   One polished panel: y ticks with VALUES, subtle grid, a metric
+   rendered as bars or a smooth area/line, hover pill readout via
+   title on an invisible column rect (full-height hit area), date
+   labels sparse + always-last. */
+function _chartPanel({buckets, metric, mode, color, fmt, unit, H: H0}) {
+  /* READABLE-AT-A-GLANCE micro-chart (sparkline school):
+     - NO y-axis lines/labels — the max value sits top-left once
+     - x labels: first + last only
+     - bars: full-width rounded columns, one series
+     - area: smooth line + gradient fill
+     - current (last) bucket's value = the big readout, right-top
+     - hover: full-height hit column + tooltip */
+  const H = H0 || 150, W = 560, padL = 10, padR = 10, padT = 26, padB = 20;
+  const data = buckets.slice();
+  if (!data.length) return '<div class="hint">no data</div>';
+  const vals = data.map(d => d[metric] || 0);
+  const max = Math.max(1, ...vals);
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const step = iw / data.length;
+  const v2y = v => padT + ih - (v / max) * ih;
+  const x2c = i => padL + i * step + step / 2;
+
+  // max marker (single label, top-left)
+  let marks = `<text x="${padL}" y="12" font-size="10" font-weight="600"
+    fill="var(--muted, #999)">max ${escHtml(fmt(max))}</text>`;
+  // current readout (last nonzero bucket), top-right — the ticker number
+  const lastIdx = (() => { for (let i = data.length-1; i >= 0; i--) if (vals[i] > 0) return i; return -1; })();
+  if (lastIdx >= 0) {
+    marks += `<text x="${W-padR}" y="12" font-size="13" font-weight="700"
+      text-anchor="end" fill="${color}">${escHtml(fmt(vals[lastIdx]))}${escHtml(unit||"")}</text>`;
+  }
+
+  if (mode === "bar") {
+    const bw = Math.max(2, step * 0.62);
+    data.forEach((d, i) => {
+      const v = vals[i];
+      const y = v2y(v), h = padT + ih - y;
+      marks += `<rect x="${(x2c(i)-bw/2).toFixed(1)}" y="${y.toFixed(1)}"
+        width="${bw.toFixed(1)}" height="${Math.max(v>0?2.5:0, h).toFixed(1)}"
+        rx="${Math.min(4, bw/3)}"
+        fill="${color}" opacity="${i === lastIdx ? 1 : 0.72}"/>`;
+    });
+  } else {
+    const pts = data.map((d, i) => [x2c(i), v2y(vals[i])]);
+    if (pts.length === 1) {
+      marks += `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="3.5" fill="${color}"/>`;
+    } else {
+      let path = `M ${pts[0][0]} ${pts[0][1]}`;
+      for (let i = 1; i < pts.length; i++) {
+        const [x0, y0] = pts[i-1], [x1, y1] = pts[i];
+        const cx = (x0 + x1) / 2;
+        path += ` C ${cx} ${y0}, ${cx} ${y1}, ${x1} ${y1}`;
+      }
+      const gid = `g${metric}${Math.round(Math.random()*1e4)}`;
+      marks += `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="${color}" stop-opacity="0.35"/>
+        <stop offset="1" stop-color="${color}" stop-opacity="0.02"/>
+      </linearGradient></defs>`;
+      marks += `<path d="${path} L ${pts[pts.length-1][0]} ${padT+ih}
+        L ${pts[0][0]} ${padT+ih} Z" fill="url(#${gid})"/>
+        <path d="${path}" fill="none" stroke="${color}" stroke-width="2.5"
+        stroke-linejoin="round" opacity="0.95"/>`;
+      pts.forEach(([x, y], i) => {
+        if (vals[i] > 0)
+          marks += `<circle cx="${x}" cy="${y}" r="3" fill="${color}"
+          stroke="var(--bg, #fff)" stroke-width="1.4"/>`;
+      });
+    }
+  }
+  // hover hit columns (full height)
+  data.forEach((d, i) => {
+    const x = padL + i * step;
+    marks += `<rect x="${x}" y="${padT}" width="${step}" height="${ih}"
+      fill="transparent"><title>${escHtml(d.label)} — ${escHtml(fmt(vals[i]))}${escHtml(unit||"")}</title></rect>`;
+  });
+  // x labels: first + last
+  const labs = [0, data.length - 1].filter((v, i, a) => a.indexOf(v) === i);
+  let labels = "";
+  labs.forEach(i => {
+    labels += `<text x="${Math.min(Math.max(x2c(i), 18), W-18)}" y="${H-5}"
+    font-size="10" text-anchor="${i === 0 ? "start" : "end"}"
+    fill="var(--muted, #999)">${escHtml(_xlab(data[i].label, usagePeriod))}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; font-family:inherit; overflow:visible">${marks}${labels}</svg>`;
+}
+
+function _xlab(label, period) {
+  // day 2026-09-22 → "22 Sep" · month 2026-09 → "Sep" · year → "2026"
+  const m = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  if (period === "day") {
+    const [y, mo, d] = label.split("-");
+    return `${parseInt(d)} ${m[(parseInt(mo)||1)-1]||""}`;
+  }
+  if (period === "month") {
+    const [y, mo] = label.split("-");
+    return m[(parseInt(mo)||1)-1] || label;
+  }
+  return label;
+}
+
+function _panelTitle(txt, tip) {
+  return `<div class="hint" style="margin:10px 0 3px; display:flex; justify-content:space-between">
+    <span>${escHtml(txt)}</span>${tip ? `<span>${escHtml(tip)}</span>` : ""}</div>`;
+}
+
+
+
+function _withAvg(buckets) {
+  return buckets.map(b => ({...b,
+    _avglat: b.requests ? +((b.wall_s || 0) / b.requests).toFixed(2) : 0,
+    _spd: (b.wall_s > 0 && (b.tok_out || 0) > 0)
+      ? +(b.tok_out / b.wall_s).toFixed(1) : 0}));
+}
+
+async function loadUsageTotals(light = false) {
+  /* all-time pane = GAUGE CARDS ONLY (same card anatomy as the over-time
+     cards: 2-across, each metric in its own card with gauge + note).
+     Per-model detail lives on the Decode speed pane. light=true: only
+     update values in existing cards (no DOM rebuild — zero flicker). */
+  const box = $("#usage-totals"), per = $("#usage-permodel");
+  if (!box) return;
+  const pane = $("#user-pane-alltime");
+  if (light && pane?.querySelectorAll(".gauge-card").length === 5) {
+    // LIGHT: fetch fresh data, patch in place
+    try {
+      const r = await api("GET", "/api/usage?period=all");
+      const t = r.total || {};
+      let peakDay = {requests: 1, tok_out: 1, tok_in: 1, wall_s: 1, days: 1};
+      try {
+        const dr = await api("GET", "/api/usage?period=day&count=60");
+        const buckets = (dr.buckets || []);
+        const pk = (k) => Math.max(1, ...buckets.map(b => b[k] || 0));
+        peakDay = {requests: pk("requests"), tok_out: pk("tok_out"),
+                   tok_in: pk("tok_in"),
+                   wall_s: Math.max(1, ...buckets.map(b => b.wall_s || 0)),
+                   days: buckets.filter(b => (b.requests||0) > 0).length || 1};
+      } catch (_) {}
+      const spd = r.avg_tok_per_s || 0;
+      const cards = pane.querySelectorAll(".gauge-card");
+      const specs = [
+        [t.requests || 0, peakDay.requests, _fmtTok,
+         `peak day ${_fmtTok(peakDay.requests)}`],
+        [t.tok_out || 0, peakDay.tok_out, _fmtTok,
+         `peak day ${_fmtTok(peakDay.tok_out)}`],
+        [t.tok_in || 0, peakDay.tok_in, _fmtTok,
+         `peak day ${_fmtTok(peakDay.tok_in)}`],
+        [t.hours || 0, (peakDay.wall_s / 3600) * (peakDay.days || 1) || (t.hours || 0.01), _fmtHours, "total"],
+        [spd, Math.max(r.peak_tok_per_s || spd, spd, 1), v => v.toFixed(1), undefined],
+      ];
+      cards.forEach((c, i) => {
+        const [v, m, f, note] = specs[i] || [];
+        if (v !== undefined) _gaugePatch(c, v, m, f, note);
+      });
+      return;
+    } catch (err) { /* fall through to full render */ }
+  }
+  try {
+    const r = await api("GET", "/api/usage?period=all");
+    const t = r.total || {};
+    let peakDay = {requests: 1, tok_out: 1, tok_in: 1};
+    try {
+      const dr = await api("GET", "/api/usage?period=day&count=60");
+      const buckets = (dr.buckets || []);
+      const pk = (k) => Math.max(1, ...buckets.map(b => b[k] || 0));
+      peakDay = {requests: pk("requests"), tok_out: pk("tok_out"),
+                 tok_in: pk("tok_in"),
+                 wall_s: Math.max(1, ...buckets.map(b => b.wall_s || 0)),
+                 days: buckets.filter(b => (b.requests||0) > 0).length || 1};
+    } catch (_) {}
+    const G = (value, max, cls, fmt, unit, note) => `
+      <div class="card gauge-card ${cls}">
+        ${_gaugeSkel(value, Math.max(max, 1e-6), cls, fmt, unit, "", note)}
+      </div>`;
+    const spd = r.avg_tok_per_s || 0;
+    box.innerHTML =
+      G(t.requests || 0, peakDay.requests, "accent",
+        v => _fmtTok(v), "requests all-time",
+        `peak day ${_fmtTok(peakDay.requests)}`) +
+      G(t.tok_out || 0, peakDay.tok_out, "accent",
+        _fmtTok, "tokens out", `peak day ${_fmtTok(peakDay.tok_out)}`) +
+      G(t.tok_in || 0, peakDay.tok_in, "accent", _fmtTok, "tokens in",
+        `peak day ${_fmtTok(peakDay.tok_in)}`) +
+      G(t.hours || 0,
+        (peakDay.wall_s / 3600) * (peakDay.days || 1) || (t.hours || 0.01),
+        "accent", _fmtHours, "compute time", "total") +
+      G(spd, Math.max(r.peak_tok_per_s || spd, spd, 1), "accent",
+        v => v.toFixed(1), "tok/s avg");
+    // per-model bar rows removed from this pane (decode speed pane owns per-model detail)
+    if (per) per.innerHTML = "";
+  } catch (err) {
+    box.textContent = "usage failed: " + err.message;
+  }
+}
+
+
+
+
+async function loadUsageSeries(period, light = false) {
+  usagePeriod = period || usagePeriod;
+  const panes = {
+    requests: "#uc-requests", latency: "#uc-latency",
+    tokens: "#uc-tokens",  errors: "#uc-errors",
+  };
+  const paneEl = $("#user-pane-overtime");
+  const LIGHT = light && paneEl && paneEl.querySelectorAll(".gauge-wrap").length >= 3;
+  try {
+    const q = `period=${usagePeriod}&count=${usagePeriod === "day" ? 14 : usagePeriod === "month" ? 12 : 6}`;
+    const r = await api("GET", "/api/usage?" + q);
+    const buckets = _withAvg(r.buckets || []);
+    const sum = k => buckets.reduce((a, b) => a + (b[k] || 0), 0);
+    const peakOf = k => Math.max(1, ...buckets.map(b => b[k] || 0));
+    const reqs = sum("requests");
+    if (!reqs) {
+      Object.values(panes).forEach(sel => {
+        const e = $(sel);
+        if (e) e.innerHTML = '<span class="hint">no usage in this window yet</span>';
+      });
+      ["#uc-requests-sub", "#uc-latency-sub", "#uc-tokens-sub",
+       "#uc-errors-sub"].forEach(s2 => _uc_sub(s2, ""));
+      return;
+    }
+    const avgLat = buckets.reduce((a, b) =>
+      a + ((b.requests) ? (b._avglat || 0) * b.requests : 0), 0) /
+      Math.max(1, reqs);
+    const peakLat = Math.max(...buckets.map(b => b._avglat || 0));
+    const latRef = Math.max(0.5, peakLat);
+    const wallSum = buckets.reduce((a, b) => a + (b.wall_s || 0), 0);
+    const tokSum = sum("tok_out");
+    const errPct = reqs ? 100 * sum("errors") / reqs : 0;
+    // (selector, cardClass, value, ref, fmt, unitLabel)
+    const peakReqs = peakOf("requests");
+    const peakTok = tokSum > 0 ? peakOf("tok_out") : peakOf("tok_in");
+    const specs = [
+      ["#uc-requests", "accent", reqs, peakReqs,
+       v => _fmtTok(v), "requests", `peak ${_fmtTok(peakReqs)}`],
+      ["#uc-latency", "accent", avgLat, latRef, v => v.toFixed(1), "s / request",
+       `peak ${peakLat.toFixed(1)}s`],
+      ["#uc-tokens", "accent",
+       tokSum > 0 ? tokSum : sum("tok_in"), peakTok,
+       _fmtTok, tokSum > 0 ? "tokens out" : "tokens in (no decode yet)",
+       `peak ${_fmtTok(peakTok)}`],
+      ["#uc-errors", "accent", errPct, Math.max(20, errPct * 1.5),
+       v => v.toFixed(1) + "%", "of requests failed", "rate"],
+    ];
+    for (const [sel, cls, v, m, f, lbl, note] of specs) {
+      const e = $(sel);
+      if (!e) continue;
+      const card = e.closest(".card");
+      if (card) card.classList.add("gauge-card", cls);
+      if (LIGHT && e.querySelector(".gauge-wrap")) {
+        // tokens card may FLIP metric (out↔in) — rebuild only then
+        const wrap = e.querySelector(".gauge-wrap");
+        const nowLbl = (wrap.querySelector("text:nth-of-type(2)") || {}).textContent || "";
+        const wantsLbl = lbl;
+        const flip = sel === "#uc-tokens" &&
+          ((wantsLbl.startsWith("tokens out") && !nowLbl.startsWith("tokens out")) ||
+           (wantsLbl.startsWith("tokens in") && !nowLbl.startsWith("tokens")));
+        if (flip) e.innerHTML = _gaugeSkel(v, m, cls, f, lbl, "", note);
+        else _gaugePatch(card, v, m, f, note);
+      } else {
+        e.innerHTML = _gaugeSkel(v, m, cls, f, lbl, "", note);
+      }
+    }
+    _uc_sub("#uc-requests-sub", `${reqs} total`);
+    _uc_sub("#uc-latency-sub", `${avgLat.toFixed(1)}s avg`);
+    _uc_sub("#uc-tokens-sub", `${_fmtTok(sum("tok_in"))} in`);
+    _uc_sub("#uc-errors-sub", sum("errors") ? `${sum("errors")} errors` : "");
+  } catch (err) {
+    Object.values(panes).forEach(sel => {
+      const e = $(sel);
+      if (e) e.textContent = "failed: " + err.message;
+    });
+  }
+}
+
+async function loadDecodeSpeed() {
+  try {
+    const r = await api("GET", "/api/usage?period=all");
+    renderDecodeSpeedByModel(r, r.tok_out_per_s || {},
+                             r.tok_out_peak_per_s || {});
+  } catch (err) {
+    const box = $("#user-dspeed");
+    if (box) box.textContent = "speed data failed: " + err.message;
+  }
+}
+
+/* ---------------- Activity & Performance (llama-swap metrics) ----------------
+   llama-swap records every request it proxies and samples the swap host's
+   GPUs/CPU/RAM. /api/swap/activity and /api/swap/performance read those
+   (scoped keys see only their granted models); peers' GPUs come from the
+   farm's own /api/stats. One chart per measure, no dual axes. */
+var smTimer = null, smBusy = false;
+const smNum = (v) => (v == null ? "–" : Number(v).toLocaleString());
+function smTime(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+}
+function smTimeS(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+}
+function smDur(ms) {
+  if (ms == null) return "–";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`;
+}
+/* single-series line: max top-left, latest value top-right, first/last
+   time under the plot, full-height hover columns with the exact value */
+function smLine(samples, key, {max, color, fmt, unit, title}) {
+  const W = 360, H = 120, padL = 8, padR = 8, padT = 24, padB = 18;
+  const pts = samples.filter(s => s[key] != null);
+  if (pts.length < 2) return `<div class="sm-chart"><div class="sm-chart-title">${escHtml(title)}</div><div class="hint">no samples yet</div></div>`;
+  const vals = pts.map(s => Number(s[key]));
+  const top = max || Math.max(1, ...vals);
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const x = i => padL + (i / (pts.length - 1)) * iw;
+  const y = v => padT + ih - (Math.min(v, top) / top) * ih;
+  const line = pts.map((s, i) => `${i ? "L" : "M"} ${x(i).toFixed(1)} ${y(vals[i]).toFixed(1)}`).join(" ");
+  const last = vals[vals.length - 1];
+  let svg = `<text x="${padL}" y="12" font-size="10" font-weight="600" fill="var(--muted, #999)">max ${escHtml(fmt(top))}${escHtml(unit)}</text>
+    <text x="${W - padR}" y="13" font-size="13" font-weight="700" text-anchor="end" fill="var(--text)">${escHtml(fmt(last))}${escHtml(unit)}</text>
+    <line x1="${padL}" x2="${W - padR}" y1="${padT + ih}" y2="${padT + ih}" stroke="var(--border-soft)" stroke-width="1"/>
+    <path d="${line} L ${x(pts.length - 1).toFixed(1)} ${padT + ih} L ${padL} ${padT + ih} Z" fill="${color}" opacity="0.12"/>
+    <path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+  const colW = iw / pts.length;
+  pts.forEach((s, i) => {
+    svg += `<rect x="${(x(i) - colW / 2).toFixed(1)}" y="${padT}" width="${colW.toFixed(1)}" height="${ih}" fill="transparent"><title>${escHtml(smTime(s.ts))} — ${escHtml(fmt(vals[i]))}${escHtml(unit)}</title></rect>`;
+  });
+  svg += `<text x="${padL}" y="${H - 4}" font-size="10" fill="var(--muted, #999)">${escHtml(smTime(pts[0].ts))}</text>
+    <text x="${W - padR}" y="${H - 4}" font-size="10" text-anchor="end" fill="var(--muted, #999)">${escHtml(smTime(pts[pts.length - 1].ts))}</text>`;
+  return `<div class="sm-chart"><div class="sm-chart-title">${escHtml(title)}</div><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escHtml(title)}" style="width:100%; height:auto; overflow:visible">${svg}</svg></div>`;
+}
+function smRenderActivity(a) {
+  const tiles = $("#sm-tiles"), models = $("#sm-models"), rows = $("#sm-rows");
+  if (!a.running) {
+    tiles.innerHTML = ""; models.innerHTML = `<p class="hint">llama-swap is not running — use Launch All.</p>`;
+    rows.innerHTML = ""; return;
+  }
+  if (a.error) { models.innerHTML = `<p class="status-bad">${escHtml(a.error)}</p>`; return; }
+  const sum = (k) => a.models.reduce((t, m) => t + (m[k] || 0), 0);
+  const req = sum("requests"), inTok = sum("input_tokens"), outTok = sum("output_tokens");
+  const sp = a.speed || {};
+  const gens = a.models.filter(m => m.gen_tps);
+  const tile = (label, value, sub) => `<div class="sm-tile"><div class="sm-tile-label">${escHtml(label)}</div><div class="sm-tile-value">${value}</div>${sub ? `<div class="sm-tile-sub">${escHtml(sub)}</div>` : ""}</div>`;
+  tiles.innerHTML =
+    tile("Requests", smNum(req), a.total != null && !a.scoped ? `last ${smNum(a.rows.length)} of ${smNum(a.total)}` : `last ${smNum(a.rows.length)}`) +
+    tile("Input tokens", smNum(inTok), "prompt / text sent in") +
+    tile("Output tokens", smNum(outTok), outTok ? "generated" : "none (embeddings generate none)") +
+    tile("Model speed", sp.median_tps ? `${smNum(Math.round(sp.median_tps))} <small>tok/s</small>` : "–", "input tok/s, median per request") +
+    tile("Throughput", sp.throughput_tps ? `${smNum(Math.round(sp.throughput_tps))} <small>tok/s</small>` : "–", sp.window_s ? `input tokens over ${smDur(sp.window_s * 1000)} of wall time` : "input tokens ÷ wall time") +
+    tile("Generation speed", gens.length ? `${smNum(Math.round(gens.reduce((t, m) => t + m.gen_tps, 0) / gens.length))} <small>tok/s</small>` : "–", gens.length ? "llama-server timings" : "no chat requests yet");
+  $("#sm-models-note").textContent = a.scoped ? "· only models your key can use" : `· over the last ${a.rows.length} requests`;
+  models.innerHTML = a.models.length ? `<table class="sm-table"><thead><tr><th>Model</th><th>Task</th><th>Requests</th><th>Errors</th><th>Input tok</th><th>Output tok</th><th>Input tok/s (median)</th><th>Throughput tok/s</th><th>Gen tok/s</th></tr></thead><tbody>${
+    a.models.map(m => `<tr><td>${escHtml(m.model)}</td><td>${escHtml(m.task || "–")}</td><td>${smNum(m.requests)}</td><td>${m.errors ? `<span class="status-bad">${smNum(m.errors)}</span>` : "0"}</td><td>${smNum(m.input_tokens)}</td><td>${smNum(m.output_tokens)}</td><td>${smNum(m.median_tps)}</td><td>${smNum(m.throughput_tps)}</td><td>${smNum(m.gen_tps)}</td></tr>`).join("")
+  }</tbody></table>` : `<p class="hint">No requests recorded yet.</p>`;
+  smLastActivity = a;
+  smRenderRows();
+}
+/* recent requests: click a row to open its headers/body underneath
+   (admins only). Failed requests are kept by the farm; others only
+   while llama-swap still has them (~30 s). The open row survives the
+   5 s refresh. */
+let smLastActivity = null, smOpenCap = null;
+const smDetails = {};
+function smDetailHtml(d) {
+  if (!d) return `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> loading…</p>`;
+  if (d.error) return `<p class="status-bad">${escHtml(d.error)}</p>`;
+  const hdrs = h => Object.entries(h || {}).map(([k, v]) => `${escHtml(k)}: ${escHtml(String(v))}`).join("\n") || "–";
+  const enc = d.req_body_utf8 === false
+    ? `<p class="status-bad"><i class="fa-solid fa-triangle-exclamation"></i> The request body is not valid UTF-8 — the client sent text in another encoding (for example a Windows code page). llama-server rejects such JSON.</p>` : "";
+  const resp = d.resp_body != null
+    ? `<pre class="sm-pre">${escHtml(d.resp_body)}</pre>`
+    : `<p class="hint">llama-swap did not record the response body.</p>`;
+  return `${enc}
+    <div class="sm-detail-grid">
+      <div><div class="sm-chart-title">Request body (${smNum(d.req_body_bytes)} bytes)</div><pre class="sm-pre">${escHtml(d.req_body ?? "–")}</pre>
+        <div class="sm-chart-title">Request headers</div><pre class="sm-pre">${hdrs(d.req_headers)}</pre></div>
+      <div><div class="sm-chart-title">Response body</div>${resp}
+        <div class="sm-chart-title">Response headers</div><pre class="sm-pre">${hdrs(d.resp_headers)}</pre></div>
+    </div>
+    <p class="hint">${d.source === "kept" ? "Kept by the farm (failed request)." : "Fetched live from llama-swap."} Credentials are hidden.</p>`;
+}
+function smRenderRows() {
+  const a = smLastActivity, rows = $("#sm-rows");
+  if (!a || !rows) return;
+  const cols = a.scoped ? 8 : 9;
+  rows.innerHTML = a.rows.length ? `<table class="sm-table"><thead><tr><th>Time</th><th>Model</th><th>Path</th><th>Status</th><th>Input tok</th><th>Output tok</th><th>Duration</th><th>Speed</th>${a.scoped ? "" : "<th>Client</th>"}</tr></thead><tbody>${
+    a.rows.slice(0, 100).map(r => {
+      const ok = (r.status || 0) < 400;
+      const speed = r.gen_tps ? `${smNum(Math.round(r.gen_tps))} gen tok/s` : r.input_tps ? `${smNum(Math.round(r.input_tps))} in tok/s` : "–";
+      const cap = r.capture_id || "";
+      const open = cap && cap === smOpenCap;
+      const tr = `<tr class="${cap ? "sm-click" : ""}${open ? " sm-open" : ""}" data-cap="${escHtml(cap)}" title="${cap ? "Show request details" : ""}"><td>${cap ? `<i class="fa-solid ${open ? "fa-chevron-down" : "fa-chevron-right"} sm-caret"></i> ` : ""}${escHtml(smTimeS(r.ts))}</td><td>${escHtml(r.model || "–")}</td><td><code>${escHtml(r.path || "")}</code></td><td><span class="${ok ? "status-ok" : "status-bad"}"><i class="fa-solid ${ok ? "fa-circle-check" : "fa-triangle-exclamation"}"></i> ${escHtml(String(r.status ?? "–"))}</span></td><td>${smNum(r.input_tokens)}</td><td>${smNum(r.output_tokens)}</td><td>${smDur(r.duration_ms)}</td><td>${speed}</td>${a.scoped ? "" : `<td>${escHtml((r.src || "").replace(/^ip:/, ""))}</td>`}</tr>`;
+      return open ? tr + `<tr class="sm-detail"><td colspan="${cols}">${smDetailHtml(smDetails[cap])}</td></tr>` : tr;
+    }).join("")
+  }</tbody></table>` : "";
+}
+on("#sm-rows", "click", async (e) => {
+  const tr = e.target.closest("tr.sm-click");
+  if (!tr) return;
+  const cap = tr.dataset.cap;
+  smOpenCap = smOpenCap === cap ? null : cap;
+  smRenderRows();
+  if (!smOpenCap || (smDetails[cap] && !smDetails[cap].error)) return;
+  smDetails[cap] = null;
+  smRenderRows();
+  try { smDetails[cap] = await api("GET", `/api/swap/capture/${encodeURIComponent(cap)}`); }
+  catch (err) { smDetails[cap] = {error: err.message}; }
+  smRenderRows();
+});
+async function smRefresh() {
+  if (smBusy) return;
+  smBusy = true;
+  const st = $("#sm-status");
+  try {
+    const a = await api("GET", "/api/swap/activity?limit=200");
+    smRenderActivity(a);
+    if (st) { st.textContent = a.running ? "live" : "swap down"; st.className = `serving-ind ${a.running ? "status-ok" : "status-warn"}`; }
+  } catch (e) {
+    if (st) { st.textContent = "error"; st.className = "serving-ind status-bad"; }
+    toast(e.message, "bad");
+  }
+  smBusy = false;
+}
+function smStart() { smRefresh(); clearInterval(smTimer); smTimer = setInterval(smRefresh, 5000); }
+function smStop() { clearInterval(smTimer); smTimer = null; }
+on("#sm-refresh", "click", smRefresh);
+
+/* ---------------- Performance (farm's own per-machine history) ----------------
+   /api/stats/history: every machine sampled in the background by
+   stats_history (master locally, peers through their agents). One chart
+   per measure, one line per device, a single y-axis; gridlines and
+   ticks on both axes; hovering shows every device's value at that time. */
+let perfTimer = null, perfBusy = false, perfRefreshSec = 10;
+const PERF_COLORS = ["#3987e5", "#d95926", "#199e70", "#c98500"];   // validated categorical slots 1-4
+const perfCharts = {};                                                // chart id -> {series, opts, geometry}
+function perfClock(ms, withSec) {
+  const d = new Date(ms);
+  return d.toLocaleTimeString([], withSec ? {hour: "2-digit", minute: "2-digit", second: "2-digit"} : {hour: "2-digit", minute: "2-digit"});
+}
+/* series: [{label, color, pts: [{t, v, note}]}]; opts: {id, title, unit, max, fmt} */
+function perfChart(series, opts) {
+  const W = 640, H = 240, padL = 40, padR = 12, padT = 12, padB = 26;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const all = series.flatMap(s => s.pts);
+  const legend = `<div class="pf-legend">${series.map(s => `<span><i style="background:${s.color}"></i>${escHtml(s.label)}</span>`).join("")}</div>`;
+  if (all.length < 2) return `<div class="pf-chart"><div class="pf-title">${escHtml(opts.title)}</div>${legend}<p class="hint">collecting samples…</p></div>`;
+  const t0 = Math.min(...all.map(p => p.t)), t1 = Math.max(...all.map(p => p.t));
+  const span = Math.max(1, t1 - t0);
+  const ymax = opts.max || Math.max(1, ...all.map(p => p.v)) * 1.1;
+  const x = t => padL + ((t - t0) / span) * iw;
+  const y = v => padT + ih - (Math.min(v, ymax) / ymax) * ih;
+  let g = "";
+  // y grid: 10 steps, label every other line
+  for (let i = 0; i <= 10; i++) {
+    const v = ymax * i / 10, yy = y(v).toFixed(1);
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}" stroke="var(--text-2)" stroke-opacity="${i % 2 ? 0.12 : 0.25}" stroke-width="1"${i % 2 ? ' stroke-dasharray="2 4"' : ""}/>`;
+    if (i % 2 === 0) g += `<text x="${padL - 6}" y="${(+yy + 3).toFixed(1)}" font-size="10" text-anchor="end" fill="var(--text-2)">${escHtml(opts.fmt(v))}</text>`;
+  }
+  // x ticks: about 6, on round seconds/minutes
+  const steps = [10, 15, 30, 60, 120, 300, 600, 900, 1800].map(s => s * 1000);
+  const step = steps.find(s => span / s <= 6) || 3600000;
+  const withSec = step < 60000;
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+    const xx = x(t).toFixed(1);
+    g += `<line x1="${xx}" x2="${xx}" y1="${padT}" y2="${padT + ih}" stroke="var(--text-2)" stroke-opacity="0.18" stroke-width="1" stroke-dasharray="2 4"/>
+      <text x="${xx}" y="${H - 8}" font-size="10" text-anchor="middle" fill="var(--text-2)">${escHtml(perfClock(t, withSec))}</text>`;
+  }
+  g += `<line x1="${padL}" x2="${W - padR}" y1="${padT + ih}" y2="${padT + ih}" stroke="var(--text-2)" stroke-width="1"/>`;
+  for (const s of series) {
+    if (s.pts.length < 2) continue;
+    const d = s.pts.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  g += `<line class="pf-cross" x1="0" x2="0" y1="${padT}" y2="${padT + ih}" stroke="var(--text)" stroke-width="1" opacity="0"/>
+    <rect class="pf-hit" x="${padL}" y="${padT}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  perfCharts[opts.id] = {series, opts, t0, span, padL, iw, W};
+  return `<div class="pf-chart" data-chart="${opts.id}"><div class="pf-title">${escHtml(opts.title)}</div>${legend}
+    <div class="pf-plot"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escHtml(opts.title)}">${g}</svg><div class="pf-tip" hidden></div></div></div>`;
+}
+/* hover: only inside a chart's plot area (the .pf-hit rect); leaving it
+   hides the tip at once. The position is remembered so the tip comes
+   back right after the periodic re-render instead of vanishing. */
+let perfHoverAt = null;            // {chart, clientX} while the pointer is on a plot
+function perfShowAt(box, clientX) {
+  const c = box && perfCharts[box.dataset.chart];
+  if (!c) return;
+  const svg = box.querySelector("svg"), tip = box.querySelector(".pf-tip"), cross = box.querySelector(".pf-cross");
+  const r = svg.getBoundingClientRect();
+  const sx = (clientX - r.left) * (c.W / r.width);
+  const t = c.t0 + Math.max(0, Math.min(1, (sx - c.padL) / c.iw)) * c.span;
+  const rows = c.series.map(s => {
+    let best = null;
+    for (const p of s.pts) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+    return best ? {s, p: best} : null;
+  }).filter(Boolean);
+  if (!rows.length) return;
+  const tt = rows[0].p.t, cx = c.padL + ((tt - c.t0) / c.span) * c.iw;
+  cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("opacity", "0.5");
+  tip.innerHTML = `<div class="pf-tip-time">${escHtml(perfClock(tt, true))}</div>` + rows.map(({s, p}) =>
+    `<div><i style="background:${s.color}"></i>${escHtml(s.label)} <b>${escHtml(c.opts.fmt(p.v))}${escHtml(c.opts.unit)}</b>${p.note ? ` <span class="hint">${escHtml(p.note)}</span>` : ""}</div>`).join("");
+  tip.hidden = false;
+  const left = clientX - r.left;
+  tip.style.left = left > r.width / 2 ? "" : `${left + 14}px`;
+  tip.style.right = left > r.width / 2 ? `${r.width - left + 14}px` : "";
+}
+function perfHideAll() {
+  document.querySelectorAll("#perf-machines .pf-tip").forEach(t => { t.hidden = true; });
+  document.querySelectorAll("#perf-machines .pf-cross").forEach(l => l.setAttribute("opacity", "0"));
+}
+function perfHover(e) {
+  if (!e.target.classList?.contains("pf-hit")) {      // title, legend, axes, gaps
+    if (perfHoverAt) { perfHoverAt = null; perfHideAll(); }
+    return;
+  }
+  const box = e.target.closest(".pf-chart");
+  if (perfHoverAt && perfHoverAt.chart !== box.dataset.chart) perfHideAll();
+  perfHoverAt = {chart: box.dataset.chart, clientX: e.clientX};
+  perfShowAt(box, e.clientX);
+}
+function perfLeave() { perfHoverAt = null; perfHideAll(); }
+function perfRestoreHover() {
+  if (!perfHoverAt) return;
+  const box = document.querySelector(`#perf-machines .pf-chart[data-chart="${perfHoverAt.chart}"]`);
+  if (box) perfShowAt(box, perfHoverAt.clientX);
+}
+function perfRender(h) {
+  const box = $("#perf-machines");
+  const machines = h.machines || [];
+  // devices: one per GPU, labelled by machine (and GPU when a machine has several)
+  const gpuSeries = [], hostSeries = [];
+  let ci = 0;
+  for (const m of machines) {
+    const rows = m.samples || [];
+    const idxs = [...new Set(rows.flatMap(r => (r.gpus || []).map(g => String(g.index))))];
+    for (const idx of idxs) {
+      const name = (rows.flatMap(r => r.gpus || []).find(g => String(g.index) === idx) || {}).name || `GPU ${idx}`;
+      gpuSeries.push({m, idx, name, color: PERF_COLORS[ci++ % PERF_COLORS.length],
+        label: idxs.length > 1 ? `${m.name} · GPU ${idx}` : m.name});
+    }
+  }
+  machines.forEach((m, i) => hostSeries.push({m, color: PERF_COLORS[i % PERF_COLORS.length], label: m.name}));
+  const gpuPts = (d, f) => (d.m.samples || []).map(r => {
+    const g = (r.gpus || []).find(x => String(x.index) === d.idx);
+    const v = g ? f(g) : null;
+    return v == null ? null : {t: r.ts * 1000, v: v.v, note: v.note};
+  }).filter(Boolean);
+  const hostPts = (d, f) => (d.m.samples || []).map(r => { const v = f(r); return v == null ? null : {t: r.ts * 1000, v: v.v, note: v.note}; }).filter(Boolean);
+  const pct = v => `${Math.round(v)}`;
+  const gb = v => Number(v).toFixed(1);
+  // current values per machine
+  const tiles = machines.map(m => {
+    const r = (m.samples || [])[m.samples.length - 1];
+    if (!r) return `<div class="sm-tile"><div class="sm-tile-label">${escHtml(m.name)}</div><div class="sm-tile-sub">no samples yet</div></div>`;
+    const gl = (r.gpus || []).map(g => {
+      const vp = g.mem_total_gb ? Math.round(100 * g.mem_used_gb / g.mem_total_gb) : null;
+      return `<div class="sm-tile-sub">${escHtml(g.name || "GPU")}: <b>${pct(g.util || 0)} %</b> · VRAM ${gb(g.mem_used_gb || 0)}/${gb(g.mem_total_gb || 0)} GB${vp != null ? ` (${vp} %)` : ""}${g.temp > 0 ? ` · ${g.temp} °C` : ""}</div>`;
+    }).join("");
+    const rp = r.ram_total_gb ? Math.round(100 * r.ram_used_gb / r.ram_total_gb) : null;
+    return `<div class="sm-tile"><div class="sm-tile-label">${escHtml(m.name)}${m.role === "master" ? ' <span class="badge badge-master">master</span>' : ""}</div>${gl}
+      <div class="sm-tile-sub">CPU <b>${pct(r.cpu || 0)} %</b> · RAM ${gb(r.ram_used_gb || 0)}/${gb(r.ram_total_gb || 0)} GB${rp != null ? ` (<b>${rp} %</b>)` : ""}</div></div>`;
+  }).join("");
+  const charts = [
+    perfChart(gpuSeries.map(d => ({...d, pts: gpuPts(d, g => g.util == null ? null : {v: g.util})})),
+      {id: "gpu-util", title: "GPU utilization (%)", unit: " %", max: 100, fmt: pct}),
+    perfChart(gpuSeries.map(d => ({...d, pts: gpuPts(d, g => g.mem_total_gb ? {v: 100 * g.mem_used_gb / g.mem_total_gb, note: `${gb(g.mem_used_gb)}/${gb(g.mem_total_gb)} GB`} : null)})),
+      {id: "gpu-vram", title: "VRAM used (%)", unit: " %", max: 100, fmt: pct}),
+    perfChart(gpuSeries.map(d => ({...d, pts: gpuPts(d, g => g.temp > 0 ? {v: g.temp} : null)})),
+      {id: "gpu-temp", title: "GPU temperature (°C)", unit: " °C", max: 100, fmt: pct}),
+    perfChart(hostSeries.map(d => ({...d, pts: hostPts(d, r => r.cpu == null ? null : {v: r.cpu})})),
+      {id: "cpu", title: "CPU (%)", unit: " %", max: 100, fmt: pct}),
+    perfChart(hostSeries.map(d => ({...d, pts: hostPts(d, r => r.ram_total_gb ? {v: 100 * r.ram_used_gb / r.ram_total_gb, note: `${gb(r.ram_used_gb)}/${gb(r.ram_total_gb)} GB`} : null)})),
+      {id: "ram", title: "RAM used (%)", unit: " %", max: 100, fmt: pct}),
+  ].join("");
+  box.innerHTML = `<div class="sm-tiles">${tiles}</div><div class="pf-grid">${charts}</div>`;
+  perfRestoreHover();
+}
+async function perfRefresh() {
+  if (perfBusy) return;
+  perfBusy = true;
+  const st = $("#perf-status"), box = $("#perf-machines");
+  const minutes = $("#perf-minutes")?.value || 15;
+  try {
+    const h = await api("GET", `/api/stats/history?minutes=${minutes}`);
+    if (!h.enabled) box.innerHTML = `<p class="hint">The background sampler is off — pick a sampling interval to start it.</p>`;
+    else perfRender(h);
+    const smp = $("#perf-sample");
+    if (smp) {
+      if (h.enabled && document.activeElement !== smp) smp.value = String(h.interval);
+      smp.disabled = !h.can_set_interval;
+      smp.title = h.can_set_interval ? "How often the farm measures every machine" : "admin only";
+    }
+    if (st) { st.textContent = h.enabled ? `sampled every ${h.interval} s` : "sampler off"; st.className = `serving-ind ${h.enabled ? "status-ok" : "status-warn"}`; }
+  } catch (e) {
+    if (st) { st.textContent = "error"; st.className = "serving-ind status-bad"; }
+    toast(e.message, "bad");
+  }
+  perfBusy = false;
+}
+function perfSchedule() {
+  clearInterval(perfTimer); perfTimer = null;
+  if (perfRefreshSec > 0) perfTimer = setInterval(perfRefresh, perfRefreshSec * 1000);
+}
+function perfStart() { perfRefresh(); perfSchedule(); }
+function perfStop() { clearInterval(perfTimer); perfTimer = null; }
+on("#perf-refresh", "click", perfRefresh);
+on("#perf-minutes", "change", perfRefresh);
+on("#perf-every", "change", (e) => { perfRefreshSec = Number(e.target.value) || 0; perfSchedule(); });
+on("#perf-sample", "change", async (e) => {
+  try {
+    const r = await api("POST", API_STATS + "/history/interval", {seconds: Number(e.target.value)});
+    toast(`Sampling every ${r.interval} s`, "ok");
+  } catch (err) { toast(err.message, "bad"); }
+  perfRefresh();
+});
+on("#perf-machines", "mousemove", perfHover);
+on("#perf-machines", "mouseleave", perfLeave);
+document.getElementById("perf-machines")?.addEventListener("mouseout", (e) => {
+  // left a plot area for something that is not a plot area: hide now
+  if (e.target.classList?.contains("pf-hit") && !e.relatedTarget?.classList?.contains("pf-hit")) perfLeave();
+});
+
 /* ===================== Farm Addons · MCP ===================== */
 let _addonsAce = null;
 let _addonsEditingId = null;
@@ -3613,7 +15442,7 @@ async function addonsSaveEditor() {
   if (!_addonsEditingId && spec.source === "registry") {
     const ok = await uiConfirm(
       `Install "${spec.registry_name || spec.namespace}" from the registry?\n\n` +
-      "MCP servers run code on this computer as you. Only install " +
+      "MCP servers run code on this farm box as the farm user. Only install " +
       "publishers you trust.");
     if (!ok) return;
     spec.confirmed = true;
@@ -3747,7 +15576,7 @@ async function addonsShowClients() {
   try {
     const txt = await _addonsTextFetch("/api/addons/clients");
     const data = JSON.parse(txt);
-    const parts = ["# Llama Harness — MCP client configuration", ""];
+    const parts = ["# Farm Addons — client configuration", ""];
     if (data.url) parts.push(`Endpoint: \`${data.url}\``, "");
     if (data.tls_ca_url) parts.push(`Local CA: \`${data.tls_ca_url}\``, "");
     for (const c of (data.clients || [])) {
@@ -3867,6 +15696,224 @@ async function loadAddonsMcp() {
   }
 }
 
+function renderAccessMcpGrid(servers, selected) {
+  const grid = $("#acc-mcp-grid");
+  if (!grid) return;
+  accessMcpSel = new Set(selected || []);
+  grid.innerHTML = (servers || []).map(s => {
+    const tok = String(s.id);
+    const on = accessMcpSel.has(tok);
+    const name = s.display_name || s.namespace || tok;
+    const sub = [];
+    if (s.namespace && s.namespace !== name) sub.push(s.namespace);
+    sub.push(s.transport || "stdio");
+    if (s.runtime) sub.push(s.runtime);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-mcp="${escHtml(tok)}" title="${escHtml(name)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-plug chip-icon"></i>
+      <span class="chip-name">${escHtml(name)}</span>
+      <span class="chip-sub">${escHtml(sub.join(" · "))}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no MCP servers yet — add one on Farm Addons → MCP</span>';
+  grid.querySelectorAll("[data-acc-mcp]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accMcp;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessMcpSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
+      else { accessMcpSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessSkillsGrid(items, selected) {
+  const grid = $("#acc-skills-grid");
+  if (!grid) return;
+  accessSkillsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(s => {
+    const slug = String(s.slug || s.name || "");
+    const on = accessSkillsSel.has(slug);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-skill="${escHtml(slug)}" title="${escHtml(s.description || slug)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-book chip-icon"></i>
+      <span class="chip-name">${escHtml(slug)}</span>
+      <span class="chip-sub">${escHtml(s.description || "")}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no skills installed yet — add one on Farm Addons → Skills</span>';
+  grid.querySelectorAll("[data-acc-skill]").forEach(card => {
+    card.onclick = () => {
+      const slug = card.dataset.accSkill;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
+      else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessAgentsGrid(items, selected) {
+  const grid = $("#acc-agents-grid");
+  if (!grid) return;
+  accessAgentsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(a => {
+    const id = String(a.id || "");
+    const on = accessAgentsSel.has(id);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-agent="${escHtml(id)}" title="${escHtml(a.description || id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-robot chip-icon"></i>
+      <span class="chip-name">${escHtml(id)}</span>
+      <span class="chip-sub">${escHtml(a.description || "")}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no agents available — add one on Farm Addons → Agents</span>';
+  grid.querySelectorAll("[data-acc-agent]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accAgent;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessAgentsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessAgentsSel.add(id); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessHarnessGrid(items, selected) {
+  const grid = $("#acc-harness-grid");
+  if (!grid) return;
+  accessHarnessSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(h => {
+    const id = String(h.id || "");
+    const on = accessHarnessSel.has(id);
+    const label = String(h.label || id);
+    const sub = h.available === false
+      ? (h.code ? `unavailable (${h.code})` : "unavailable")
+      : String(h.driver || "");
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-harness="${escHtml(id)}" title="${escHtml(label)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-terminal chip-icon"></i>
+      <span class="chip-name">${escHtml(label)}</span>
+      <span class="chip-sub">${escHtml(sub)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no external agent harnesses configured</span>';
+  grid.querySelectorAll("[data-acc-harness]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accHarness;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessHarnessSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessHarnessSel.add(id); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function syncHarnessAccessChips() {
+  const restricted = $("#acc-harness-restrict")?.value === "true";
+  document.querySelectorAll("#chips-harness-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-harness-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function renderAccessPluginsGrid(items, selected) {
+  const grid = $("#acc-plugins-grid");
+  if (!grid) return;
+  accessPluginsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(p => {
+    const id = String(p.id || "");
+    const on = accessPluginsSel.has(id);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-plugin="${escHtml(id)}" title="${escHtml(p.name || id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-plug chip-icon"></i>
+      <span class="chip-name">${escHtml(p.name || id)}</span>
+      <span class="chip-sub">${escHtml(id)}${p.version ? " · " + escHtml(p.version) : ""}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no plugins installed yet — add one on Farm Addons → Plugins</span>';
+  grid.querySelectorAll("[data-acc-plugin]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accPlugin;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessPluginsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessPluginsSel.add(id); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessPromptsGrid(items, selected) {
+  const grid = $("#acc-prompts-grid");
+  if (!grid) return;
+  accessPromptsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(p => {
+    const slug = String(p.slug || "");
+    const on = accessPromptsSel.has(slug);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-prompt="${escHtml(slug)}" title="${escHtml(p.description || p.name || slug)}">
+      <span class="chip-name">${escHtml(p.name || slug)}</span>
+      <span class="chip-sub">${escHtml(slug)}</span></div>`;
+  }).join("") || '<span class="hint">No prompts installed.</span>';
+  grid.querySelectorAll("[data-acc-prompt]").forEach(el => {
+    el.onclick = () => {
+      const slug = el.dataset.accPrompt;
+      if (accessPromptsSel.has(slug)) accessPromptsSel.delete(slug);
+      else accessPromptsSel.add(slug);
+      el.classList.toggle("sel", accessPromptsSel.has(slug));
+    };
+  });
+}
+
+function renderAccessQdrantGrid(items, selected) {
+  const grid = $("#acc-qdrant-grid");
+  if (!grid) return;
+  accessQdrantSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(n => {
+    const name = String(n);
+    const on = accessQdrantSel.has(name);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-qdrant="${escHtml(name)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-database chip-icon"></i>
+      <span class="chip-name">${escHtml(name)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No collections yet — create one on Farm Addons → RAG</span>';
+  grid.querySelectorAll("[data-acc-qdrant]").forEach(card => {
+    card.onclick = () => {
+      const name = card.dataset.accQdrant;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessQdrantSel.delete(name); cb.checked = false; card.classList.remove("sel"); }
+      else { accessQdrantSel.add(name); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function syncMemoryAccessChips() {
+  const restricted = $("#acc-memory-restrict")?.value === "true";
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b =>
+    b.classList.toggle("active", b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-memory-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function renderAccessMemoryGrid(pools, selected) {
+  const grid = $("#acc-memory-grid");
+  if (!grid) return;
+  accessMemorySel = new Set(selected || []);
+  grid.innerHTML = (pools || []).map(p => {
+    const on = accessMemorySel.has(p.id);
+    const icon = p.kind === "obsidian" ? "fa-brain" : "fa-database";
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-pool="${escHtml(p.id)}" title="${escHtml(p.id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid ${icon} chip-icon"></i>
+      <span class="chip-name">${escHtml(p.label || p.id)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No memory pools yet — install Qdrant or Obsidian.</span>';
+  grid.querySelectorAll("[data-acc-pool]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accPool;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessMemorySel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessMemorySel.add(id); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
 
 const _addonsRegApplyDebounced = (() => {
   let t = null;
@@ -5007,7 +17054,7 @@ function addonsSkillsClientsText(base, served) {
     : ["_(this key's catalog currently serves no skills)_"];
   const plain = base.replace(/\/skills\/k\/[^/]+$/, "/skills");
   return [
-    "# Llama Harness — Skills client setup", "",
+    "# Farm Addons — Skills client setup", "",
     "## 1) Install (recommended: local folder)", "",
     "Fetch once with your **own farm key in an Authorization header**. The key is",
     "not written into any URL or config file; only the skill files are stored.", "",
@@ -5247,6 +17294,7 @@ on("#addons-skill-view-delete", "click", async () => {
     loadAddonsSkills();
   } catch (e) { toast(e.message, "bad"); }
 });
+
 
 
 /* ---- Skills index: all skills via server-side pagination/search ---- */
@@ -5646,6 +17694,166 @@ function openMemoryPanel(id) {
   if (id === "viz") loadVizCollections();
 }
 
+function _memCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: rect.width || 800, h: rect.height || 500 };
+}
+
+function _forceLayout(nodes, edges, iters) {
+  const n = nodes.length;
+  const R = 260;
+  for (let i = 0; i < n; i++) {
+    const a = (i / Math.max(1, n)) * Math.PI * 2;
+    nodes[i].x = Math.cos(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].y = Math.sin(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].vx = 0; nodes[i].vy = 0;
+  }
+  const rep = 5200, spring = 0.012, springLen = 60, center = 0.0016, damp = 0.85;
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy + 0.01;
+        const f = rep / d2;
+        a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+      }
+    }
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+      const f = (d - springLen) * spring;
+      const fx = dx / d * f, fy = dy / d * f;
+      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+    }
+    for (const p of nodes) {
+      p.vx -= p.x * center; p.vy -= p.y * center;
+      p.x += p.vx * 0.9; p.y += p.vy * 0.9;
+      p.vx *= damp; p.vy *= damp;
+    }
+  }
+}
+
+function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const { ctx, w, h } = _memCanvas(canvas);
+  const nodes = rawNodes.map(n => Object.assign({}, n, { x: 0, y: 0, vx: 0, vy: 0 }));
+  const idx = new Map(nodes.map((n, i) => [n.id, i]));
+  const edges = (rawEdges || []).map(e =>
+    typeof e[0] === "number" ? [e[0], e[1]] : [idx.get(e[0]), idx.get(e[1])])
+    .filter(e => e[0] != null && e[1] != null && e[0] !== e[1]);
+  _forceLayout(nodes, edges, opts.iters || 240);
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const p of nodes) {
+    minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
+    miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
+  }
+  const spanX = (maxx - minx) || 1, spanY = (maxy - miny) || 1;
+  const pad = 50;
+  const fit = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
+  const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+  const palette = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb7185", "#60a5fa"];
+  nodes.forEach((p, i) => {
+    p.sx = w / 2 + (p.x - cx) * fit;
+    p.sy = h / 2 + (p.y - cy) * fit;
+    p.r = opts.nodeRadius ? opts.nodeRadius(p) : 4;
+    p.color = p.color || (p.kind === "provider" ? "#fbbf24" : palette[i % palette.length]);
+  });
+
+  const view = { k: 1, tx: 0, ty: 0, hover: null };
+  function render(t) {
+    if (!canvas.offsetParent) { canvas._memRaf = null; return; }
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.2);
+    bg.addColorStop(0, "#0e1524"); bg.addColorStop(1, "#070a10");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(w / 2 + view.tx, h / 2 + view.ty);
+    ctx.scale(view.k, view.k);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.lineWidth = 1;
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      ctx.strokeStyle = "rgba(120,150,200,0.13)";
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+    for (const p of nodes) {
+      const hov = view.hover === p;
+      const r = p.r * (hov ? 1.7 : 1);
+      const glow = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, Math.max(6, r * 3));
+      glow.addColorStop(0, p.color + "cc");
+      glow.addColorStop(0.4, p.color + "44");
+      glow.addColorStop(1, p.color + "00");
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(6, r * 3), 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+      if (hov || p.kind === "provider" || (opts.labelLarge && p.r > 9)) {
+        ctx.fillStyle = "#e6edf7";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(String(p.label || "").slice(0, 40), p.sx, p.sy - r - 8);
+      }
+    }
+    ctx.restore();
+    if (view.hover) {
+      const p = view.hover;
+      const txt = String(p.label || "").slice(0, 60);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(380, ctx.measureText(txt).width + 18);
+      let bx = p.sx + 14, by = p.sy + 14;
+      if (bx + tw > w) bx = w - tw - 8;
+      if (by > h - 30) by = h - 34;
+      ctx.fillStyle = "rgba(10,15,24,0.94)";
+      ctx.strokeStyle = "rgba(120,150,200,0.35)";
+      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx + 9, by + 16);
+    }
+    canvas._memRaf = requestAnimationFrame(render);
+  }
+
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.k = Math.min(6, Math.max(0.3, view.k * Math.exp(-e.deltaY * 0.0015)));
+  };
+  let drag = null;
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
+    canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.tx = drag.tx + (e.clientX - drag.x);
+      view.ty = drag.ty + (e.clientY - drag.y);
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = (mx - (w / 2 + view.tx)) / view.k + w / 2;
+    const wy = (my - (h / 2 + view.ty)) / view.k + h / 2;
+    let best = null, bd = 15 * 15;
+    for (const p of nodes) {
+      const dx = p.sx - wx, dy = p.sy - wy, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = p; }
+    }
+    view.hover = best;
+  };
+  canvas.style.cursor = "grab";
+  if (canvas._memRaf) cancelAnimationFrame(canvas._memRaf);
+  canvas._memRaf = requestAnimationFrame(render);
+}
 
 async function loadMemoryGraph() {
   const host = $("#memory-graph-providers");
@@ -5741,11 +17949,19 @@ async function openGraphProvider(id) {
   } catch (e) { host.textContent = e.message; }
 }
 
+const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
+  "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 
-async function loadVizCollections() {
+async function loadVizCollections(auto) {
   const list = $("#memory-viz-list");
   const st = $("#memory-viz-status");
-  if (list) list.textContent = "loading…";
+  const prev = {};
+  document.querySelectorAll("[data-viz-coll]").forEach(c => {
+    prev[c.dataset.vizColl] = !!c.checked;
+  });
+  const prevObs = document.querySelector("[data-viz-obs]")?.checked;
+  const prevBrain = document.querySelector("[data-viz-brain]")?.checked;
+  if (list && !auto) list.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
@@ -5763,25 +17979,29 @@ async function loadVizCollections() {
       if (!brain) brainErr = "no brain data";
     } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
+    _vizLayerColors = new Map();
+    names.forEach(n => _vizLayerColors.set(n, _vizColorForName(n)));
+    if (obs) _vizLayerColors.set("obsidian", _vizColorForName("obsidian"));
+    if (brain) _vizLayerColors.set("brain", _vizColorForName("brain"));
     let html = "";
     names.forEach((n, i) => {
-      const color = palette[i % palette.length];
+      const color = _vizLayerColors.get(n) || _vizColorForName(n);
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
+        <input type="checkbox" data-viz-coll="${escHtml(n)}" ${auto && n in prev ? (prev[n] ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
     });
     if (obs) {
-      const color = palette[names.length % palette.length];
+      const color = _vizLayerColors.get("obsidian") || _vizColorForName("obsidian");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-obs="1" checked>
+        <input type="checkbox" data-viz-obs="1" ${auto && prevObs !== undefined ? (prevObs ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
     if (brain) {
-      const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
+      const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-brain="1" checked>
+        <input type="checkbox" data-viz-brain="1" ${auto && prevBrain !== undefined ? (prevBrain ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Harness brain</span></label>`;
     } else if (brainErr) {
@@ -5792,13 +18012,18 @@ async function loadVizCollections() {
     }
     if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "")
       + (brain ? " + Harness brain" : (brainErr ? " + brain unavailable" : ""));
-    if (!list) return;
+    const sig = names.join("\n") + "|" + obs + "|" + brain + "|" + brainErr;
+    const added = auto && Object.keys(prev).length ? names.filter(n => !(n in prev)) : [];
+    if (auto && sig === _vizCollectionsSig) return added;
+    _vizCollectionsSig = sig;
+    if (!list) return added;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
-      return;
+      return added;
     }
     list.innerHTML = html;
-  } catch (e) { if (list) list.textContent = _friendlyError(e); }
+    return added;
+  } catch (e) { if (list) list.textContent = _friendlyError(e); return []; }
 }
 function _rgba(color, a) {
   color = String(color || "").trim();
@@ -5851,9 +18076,31 @@ function _themeVars() {
 }
 
 function _vizPalette() {
-  const t = _themeVars();
-  return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
-          "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+  // Perceptually separated hues (no near-duplicate greens/purples).
+  return ["#ff4d8d", "#2fbf71", "#ffb020", "#4d8dff",
+          "#b06cff", "#18c7d8", "#ff7a45", "#e04fd2",
+          "#8fd14f", "#ff5c5c", "#6ee7ff", "#c9a227"];
+}
+
+function _vizColorForName(name) {
+  name = String(name || "");
+  if (name === "obsidian") return "#ffd60a";  // ink/notes: reserved yellow
+  const key = "farm-viz-layer-colors-v2";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
+  if (saved[name]) return saved[name];
+  const palette = _vizPalette();
+  const used = new Set(Object.values(saved));
+  used.add("#ffd60a");  // reserved for Obsidian
+  let start = _vizHashInt(name, palette.length);
+  let color = palette[start % palette.length];
+  for (let n = 0; n < palette.length; n++) {
+    const c = palette[(start + n) % palette.length];
+    if (!used.has(c)) { color = c; break; }
+  }
+  saved[name] = color;
+  try { localStorage.setItem(key, JSON.stringify(saved)); } catch (_) {}
+  return color;
 }
 
 // ---- click-to-focus detail panel (shared by Points + Brain visualizers) ----
@@ -5917,16 +18164,6 @@ function _vizShowFocus({ label, coll, neighbors, onPick, onExit }) {
       if (nb && nb.onPick) nb.onPick();
     });
   });
-}
-
-// Build index -> [neighbour indices] from an edge list.
-function _vizAdjacency(edges, N) {
-  const adj = new Map();
-  for (const [a, b] of edges) {
-    let la = adj.get(a); if (!la) { la = []; adj.set(a, la); } la.push(b);
-    let lb = adj.get(b); if (!lb) { lb = []; adj.set(b, lb); } lb.push(a);
-  }
-  return adj;
 }
 
 // Click-pair detection that does not depend on the native dblclick event.
@@ -6075,26 +18312,53 @@ function _vizRenderPointModal({ kind, coll, data }) {
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
 let _vizActivityTimer = null;
+let _vizCollectionsSig = null;
+let _vizCollectionsPolled = 0;
+let _vizLayerColors = new Map();
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
+let _vizDataStale = false;
+let _vizRefreshing = false;
 function _scheduleVizRefresh() {
-  const canvas = document.getElementById("memory-viz-canvas");
-  if (!canvas || !canvas.offsetParent) return;
-  _vizActivity.freshUntil = Math.max(_vizActivity.freshUntil, Date.now() + 4000);
-  if (_vizRerenderTimer) return;
+  // Data changed: append only NEW points. Never rebuild the graph here.
+  _vizDataStale = true;
+  if (_vizRerenderTimer || _vizRefreshing) return;
   _vizRerenderTimer = setTimeout(async () => {
     _vizRerenderTimer = null;
-    if (_vizRerendering) return;
-    _vizRerendering = true;
-    try { await runMemoryViz(); } catch (_) {}
-    _vizRerendering = false;
-  }, 1800);
+    const canvas = document.getElementById("memory-viz-canvas");
+    if (!canvas || !canvas.offsetParent) { _vizDataStale = false; return; }
+    _vizRefreshing = true;
+    try { await runMemoryViz({ append: true, keepView: true }); } catch (_) {}
+    finally {
+      _vizRefreshing = false;
+      if (_vizDataStale) _scheduleVizRefresh();
+    }
+  }, 3000);
 }
+async function _vizRefreshIfStale() {
+  const canvas = document.getElementById("memory-viz-canvas");
+  if (!_vizDataStale || !canvas || !canvas.offsetParent) return;
+  _vizDataStale = false;
+  try { await runMemoryViz({ keepView: true }); } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) _vizRefreshIfStale();
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest('nav button[data-tab="addons-rag"]')) {
+    setTimeout(_vizRefreshIfStale, 250);
+  }
+});
 
 function _vizActivityActive() {
-  return Date.now() < _vizActivity.freshUntil &&
-    (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
+  // Follow the last known ids. Do not use a client-side timer: polls can be
+  // late while the server is busy, and a timer made the lights fade even
+  // though activity ids were still present.
+  return _vizActivity.ids.size > 0;
+}
+function _isActive(id, coll) {
+  return _vizActivity.ids.has(String(id));
 }
 function stopVizActivityPolling() {
   if (_vizActivityTimer) {
@@ -6118,10 +18382,11 @@ async function startVizActivityPolling() {
       }
       if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
       if ((r.ids || []).length || (r.collections || []).length) {
-        const age = Math.max(0, (r.now || Date.now()) - r.last);
-        // Only keep the brain "hot" while proxy reads are actually
-        // happening: one poll interval plus jitter, not a long tail.
-        _vizActivity.freshUntil = Date.now() + Math.max(0, 2000 - age);
+        // Follow the server's actual hot window (30s) from the last event.
+        // Fixed short bridges kept expiring between slow ingest batches.
+        const hold = Math.max(10000, (Number(r.window) || 30) * 1000);
+        _vizActivity.freshUntil = Math.max(Date.now(),
+          (Number(r.last) || Date.now()) + hold);
       } else {
         _vizActivity.freshUntil = 0;
       }
@@ -6130,960 +18395,19 @@ async function startVizActivityPolling() {
         _vizDataRev = r.data_rev;
         _scheduleVizRefresh();
       }
+      if (Date.now() - _vizCollectionsPolled > 10000) {
+        _vizCollectionsPolled = Date.now();
+        loadVizCollections(true).then(added => {
+          if (added && added.length &&
+              $("#tab-addons-rag")?.classList.contains("active")) {
+            runMemoryViz({ append: true, keepView: true });
+          }
+        }).catch(() => {});
+      }
     } catch (e) { /* ignore */ }
   };
   tick();
   _vizActivityTimer = setInterval(tick, 1500);
-}
-
-function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
-  if (!act.length) return;
-  const tt = ts || 0;
-  ctx.globalCompositeOperation = "lighter";
-  ctx.strokeStyle = th.accent;
-  ctx.fillStyle = th.accent;
-  if (drawLinks) {
-  // links: each active -> its 2 nearest active neighbours
-  const links = [], seen = new Set(), A = act.length;
-  for (let a = 0; a < A; a++) {
-    const ia = act[a];
-    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
-    for (let b = 0; b < A; b++) {
-      if (b === a) continue;
-      const ib = act[b];
-      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
-      const d = dx * dx + dy * dy;
-      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
-      else if (d < d2) { d2 = d; b2 = b; }
-    }
-    for (const b of [b1, b2]) {
-      if (b < 0) continue;
-      const ia2 = act[a], ib2 = act[b];
-      const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
-      if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
-    }
-  }
-  for (const [ia, ib] of links) {
-    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
-    ctx.globalAlpha = 0.10 * glow;
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(sx[ia], sy[ia]); ctx.lineTo(sx[ib], sy[ib]); ctx.stroke();
-    for (const off of [0, 0.5]) {
-      const t = ((tt / 800 + ((ia + ib) % 11) * 0.09 + off) % 1);
-      const px = sx[ia] + dx * t, py = sy[ia] + dy * t;
-      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
-      ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
-    }
-  }
-  }
-  for (const i of act) {
-    const ph = (i % 13) * 0.5;
-    const t = ((tt / 900 + ph) % 1);
-    const rr = 3 + t * 12;
-    ctx.globalAlpha = (1 - t) * 0.30 * glow;
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], rr, 0, 6.2832); ctx.stroke();
-    const flash = 0.65 + 0.35 * Math.sin(tt / 110 + ph * 3);
-    ctx.globalAlpha = glow * flash;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.2 + 1.2 * flash, 0, 6.2832); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-}
-
-
-function _boltLinks3D(P, act, maxD) {
-  const A = act.length, out = [], seen = new Set();
-  const md2 = maxD * maxD;
-  for (let a = 0; a < A; a++) {
-    const ia = act[a], i3 = ia * 3;
-    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
-    for (let b = 0; b < A; b++) {
-      if (b === a) continue;
-      const ib = act[b], j3 = ib * 3;
-      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
-            dz = P[i3 + 2] - P[j3 + 2];
-      const d = dx * dx + dy * dy + dz * dz;
-      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
-      else if (d < d2) { d2 = d; b2 = b; }
-    }
-    for (const b of [b1, b2]) {
-      if (b < 0) continue;
-      const ib = act[b], j3 = ib * 3;
-      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
-            dz = P[i3 + 2] - P[j3 + 2];
-      if (dx * dx + dy * dy + dz * dz > md2) continue;
-      const key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push([ia, ib]);
-      if (out.length >= 80) return out;
-    }
-  }
-  return out;
-}
-
-function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
-  // Jagged bolts between precomputed active pairs; used by Brain mode.
-  if (!act.length) return;
-  const tt = ts || 0;
-  ctx.globalCompositeOperation = "lighter";
-  ctx.strokeStyle = th.accent;
-  ctx.fillStyle = th.accent;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  for (const [ia, ib] of links) {
-    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
-    const len = Math.hypot(dx, dy);
-    if (len < 2) continue;
-    const nx = -dy / len, ny = dx / len;
-    const seed = ((ia * 131 + ib * 17) % 997) / 997;
-    const phase = tt / 150 + seed * 6.2832;
-    const nseg = Math.max(4, Math.min(14, Math.round(len / 24)));
-    const pts = [];
-    for (let k = 0; k <= nseg; k++) {
-      const t = k / nseg;
-      const env = Math.sin(Math.PI * t);  // tapered ends
-      const j = (Math.sin(phase + k * 2.7 + seed * 13) +
-                 0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
-                (2.2 + len * 0.03) * env;
-      pts.push([sx[ia] + dx * t + nx * j, sy[ia] + dy * t + ny * j]);
-    }
-    const stroke = () => {
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
-      ctx.stroke();
-    };
-    ctx.globalAlpha = 0.16 * glow;
-    ctx.lineWidth = 6;
-    stroke();
-    ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow;
-    ctx.lineWidth = 1.5;
-    stroke();
-    const t = ((tt / 650 + seed) % 1);
-    const k = Math.min(nseg - 1, Math.floor(t * nseg));
-    const ft = t * nseg - k;
-    const px = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * ft;
-    const py = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * ft;
-    ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t));
-    ctx.beginPath(); ctx.arc(px, py, 1.9, 0, 6.2832); ctx.fill();
-  }
-  for (const i of act) {
-    const ph = (i % 13) * 0.5;
-    const flash = 0.5 + 0.5 * Math.sin(tt / 95 + ph * 4);
-    ctx.globalAlpha = glow * flash * 0.5;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], 1.4 + 1.3 * flash, 0, 6.2832); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-}
-
-function _vizNext(canvas, frame) {
-  const id = requestAnimationFrame(frame);
-  if (canvas) canvas._vizRaf = id;
-  return id;
-}
-
-function renderCloud3D(canvasId, points, opts) {
-  opts = opts || {};
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const N = points.length;
-  if (!N) return;
-  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
-  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
-  const GEN = (canvas._vizGen || 0) + 1;
-  canvas._vizGen = GEN;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || 800, h = rect.height || 500;
-  canvas.width = Math.max(1, Math.floor(w * dpr));
-  canvas.height = Math.max(1, Math.floor(h * dpr));
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const th = _themeVars();
-  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
-  mo.observe(document.documentElement,
-    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-  canvas._vizMo = mo;
-
-  const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
-  const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
-  const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
-  const idIndex = new Map();
-  for (let i = 0; i < N; i++) {
-    const p = points[i];
-    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
-    const s = Math.sqrt(1 - u * u);
-    x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
-    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
-    col[i] = th.accent;
-    lab[i] = p.label || "";
-    idA[i] = String(p.id != null ? p.id : i);
-    collA[i] = p.coll || "";
-    idIndex.set(idA[i], i);
-  }
-  // semantic kNN edges via 3D grid
-  const CELL = 0.16, K = 2, grid = new Map();
-  const gkey = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
-    }
-    if (cand.length > 12) cand.sort((a, b) => {
-      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
-      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
-      return da - db;
-    });
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-    }
-  }
-  const adj = _vizAdjacency(edges, N);
-  _vizHideFocus();
-
-  const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
-  const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
-  const scale = Math.min(w, h) * 0.55;
-  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
-  let suppressClick = false;
-  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
-  const FOCUS_ZOOM = 3.2;
-  let actCache = [], actRev = -1;
-  const t0 = performance.now();
-  const entrance = opts.entranceMs || 1400;
-  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
-
-  function frame(ts) {
-    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
-    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
-    if (lastT && ts - lastT < targetMs) {
-      raf = _vizNext(canvas, frame); return;
-    }
-    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    if (auto) view.yaw += dt * 0.00013;
-    const elapsed = ts - t0;
-    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
-    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    const dist = 3.2;
-    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
-    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(800, i * (800 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const ax = x0[i] + (tx[i] - x0[i]) * e;
-      const ay = y0[i] + (ty[i] - y0[i]) * e;
-      const az = z0[i] + (tz[i] - z0[i]) * e;
-      cx[i] = ax; cy[i] = ay; cz[i] = az;
-      const x1 = ax * cyaw - az * syaw;
-      const z1 = ax * syaw + az * cyaw;
-      const y1 = ay * cp - z1 * sp;
-      const z2 = ay * sp + z1 * cp;
-      const persp = dist / (dist + z2 * 0.6);
-      sxA[i] = w / 2 + x1 * scale * zEff * persp;
-      syA[i] = h / 2 - y1 * scale * zEff * persp;
-      dA[i] = z2;
-    }
-    // Keep the focused node centred while zoomed (fades back on exit).
-    if (focusLast != null && focusAmt > 0.001) {
-      const offx = (w / 2 - sxA[focusLast]) * focusAmt;
-      const offy = (h / 2 - syA[focusLast]) * focusAmt;
-      for (let i = 0; i < N; i++) { sxA[i] += offx; syA[i] += offy; }
-      if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; focusLast = null; }
-    }
-    ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-    const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    const edgeStep = N > 12000 ? 6 : N > 6000 ? 3 : N > 3000 ? 2 : 1;
-    if (edges.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
-      }
-      ctx.stroke();
-    }
-
-    const hotTarget = _vizActivityActive() ? 1 : 0;
-    const fadeMs = hotTarget > glow ? 380 : 900;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
-    const hot = glow > 0.02;
-    // faint additive halo only
-    const idleCol = _desat(th.accent, 0.72);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = idleCol;
-    const breath = 0.9 + 0.1 * Math.sin(ts / 650);
-    if (N <= 7000) {
-      ctx.globalAlpha = 0.045 * ep * breath * (1 - 0.3 * glow);
-      const gr = (N > 4000 ? 2.4 : 3.2) * breath;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
-      ctx.fill();
-    }
-    // solid cores: normal blending keeps the accent hue (no white blowout)
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
-    const cr = N > 6000 ? 0.9 : 1.4;
-    if (N > 3500) {
-      for (let i = 0; i < N; i++) {
-        ctx.fillRect(sxA[i] - cr, syA[i] - cr, cr * 2, cr * 2);
-      }
-    } else {
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
-      ctx.fill();
-    }
-    if (hot) {
-      if (actRev !== _vizRev) {
-        actRev = _vizRev;
-        actCache = [];
-        for (const id of _vizActivity.ids) {
-          const i = idIndex.get(id);
-          if (i !== undefined) actCache.push(i);
-        }
-      }
-      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false);
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    // Focused subgraph: the clicked node plus its direct neighbours.
-    if (focusLast != null && focusAmt > 0.01) {
-      const fa = focusAmt;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.55 * fa;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]); }
-      }
-      ctx.stroke();
-      ctx.fillStyle = th.accent;
-      for (const j of focusNeighbors) {
-        ctx.globalAlpha = 0.85 * fa;
-        ctx.beginPath(); ctx.arc(sxA[j], syA[j], 2.4, 0, 6.2832); ctx.fill();
-      }
-      if (focusIdx != null) {
-        ctx.globalAlpha = 0.95 * fa;
-        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 7, 0, 6.2832); ctx.stroke();
-        ctx.fillStyle = th.accent;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 3, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      if (focusIdx != null) {
-        const txt = String(lab[focusIdx] || "").slice(0, 70);
-        ctx.font = "12px system-ui, sans-serif";
-        const tw = Math.min(430, ctx.measureText(txt).width + 18);
-        let bx = sxA[focusIdx] + 10, by = syA[focusIdx] + 10;
-        if (bx + tw > w) bx = w - tw - 8;
-        if (by > h - 30) by = h - 34;
-        ctx.fillStyle = _rgba(th.surface, 0.96);
-        ctx.strokeStyle = _rgba(th.accent, 0.7);
-        ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-        ctx.fillStyle = th.text; ctx.textAlign = "left";
-        ctx.fillText(txt, bx + 9, by + 16);
-      }
-    }
-    if (view.hover != null && view.hover < N) {
-      const i = view.hover;
-      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
-      const txt = String(lab[i] || "").slice(0, 70);
-      ctx.font = "12px system-ui, sans-serif";
-      const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx = sxA[i] + 10, by = syA[i] + 10;
-      if (bx + tw > w) bx = w - tw - 8;
-      if (by > h - 30) by = h - 34;
-      ctx.fillStyle = _rgba(th.surface, 0.96);
-      ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-      ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx + 9, by + 16);
-    }
-    raf = _vizNext(canvas, frame);
-  }
-
-  function pickNode(mx, my) {
-    let best = null, bd = 12 * 12;
-    for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    return best;
-  }
-  function focusOn(i) {
-    focusIdx = i; focusLast = i; auto = false;
-    const nb = (adj.get(i) || []);
-    focusNeighbors = new Set(nb);
-    _vizShowFocus({
-      label: lab[i] || idA[i], coll: collA[i],
-      neighbors: nb.map(j => ({
-        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
-      })),
-      onExit: clearFocus,
-    });
-  }
-  function clearFocus() {
-    focusIdx = null;
-    _vizHideFocus();
-  }
-  const tap = _vizTapTracker();
-  canvas.onmousedown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
-  };
-  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
-  canvas.onmousemove = (e) => {
-    if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-        suppressClick = true; tap.reset();
-      }
-      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
-      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
-      return;
-    }
-    const r = canvas.getBoundingClientRect();
-    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
-  };
-  canvas.onclick = (e) => {
-    if (suppressClick) { suppressClick = false; return; }
-    const r = canvas.getBoundingClientRect();
-    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
-    if (hit.double) {
-      const idx = hit.idx;
-      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
-      return;
-    }
-    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
-  };
-  canvas.onwheel = (e) => {
-    e.preventDefault();
-    view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
-  };
-  // Native dblclick is unreliable here (the zoom moves the node); the click
-  // pair above opens the modal. Suppress the browser default only.
-  canvas.ondblclick = (e) => { e.preventDefault(); };
-  canvas.style.cursor = "grab";
-  if (raf) cancelAnimationFrame(raf);
-  raf = _vizNext(canvas, frame);
-}
-
-
-function _brainEdges(pts) {
-  const N = pts.length, CELL = 0.16, K = 2, grid = new Map();
-  const key = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = key(Math.floor(pts[i].x / CELL), Math.floor(pts[i].y / CELL), Math.floor(pts[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(pts[i].x / CELL), iy = Math.floor(pts[i].y / CELL), iz = Math.floor(pts[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(key(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
-    }
-    if (cand.length > 12) {
-      cand.sort((a, b) => {
-        const da = (pts[a].x - pts[i].x) ** 2 + (pts[a].y - pts[i].y) ** 2 + (pts[a].z - pts[i].z) ** 2;
-        const db = (pts[b].x - pts[i].x) ** 2 + (pts[b].y - pts[i].y) ** 2 + (pts[b].z - pts[i].z) ** 2;
-        return da - db;
-      });
-    }
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-    }
-  }
-  return edges;
-}
-
-
-let _BRAIN_MESH = null;
-function _brainMesh() {
-  if (_BRAIN_MESH) return _BRAIN_MESH;
-  const segs = [], verts = [];
-  function addSurface(fn, latN, lonN, lonStep, filter) {
-    const P = [];
-    for (let i = 0; i <= latN; i++) {
-      P[i] = [];
-      for (let j = 0; j <= lonN; j++) P[i][j] = fn(i / latN, j / lonN);
-    }
-    for (let i = 0; i <= latN; i++) {
-      for (let j = 0; j < lonN; j++) segs.push([P[i][j], P[i][j + 1]]);
-    }
-    for (let j = 0; j <= lonN; j += lonStep) {
-      for (let i = 0; i < latN; i++) segs.push([P[i][j], P[i + 1][j]]);
-    }
-    for (let i = 0; i <= latN; i++) {
-      for (let j = 0; j <= lonN; j++) {
-        if ((i === 0 || i === latN) && j > 0) continue;
-        const pt = P[i][j];
-        if (!filter || filter(pt)) verts.push(pt);
-      }
-    }
-  }
-  // Cerebrum: one continuous mass (no two-cheek split), frontal taper,
-  // temporal-lobe bulge, midline longitudinal fissure groove.
-  addSurface((u, v) => {
-    const theta = u * Math.PI, phi = v * 2 * Math.PI;
-    const nx = Math.sin(theta) * Math.cos(phi);
-    const ny = Math.cos(theta);
-    const nz = Math.sin(theta) * Math.sin(phi);
-    const front = Math.max(0, nz), back = Math.max(0, -nz);
-    let ax = 0.72, ay = 0.46, az = 0.82;
-    ax *= 1 - 0.18 * front * front;
-    ay *= 1 - 0.10 * front;
-    ax *= 1 - 0.10 * back * back;
-    const temp = Math.max(0, -ny) * Math.max(0, 1 - Math.abs(nz - 0.10) / 0.55);
-    ax += 0.09 * temp;
-    const gyri = 1 + 0.03 * Math.sin(7 * phi) * Math.sin(4 * theta)
-      + 0.02 * Math.sin(13 * phi) * Math.sin(6 * theta + 1);
-    let x = nx * ax * gyri;
-    let y = ny * ay * gyri;
-    let z = nz * az * gyri;
-    const mid = Math.max(0, 1 - Math.abs(nx) / 0.16) * Math.max(0, ny);
-    y -= 0.07 * mid;
-    if (ny < -0.5) y *= 0.95;
-    return { x, y, z };
-  }, 22, 40, 3, null);
-  // Cerebellum: tucked under the back-bottom.
-  addSurface((u, v) => {
-    const theta = u * Math.PI, phi = v * 2 * Math.PI;
-    const r = 1 + 0.02 * Math.sin(12 * phi);
-    return {
-      x: Math.sin(theta) * Math.cos(phi) * 0.34 * r,
-      y: -0.36 + Math.cos(theta) * 0.20 * r,
-      z: -0.52 + Math.sin(theta) * Math.sin(phi) * 0.24 * r,
-    };
-  }, 10, 24, 3, null);
-  // Brainstem: below, slightly forward of the cerebellum.
-  addSurface((u, v) => {
-    const y = -0.28 - u * 0.5;
-    const r = 0.13 - u * 0.04;
-    const phi = v * 2 * Math.PI;
-    return { x: Math.cos(phi) * r, y, z: -0.28 + Math.sin(phi) * r * 0.8 };
-  }, 6, 16, 4, null);
-  _BRAIN_MESH = { segs, verts };
-  return _BRAIN_MESH;
-}
-
-const BRAIN_REGIONS = (() => {
-  const n = 10, out = [], ga = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < n; i++) {
-    const y = 1 - (i / (n - 1)) * 2;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const th = ga * i;
-    out.push({ n: "region " + (i + 1), x: Math.cos(th) * r, y: y, z: Math.sin(th) * r,
-               rx: 0.3, ry: 0.3, rz: 0.3 });
-  }
-  return out;
-})();
-
-
-function renderBrain3D(canvasId, points, opts) {
-  opts = opts || {};
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const N = points.length;
-  if (!N) return;
-  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
-  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
-  const GEN = (canvas._vizGen || 0) + 1;
-  canvas._vizGen = GEN;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || 800, h = rect.height || 500;
-  canvas.width = Math.max(1, Math.floor(w * dpr));
-  canvas.height = Math.max(1, Math.floor(h * dpr));
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const th = _themeVars();
-  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
-  mo.observe(document.documentElement,
-    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-  canvas._vizMo = mo;
-
-  const mesh = _brainMesh();
-  const segs = mesh.segs, V = mesh.verts;
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
-  const idIndex = new Map();
-  const VL = Math.max(1, V.length);
-  const vdir = new Array(VL);
-  for (let k = 0; k < VL; k++) {
-    const v = V[k];
-    const m = Math.hypot(v.x, v.y, v.z) || 1;
-    vdir[k] = [v.x / m, v.y / m, v.z / m];
-  }
-  const NB = 6, neighbors = new Array(VL);
-  for (let k = 0; k < VL; k++) {
-    const v = V[k], arr = [];
-    for (let j = 0; j < VL; j++) {
-      if (j === k) continue;
-      const dx = v.x - V[j].x, dy = v.y - V[j].y, dz = v.z - V[j].z;
-      arr.push([j, dx * dx + dy * dy + dz * dz]);
-    }
-    arr.sort((a, b) => a[1] - b[1]);
-    neighbors[k] = arr.slice(0, NB).map(a => a[0]);
-  }
-  const P = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    let dx = points[i].x, dy = points[i].y, dz = points[i].z;
-    const dm = Math.hypot(dx, dy, dz);
-    let best = i % VL, bd = -2;
-    if (dm > 1e-6) {
-      dx /= dm; dy /= dm; dz /= dm;
-      for (let k = 0; k < VL; k++) {
-        const d = dx * vdir[k][0] + dy * vdir[k][1] + dz * vdir[k][2];
-        if (d > bd) { bd = d; best = k; }
-      }
-    }
-    const v = V[best] || { x: 0, y: 0, z: 0 };
-    const nb = neighbors[best] || [];
-    let px = v.x, py = v.y, pz = v.z;
-    if (nb.length >= 2) {
-      const n1 = V[nb[Math.floor(Math.random() * nb.length)]];
-      const n2 = V[nb[Math.floor(Math.random() * nb.length)]];
-      let a = Math.random(), b = Math.random();
-      if (a + b > 1) { a = 1 - a; b = 1 - b; }
-      px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
-      py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
-      pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
-    } else if (nb.length === 1) {
-      const n1 = V[nb[0]], t = Math.random();
-      px = v.x + t * (n1.x - v.x);
-      py = v.y + t * (n1.y - v.y);
-      pz = v.z + t * (n1.z - v.z);
-    }
-    P[i * 3] = px;
-    P[i * 3 + 1] = py;
-    P[i * 3 + 2] = pz;
-    col[i] = th.accent;
-    lab[i] = points[i].label || "";
-    idA[i] = String(points[i].id != null ? points[i].id : i);
-    collA[i] = points[i].coll || "";
-    idIndex.set(idA[i], i);
-  }
-  const edges = _brainEdges(points);
-  const adj = _vizAdjacency(edges, N);
-  _vizHideFocus();
-
-  const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
-  const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
-  const scale = Math.min(w, h) * 0.33;
-  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
-  let suppressClick = false;
-  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
-  let panX = 0, panY = 0;
-  const FOCUS_ZOOM = 3.4;
-  let actCache = [], actRev = -1;
-  const buckets = [[], [], []];
-  const t0 = performance.now();
-  const entrance = opts.entranceMs || 1600;
-  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
-
-  function frame(ts) {
-    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
-    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
-    if (lastT && ts - lastT < targetMs) {
-      raf = _vizNext(canvas, frame); return;
-    }
-    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    if (auto) view.yaw += dt * 0.00012;
-    const elapsed = ts - t0;
-    const shellIn = Math.min(1, elapsed / 700);
-    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
-    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
-    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
-    if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; }
-
-    ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-    // shell: bucket lines by depth for depth-aware alpha
-    buckets[0].length = 0; buckets[1].length = 0; buckets[2].length = 0;
-    for (let s = 0; s < segs.length; s++) {
-      const a = segs[s][0], b = segs[s][1];
-      const rax = a.x * cyaw - a.z * syaw;
-      const raz = a.x * syaw + a.z * cyaw;
-      const ray = a.y * cp - raz * sp;
-      const raz2 = a.y * sp + raz * cp;
-      const rbx = b.x * cyaw - b.z * syaw;
-      const rbz = b.x * syaw + b.z * cyaw;
-      const rby = b.y * cp - rbz * sp;
-      const rbz2 = b.y * sp + rbz * cp;
-      const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
-      const ax = w / 2 + panX + rax * scale * zEff * pa;
-      const ay = h / 2 + panY - ray * scale * zEff * pa;
-      const bx = w / 2 + panX + rbx * scale * zEff * pb;
-      const by = h / 2 + panY - rby * scale * zEff * pb;
-      const d = (raz2 + rbz2) / 2;
-      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
-      buckets[bi].push(ax, ay, bx, by);
-    }
-    const alphas = [0.05, 0.12, 0.24];
-    for (let bi = 0; bi < 3; bi++) {
-      const arr = buckets[bi];
-      if (!arr.length) continue;
-      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
-      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
-      ctx.beginPath();
-      for (let k = 0; k < arr.length; k += 4) {
-        ctx.moveTo(arr[k], arr[k + 1]);
-        ctx.lineTo(arr[k + 2], arr[k + 3]);
-      }
-      ctx.stroke();
-    }
-
-    // points
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(800, i * (800 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const px0 = P[i * 3] * e, py0 = P[i * 3 + 1] * e,
-            pz0 = P[i * 3 + 2] * e;
-      const x1 = px0 * cyaw - pz0 * syaw;
-      const z1 = px0 * syaw + pz0 * cyaw;
-      const y1 = py0 * cp - z1 * sp;
-      const z2 = py0 * sp + z1 * cp;
-      const persp = 3.0 / (3.0 + z2 * 0.9);
-      sxP[i] = w / 2 + x1 * scale * zEff * persp;
-      syP[i] = h / 2 - y1 * scale * zEff * persp;
-      dzP[i] = z2;
-    }
-    if (focusLast != null && focusAmt > 0.001) {
-      panX = (w / 2 - sxP[focusLast]) * focusAmt;
-      panY = (h / 2 - syP[focusLast]) * focusAmt;
-      for (let i = 0; i < N; i++) { sxP[i] += panX; syP[i] += panY; }
-      if (focusIdx == null && focusAmt < 0.02) { panX = 0; panY = 0; focusLast = null; }
-    } else { panX = 0; panY = 0; }
-
-    const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
-    // faint semantic edges (behind the points) so connections read in Brain mode
-    if (edges.length && ep > 0 && N <= 8000) {
-      const edgeStep = N > 3000 ? 2 : 1;
-      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
-      }
-      ctx.stroke();
-    }
-
-    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
-    const hotTarget = _vizActivityActive() ? 1 : 0;
-    const fadeMs = hotTarget > glow ? 380 : 900;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
-    const hot = glow > 0.02;
-    // faint additive halo only
-    const idleCol = _desat(th.accent, 0.72);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = idleCol;
-    if (N <= 7000) {
-      ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const gr = 2.0 + 2.4 * (1 - dep);
-        ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
-      }
-      ctx.fill();
-    }
-    // solid cores: normal blending keeps the accent hue
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
-    if (N > 3500) {
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const cr = 0.8 + 1.1 * (1 - dep);
-        ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
-      }
-    } else {
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const cr = 0.8 + 1.1 * (1 - dep);
-        ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
-      }
-      ctx.fill();
-    }
-    if (hot) {
-      if (actRev !== _vizRev) {
-        actRev = _vizRev;
-        actCache = [];
-        for (const id of _vizActivity.ids) {
-          const i = idIndex.get(id);
-          if (i !== undefined) actCache.push(i);
-        }
-      }
-      let act = actCache;
-      if (act.length > 120) {
-        const step = act.length / 120, sampled = [];
-        for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
-        act = sampled;
-      }
-      const bolts = _boltLinks3D(P, act, 2.5);
-      _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    // Focused subgraph: clicked node + its direct neighbours.
-    if (focusLast != null && focusAmt > 0.01) {
-      const fa = focusAmt;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.6 * fa;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); }
-      }
-      ctx.stroke();
-      ctx.fillStyle = th.accent;
-      for (const j of focusNeighbors) {
-        ctx.globalAlpha = 0.9 * fa;
-        ctx.beginPath(); ctx.arc(sxP[j], syP[j], 2.6, 0, 6.2832); ctx.fill();
-      }
-      if (focusIdx != null) {
-        ctx.globalAlpha = 0.95 * fa;
-        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 7, 0, 6.2832); ctx.stroke();
-        ctx.fillStyle = th.accent;
-        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 3, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      if (focusIdx != null) {
-        const txt = String(lab[focusIdx] || "").slice(0, 70);
-        ctx.font = "12px system-ui, sans-serif";
-        const tw = Math.min(430, ctx.measureText(txt).width + 18);
-        let bx2 = sxP[focusIdx] + 10, by2 = syP[focusIdx] + 10;
-        if (bx2 + tw > w) bx2 = w - tw - 8;
-        if (by2 > h - 30) by2 = h - 34;
-        ctx.fillStyle = _rgba(th.surface, 0.96);
-        ctx.strokeStyle = _rgba(th.accent, 0.7);
-        ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
-        ctx.fillStyle = th.text; ctx.textAlign = "left";
-        ctx.fillText(txt, bx2 + 9, by2 + 16);
-      }
-    }
-
-    if (view.hover != null && view.hover < N) {
-      const i = view.hover;
-      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxP[i], syP[i], 6, 0, 6.2832); ctx.stroke();
-      const txt = String(lab[i] || "").slice(0, 70);
-      ctx.font = "12px system-ui, sans-serif";
-      const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx2 = sxP[i] + 10, by2 = syP[i] + 10;
-      if (bx2 + tw > w) bx2 = w - tw - 8;
-      if (by2 > h - 30) by2 = h - 34;
-      ctx.fillStyle = _rgba(th.surface, 0.96);
-      ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
-      ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx2 + 9, by2 + 16);
-    }
-    raf = _vizNext(canvas, frame);
-  }
-
-  function pickNode(mx, my) {
-    let best = null, bd = 13 * 13;
-    for (let i = 0; i < N; i++) {
-      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    return best;
-  }
-  function focusOn(i) {
-    focusIdx = i; focusLast = i; auto = false;
-    const nb = (adj.get(i) || []);
-    focusNeighbors = new Set(nb);
-    _vizShowFocus({
-      label: lab[i] || idA[i], coll: collA[i],
-      neighbors: nb.map(j => ({
-        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
-      })),
-      onExit: clearFocus,
-    });
-  }
-  function clearFocus() {
-    focusIdx = null;
-    _vizHideFocus();
-  }
-  const tap = _vizTapTracker();
-  canvas.onmousedown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
-  };
-  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
-  canvas.onmousemove = (e) => {
-    if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-        suppressClick = true; tap.reset();
-      }
-      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
-      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
-      return;
-    }
-    const r = canvas.getBoundingClientRect();
-    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
-  };
-  canvas.onclick = (e) => {
-    if (suppressClick) { suppressClick = false; return; }
-    const r = canvas.getBoundingClientRect();
-    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
-    if (hit.double) {
-      const idx = hit.idx;
-      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
-      return;
-    }
-    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
-  };
-  canvas.onwheel = (e) => {
-    e.preventDefault();
-    view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
-  };
-  canvas.ondblclick = (e) => { e.preventDefault(); };
-  canvas.style.cursor = "grab";
-  if (raf) cancelAnimationFrame(raf);
-  raf = _vizNext(canvas, frame);
 }
 
 document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
@@ -7093,7 +18417,9 @@ document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
   });
 });
 
-async function runMemoryViz() {
+async function runMemoryViz(opts) {
+  opts = opts || {};
+  const _canvas = document.getElementById("memory-viz-canvas");
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
@@ -7106,19 +18432,21 @@ async function runMemoryViz() {
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
   const palette = _vizPalette();
-  const all = [];
+  const all = [], allEdges = [];
   let dim = 0, method = "";
   const counts = [];
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
-      const color = palette[ci % palette.length];
+      const color = _vizLayerColors.get(name) || _vizColorForName(name);
       const q = perColl > 0 ? `?max=${perColl}` : "";
       const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
       method = r.method || method;
       const arr = r.points || [];
-      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+        color, id: p.id, coll: name, group: p.group || "" });
+      for (const e of (r.edges || [])) allEdges.push(e);
       counts.push([name, arr.length]);
     }
     if (obsOn) {
@@ -7127,8 +18455,11 @@ async function runMemoryViz() {
         const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color: palette[chosen.length % palette.length],
+                     color: _vizLayerColors.get("obsidian") || _vizColorForName("obsidian"),
                      id: p.id, coll: "obsidian" });
+        }
+        for (const e of (r.edges || [])) {
+          if (arr[e[0]] && arr[e[1]]) allEdges.push([arr[e[0]].id, arr[e[1]].id]);
         }
         counts.push(["Obsidian vault", arr.length]);
       } catch (e) {
@@ -7140,26 +18471,104 @@ async function runMemoryViz() {
         const q = perColl > 0 ? `?max=${perColl}` : "";
         const r = await api("GET", `/api/assistant/brain/points3d${q}`);
         const arr = r.points || [];
-        const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color, id: p.id, coll: "brain" });
+                     color, id: p.id, coll: "brain", group: p.group || "" });
         }
+        for (const e of (r.edges || [])) allEdges.push(e);
         counts.push(["Harness brain", arr.length]);
       } catch (e) {
         counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
       }
     }
-    if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (all.length < 2) {
+      if (_canvas) {
+        if (_canvas._vizRaf) { cancelAnimationFrame(_canvas._vizRaf); _canvas._vizRaf = 0; }
+        if (_canvas._vizMo) { try { _canvas._vizMo.disconnect(); } catch (_) {} _canvas._vizMo = null; }
+        const g = _canvas.getContext("2d");
+        if (g) g.clearRect(0, 0, _canvas.width, _canvas.height);
+        _canvas._vizAppend = null;
+        _canvas._vizIds = new Set();
+        _canvas._vizSig = null;
+      }
+      stopVizActivityPolling();
+      _vizDataStale = false;
+      if (meta) meta.textContent = "No points to graph.";
+      return;
+    }
+    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    const sig = JSON.stringify([chosen, obsOn, brainOn, maxTotal, mode]);
+    if (opts.append && _canvas && _canvas._vizAppend && _canvas._vizSig === sig) {
+      const known = _canvas._vizIds || new Set();
+      const allIds = new Set(all.map(p => String(p.id)));
+      let removed = 0;
+      for (const id of known) if (!allIds.has(id)) removed++;
+      const fresh = all.filter(p => !known.has(String(p.id)));
+      // Deletions cannot be appended: fall through to an in-place rebuild
+      // with the camera preserved. Additions keep the cheap append path.
+      if (!removed) {
+        if (!fresh.length) { _vizDataStale = false; return; }
+        const freshIds = new Set(fresh.map(p => String(p.id)));
+        const freshEdges = allEdges.filter(e =>
+          freshIds.has(String(e[0])) || freshIds.has(String(e[1])));
+        if (_canvas._vizAppend(fresh, freshEdges)) {
+          fresh.forEach(p => known.add(String(p.id)));
+          _canvas._vizIds = known;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+          _vizDataStale = false;
+          return;
+        }
+      }
+    }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
-      const color = palette[i % palette.length];
+      const key = n === "Obsidian vault" ? "obsidian" : (n === "Harness brain" ? "brain" : n);
+      const color = _vizLayerColors.get(key) || _vizColorForName(key);
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
-    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
-    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    const edgeSubset = (pts) => {
+      const ids = new Set(pts.map(p => String(p.id)));
+      return allEdges.filter(e => ids.has(String(e[0])) || ids.has(String(e[1])));
+    };
+    const INIT = 700, STEP = 700;
+    const first = all.slice(0, Math.min(INIT, all.length));
+    if (_canvas) {
+      _canvas._vizIds = new Set(first.map(p => String(p.id)));
+      _canvas._vizSig = sig;
+    }
+    const vizOpts = {
+      entranceMs: opts.keepView ? 0 : (mode === "brain" ? 1600 : 1500),
+      keepView: !!opts.keepView, edges: edgeSubset(first),
+    };
+    if (meta && all.length > first.length) meta.textContent =
+      `${first.length}/${all.length} points · loading…`;
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", first, vizOpts);
+    else renderCloud3D("memory-viz-canvas", first, vizOpts);
+    if (all.length > first.length && _canvas) {
+      const rest = all.slice(first.length);
+      const grow = () => {
+        if (!rest.length) { _vizDataStale = false; return; }
+        const chunk = rest.splice(0, STEP);
+        if (typeof _canvas._vizAppend !== "function" ||
+            !_canvas._vizAppend(chunk, edgeSubset(chunk))) {
+          setTimeout(() => runMemoryViz({ keepView: true }), 0);
+          return;
+        }
+        chunk.forEach(p => _canvas._vizIds.add(String(p.id)));
+        if (meta) meta.textContent =
+          `${all.length - rest.length}/${all.length} points · loading…`;
+        if (rest.length) setTimeout(grow, 16);
+        else {
+          _vizDataStale = false;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+        }
+      };
+      setTimeout(grow, 30);
+    } else {
+      _vizDataStale = false;
+    }
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
@@ -7418,13 +18827,485 @@ on("#qdrant-logs-btn", "click", async () => {
 });
 
 
+
+/* ---------------- Agent terminals (xterm.js + PTYs over /ws/terminal) ---- */
+let _termData = null;
+let _termPanes = [];
+let _adminTabs = null;
+let _termInitialized = false;
+const _TERM_STATE_KEY = "farm-term-panes";
+
+function _termStatus(msg) {
+  const el = $("#term-status");
+  if (el) el.textContent = msg;
+}
+function _termUid() {
+  return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+function _termAgentInfo(id) {
+  return ((_termData && _termData.agents) || []).find(a => a.id === id) || null;
+}
+function _termBaseAgent(x) { return (x || "").replace(/^install:/, ""); }
+
+function _termSaveState() {
+  const st = _termPanes.map(p => ({
+    id: p.id, agent: p.agent, cwd: p.cwdEl.value || "", session: p.session || "",
+  }));
+  try { sessionStorage.setItem(_TERM_STATE_KEY, JSON.stringify(st)); } catch (_) {}
+}
+function _termLoadState() {
+  try {
+    const raw = sessionStorage.getItem(_TERM_STATE_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : null;
+  } catch (_) { return null; }
+}
+
+async function loadTerminalStatus() {
+  const line = $("#term-status-line");
+  try {
+    _termData = await api("GET", "/api/terminal/status");
+  } catch (e) {
+    if (line) line.textContent = "status unavailable: " + e.message;
+    return;
+  }
+  renderTerminalStatus();
+}
+
+function renderTerminalStatus() {
+  const s = _termData;
+  if (!s) return;
+  const line = $("#term-status-line");
+  const newBtn = $("#term-new");
+  if (newBtn) newBtn.disabled = !s.enabled;
+  if (line) {
+    if (!s.pty) {
+      line.innerHTML = `<span class="status-bad">${escHtml(s.reason || "Agent terminals are not supported on this platform.")}</span>`;
+    } else if (!s.enabled) {
+      line.innerHTML = '<span style="color:#d29922">Agent terminals are disabled on this host.</span>';
+    } else {
+      line.innerHTML = `roots: <code>${escHtml((s.roots || []).join("  ·  "))}</code>`;
+    }
+  }
+  _termPanes.forEach(p => termPaneRender(p));
+  _renderTermSessions(s.sessions || []);
+}
+
+function _agentOptions(selected) {
+  return ((_termData && _termData.agents) || []).map(a =>
+    `<option value="${escHtml(a.id)}"${a.id === selected ? " selected" : ""}>${escHtml(a.label)}${a.installed ? "" : " (not installed)"}</option>`).join("");
+}
+
+function termPaneRender(pane) {
+  if (!pane || !pane.el) return;
+  const a = _termAgentInfo(pane.agent);
+  pane.selectEl.innerHTML = _agentOptions(pane.agent);
+  if (a) {
+    if (a.installed) {
+      pane.statusEl.textContent = `● ${a.label} ready`;
+      pane.statusEl.style.color = "#3fb950";
+      pane.installBtn.style.display = "none";
+      pane.connectBtn.disabled = false;
+    } else {
+      pane.statusEl.textContent = `● ${a.label} not installed`;
+      pane.statusEl.style.color = "#d29922";
+      const av = !!(a.install && a.install.available);
+      pane.installBtn.style.display = av ? "" : "none";
+      pane.installBtn.disabled = !av;
+      pane.connectBtn.disabled = true;
+    }
+  } else {
+    pane.statusEl.textContent = "";
+    pane.installBtn.style.display = "none";
+    pane.connectBtn.disabled = false;
+  }
+}
+
+function termCreatePane(opts) {
+  opts = opts || {};
+  const grid = $("#term-grid");
+  if (!grid) return null;
+  const id = opts.id || _termUid();
+  const agent = opts.agent ||
+    ((_termData && (_termData.agents || []).find(a => a.installed) || {}).id) ||
+    "opencode";
+  const el = document.createElement("div");
+  el.className = "term-pane";
+  el.dataset.tid = id;
+  el.innerHTML = `
+    <div class="term-pane-head">
+      <select class="term-pane-agent">${_agentOptions(agent)}</select>
+      <input class="term-pane-cwd" id="term-cwd-${id}" placeholder="cwd (blank = default root)">
+      <button class="small term-pane-folder" title="Pick folder"><i class="fa-solid fa-folder-open"></i></button>
+      <button class="small term-pane-connect" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Connect</button>
+      <button class="small term-pane-install" style="display:none"><i class="fa-solid fa-download"></i> Install</button>
+      <button class="small term-pane-disconnect" title="Disconnect"><i class="fa-solid fa-plug"></i></button>
+      <button class="small danger term-pane-kill" title="Kill session"><i class="fa-solid fa-power-off"></i></button>
+      <button class="small term-pane-clear" title="Clear"><i class="fa-solid fa-eraser"></i></button>
+      <span class="term-pane-status hint" style="margin-left:auto"></span>
+      <button class="small term-pane-close" title="Close pane"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="term-pane-host"></div>`;
+  grid.appendChild(el);
+
+  const pane = {
+    id, agent, session: opts.session || "", installer: false,
+    el,
+    hostEl: el.querySelector(".term-pane-host"),
+    selectEl: el.querySelector(".term-pane-agent"),
+    cwdEl: el.querySelector(".term-pane-cwd"),
+    statusEl: el.querySelector(".term-pane-status"),
+    connectBtn: el.querySelector(".term-pane-connect"),
+    installBtn: el.querySelector(".term-pane-install"),
+    disconnectBtn: el.querySelector(".term-pane-disconnect"),
+    killBtn: el.querySelector(".term-pane-kill"),
+    clearBtn: el.querySelector(".term-pane-clear"),
+    closeBtn: el.querySelector(".term-pane-close"),
+    folderBtn: el.querySelector(".term-pane-folder"),
+    term: null, fit: null, ws: null, observer: null,
+  };
+  pane.cwdEl.value = opts.cwd || "";
+  if (pane.selectEl.querySelector(`option[value="${agent}"]`)) pane.selectEl.value = agent;
+
+  if (window.Terminal) {
+    pane.term = new window.Terminal({
+      cursorBlink: true, fontSize: 13,
+      fontFamily: "JetBrains Mono, Menlo, monospace",
+      scrollback: 5000,
+      theme: { background: "#0d1117", foreground: "#e6edf3" },
+    });
+    const Fit = window.FitAddon && window.FitAddon.FitAddon;
+    if (Fit) { pane.fit = new Fit(); pane.term.loadAddon(pane.fit); }
+    pane.term.open(pane.hostEl);
+    try { pane.fit && pane.fit.fit(); } catch (_) {}
+    pane.term.onData(d => {
+      if (pane.ws && pane.ws.readyState === WebSocket.OPEN) {
+        pane.ws.send(new TextEncoder().encode(d));
+      }
+    });
+    pane.observer = new ResizeObserver(() => {
+      try { pane.fit && pane.fit.fit(); } catch (_) {}
+      termPaneResize(pane);
+    });
+    pane.observer.observe(pane.hostEl);
+    pane.term.writeln("\x1b[90mPick an agent and click Connect (or Install if missing).\x1b[0m");
+  }
+
+  pane.selectEl.onchange = () => {
+    const next = pane.selectEl.value;
+    if (next !== pane.agent) {
+      pane.agent = next; pane.session = ""; pane.installer = false; _termSaveState();
+    }
+    termPaneRender(pane);
+  };
+  pane.cwdEl.onchange = () => {
+    if (pane.session) { pane.session = ""; pane.installer = false; }
+    _termSaveState();
+  };
+  pane.folderBtn.onclick = () => {
+    if (window.openFsBrowse) openFsBrowse(`term-cwd-${id}`, null);
+  };
+  pane.connectBtn.onclick = () => termPaneConnect(pane, false);
+  pane.installBtn.onclick = () => termPaneConnect(pane, true);
+  pane.disconnectBtn.onclick = () => termPaneDisconnect(pane);
+  pane.killBtn.onclick = () => termPaneKill(pane);
+  pane.clearBtn.onclick = () => { if (pane.term) pane.term.clear(); };
+  pane.closeBtn.onclick = () => termRemovePane(pane);
+
+  _termPanes.push(pane);
+  termPaneRender(pane);
+  _termSaveState();
+  return pane;
+}
+
+function termPaneResize(pane) {
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN && pane.term) {
+    pane.ws.send(JSON.stringify({ type: "resize", cols: pane.term.cols, rows: pane.term.rows }));
+  }
+}
+
+function termPaneDisconnect(pane) {
+  if (pane.ws) { try { pane.ws.close(); } catch (_) {} pane.ws = null; }
+}
+
+function termRemovePane(pane) {
+  termPaneDisconnect(pane);
+  if (pane.observer) { try { pane.observer.disconnect(); } catch (_) {} }
+  if (pane.term) { try { pane.term.dispose(); } catch (_) {} }
+  if (pane.el) pane.el.remove();
+  _termPanes = _termPanes.filter(p => p !== pane);
+  _termSaveState();
+}
+
+async function termPaneConnect(pane, install) {
+  if (!pane) return;
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN) return;
+  if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
+  if (!_termData) await loadTerminalStatus();
+  const agent = pane.selectEl.value || "opencode";
+  pane.agent = agent;
+  const a = _termAgentInfo(agent);
+  if (!install && a && !a.installed) {
+    toast(a.label + " is not installed — see the install link", "bad");
+    return;
+  }
+  const cwd = (pane.cwdEl.value || "").trim();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const cols = pane.term ? pane.term.cols : 120;
+  const rows = pane.term ? pane.term.rows : 32;
+  let url = `${proto}://${location.host}/ws/terminal?agent=${encodeURIComponent(agent)}&cols=${cols}&rows=${rows}`;
+  if (cwd) url += `&cwd=${encodeURIComponent(cwd)}`;
+  if (pane.session) url += `&session=${encodeURIComponent(pane.session)}`;
+  if (install) url += "&install=1";
+  termPaneDisconnect(pane);
+  pane.statusEl.textContent = install ? "installing…" : "connecting…";
+  pane.statusEl.style.color = "var(--muted)";
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  pane.ws = ws;
+  const mine = () => pane.ws === ws;
+  ws.onopen = () => { termPaneResize(pane); };
+  ws.onmessage = (ev) => {
+    if (!mine()) return;
+    if (typeof ev.data === "string") {
+      let m = {};
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.type === "hello") {
+        pane.session = m.session || ""; pane.installer = !!m.installer; _termSaveState();
+        pane.statusEl.textContent = `${m.installer ? "installing" : "connected"} · ${m.agent}`;
+        pane.statusEl.style.color = "#3fb950";
+        if (m.exited && pane.term) {
+          pane.term.writeln("\r\n\x1b[33m[session process has exited — Kill or Refresh to reset]\x1b[0m");
+        }
+      } else if (m.type === "error") {
+        if (pane.term) pane.term.writeln(`\r\n\x1b[31m[error] ${m.message}\x1b[0m`);
+        pane.statusEl.textContent = "error"; pane.statusEl.style.color = "#d29922";
+      } else if (m.type === "exited") {
+        pane.statusEl.textContent = "session exited"; pane.statusEl.style.color = "var(--muted)";
+        if (pane.installer) { pane.session = ""; pane.installer = false; _termSaveState(); }
+        setTimeout(loadTerminalStatus, 300);
+      }
+      return;
+    }
+    if (pane.term) pane.term.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = (ev) => {
+    if (!mine()) return;
+    pane.ws = null;
+    pane.statusEl.textContent = ev.code === 1008 ? "closed (auth/disabled)" : "disconnected";
+    pane.statusEl.style.color = "var(--muted)";
+    setTimeout(loadTerminalStatus, 300);
+  };
+  ws.onerror = () => { pane.statusEl.textContent = "websocket error"; };
+}
+
+function termPaneKill(pane) {
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN) {
+    pane.ws.send(JSON.stringify({ type: "kill" }));
+  }
+  pane.session = ""; pane.installer = false; _termSaveState();
+}
+
+function _renderTermSessions(sessions) {
+  const host = $("#term-sessions");
+  if (!host) return;
+  const live = (sessions || []).filter(x => x.alive);
+  host.innerHTML = live.length ? live.map(x => `
+    <div class="server-chip" style="display:flex; align-items:center; gap:8px; padding:8px 10px; margin-bottom:6px">
+      <i class="fa-solid fa-terminal" style="color:var(--accent)"></i>
+      <b>${escHtml(x.agent)}</b>
+      <span class="chip-sub" style="flex:1; overflow-wrap:anywhere">${escHtml(x.cwd)}${x.attached ? " · attached" : ""}</span>
+      <button class="small" data-term-attach="${escHtml(x.id)}" data-term-agent="${escHtml(_termBaseAgent(x.agent))}">Attach</button>
+      <button class="small danger" data-term-ks="${escHtml(x.id)}">Kill</button>
+    </div>`).join("") : '<span class="hint">No running sessions.</span>';
+  host.querySelectorAll("[data-term-attach]").forEach(b => {
+    b.onclick = () => {
+      const sid = b.dataset.termAttach, base = b.dataset.termAgent || "opencode";
+      const existing = _termPanes.find(p => p.session === sid);
+      if (existing) {
+        existing.el.scrollIntoView({ behavior: "smooth", block: "center" });
+        termPaneConnect(existing, false);
+        return;
+      }
+      const p = termCreatePane({ agent: base, session: sid });
+      if (p) termPaneConnect(p, false);
+    };
+  });
+  host.querySelectorAll("[data-term-ks]").forEach(b => {
+    b.onclick = async () => {
+      try { await api("DELETE", "/api/terminal/sessions/" + encodeURIComponent(b.dataset.termKs)); }
+      catch (e) { toast(e.message, "bad"); }
+      loadTerminalStatus();
+    };
+  });
+}
+
+async function initTerminalTab() {
+  if (_adminTabs === false) { _termStatus("admin only"); return; }
+  if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
+  await loadTerminalStatus();
+  if (_termData && !_termData.enabled) {
+    _termStatus(_termData.pty ? "disabled" : "unsupported on this platform");
+    return;
+  }
+  if (!_termInitialized) {
+    _termInitialized = true;
+    const saved = _termLoadState();
+    if (saved && saved.length) {
+      saved.forEach(st => termCreatePane(st));
+    } else {
+      termCreatePane({});
+    }
+    const reconnect = saved ? saved.filter(s => s.session) : [];
+    if (reconnect.length) {
+      setTimeout(() => {
+        for (const st of reconnect) {
+          const p = _termPanes.find(x => x.id === st.id);
+          if (p) termPaneConnect(p, false);
+        }
+      }, 300);
+    }
+  }
+}
+
+on("#term-new", "click", () => {
+  const p = termCreatePane({});
+  if (p && p.fit) { try { p.fit.fit(); } catch (_) {} }
+});
+on("#term-refresh", "click", loadTerminalStatus);
+
+/* Agents terminal is admin-only (single-box tool): reveal its tab only for an
+   admin identity. The backend enforces the same rule on /ws/terminal and the
+   status/install endpoints. */
+function _ensureVisibleActiveTab() {
+  const active = document.querySelector("nav button[data-tab].active");
+  if (active && !active.hidden && !active.closest(".nav-sec.collapsible")?.hidden) return;
+  const dash = document.querySelector('nav button[data-tab="dashboard"]');
+  if (dash && !dash.hidden) dash.click();
+}
+
+function _applyNavSectionVisibility() {
+  document.querySelectorAll("nav .nav-sec.collapsible").forEach(sec => {
+    const tabs = [...sec.querySelectorAll("button[data-tab]")];
+    if (!tabs.length) return;
+    const anyVisible = tabs.some(b => !b.hidden && getComputedStyle(b).display !== "none");
+    sec.hidden = !anyVisible;
+  });
+  _ensureVisibleActiveTab();
+}
+
+function _applyFeatureTabs(me) {
+  const f = me && me.features;
+  if (!f) return;
+  const tab = (name, ok) => {
+    document.querySelectorAll(`nav button[data-tab="${name}"]`)
+      .forEach(b => { b.hidden = !ok; });
+  };
+  tab("assistant", !!f.assistant);
+  const surfaces = f.surfaces || {};
+  tab("chat", surfaces.tests !== false);
+  tab("vision", surfaces.tests !== false);
+  tab("audio", surfaces.tests !== false);
+  tab("tts", surfaces.tests !== false);
+  tab("embeddings", surfaces.tests !== false);
+  tab("decision", surfaces.tests !== false);
+  tab("launch", surfaces.serve !== false);
+  tab("servegroups", surfaces.serve !== false);
+  tab("swapmetrics", surfaces.serve !== false);
+  tab("perf", surfaces.serve !== false);
+  // performance mode: the debug logging these tabs read is off for everyone
+  const perf = !!me.performance_mode;
+  tab("visualizer", !perf);
+  tab("logs", surfaces.logs !== false && !perf);
+  tab("machines", surfaces.machines !== false);
+  tab("groups", surfaces.groups !== false);
+  const addons = f.addons || {};
+  tab("addons-mcp", addons.mcp !== false);
+  tab("addons-skills", addons.skills !== false);
+  tab("addons-prompts", addons.prompts !== false);
+  tab("addons-plugins", addons.plugins !== false);
+  tab("addons-rag", addons.memory !== false);
+  tab("addons-terminal", addons.terminal !== false);
+  const catalog = f.catalogs || {};
+  const hideCard = (sel, ok) => {
+    const el = document.querySelector(sel);
+    const card = el && el.closest(".card");
+    if (card) card.hidden = !ok;
+  };
+  hideCard("#addons-reg-q", catalog.mcp !== false);
+  hideCard("#addons-skills-reg-q", catalog.skills !== false);
+  hideCard("#addons-prompts-cat-q", catalog.prompts !== false);
+  hideCard("#addons-plugins-reg-q", catalog.plugins !== false);
+  _applyNavSectionVisibility();
+}
+
+/* Performance / logged mode pill (admin only, Settings). Saves at once:
+   the server re-pushes every model start script with the debug logging
+   on or off, then the Visualizer and Logs tabs hide or return. */
+function _setPerfModeUi(on) {
+  const b = $("#set-perf-mode-toggle");
+  if (!b) return;
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  const lbl = $("#set-perf-mode-label");
+  if (lbl) lbl.textContent = on ? "Performance mode" : "Logged mode";
+  const ic = b.querySelector(".chip-knob i");
+  if (ic) ic.className = on ? "fa-solid fa-gauge-high" : "fa-solid fa-file-lines";
+}
+on("#set-perf-mode-toggle", "click", async () => {
+  const b = $("#set-perf-mode-toggle");
+  if (!b || b.disabled) return;
+  const want = b.getAttribute("aria-pressed") !== "true";
+  const hint = $("#set-perf-mode-hint");
+  b.disabled = true;
+  b.classList.add("spinning");
+  try {
+    const r = await api("POST", "/api/settings", { performance_mode: want });
+    _setPerfModeUi(!!r.performance_mode);
+    if (window.__me) window.__me.performance_mode = !!r.performance_mode;
+    _applyFeatureTabs(window.__me || { performance_mode: !!r.performance_mode, features: {} });
+    _ensureVisibleActiveTab();
+    const p = r.performance_push;
+    if (hint && p) {
+      hint.textContent = p.pushed
+        ? `${r.performance_mode ? "Performance" : "Logged"} mode on. Re-pushed ${p.models} model script(s); reload a running model to apply it.`
+        : `Saved, but the script push failed: ${p.error || "unknown error"}. Push from the Launch tab to apply.`;
+    }
+  } catch (e) {
+    if (hint) hint.textContent = "Could not change the mode: " + (e && e.message ? e.message : e);
+  } finally {
+    b.disabled = false;
+    b.classList.remove("spinning");
+  }
+});
+
+function _applyAdminTabs(me) {
+  _adminTabs = !!(me && me.admin);
+  const b = $("#tab-btn-terminal");
+  const allowCode = !me?.features?.surfaces ||
+    me.features.surfaces.code_terminals !== false;
+  if (b) b.hidden = !(_adminTabs && allowCode);
+  const sg = $("#tab-btn-setup-guide");
+  if (sg) sg.hidden = !_adminTabs;
+  const defaults = $("#settings-defaults-card");
+  if (defaults) defaults.hidden = !_adminTabs;
+  const perfCard = $("#settings-perf-card");
+  if (perfCard) perfCard.hidden = !_adminTabs;
+  _applyNavSectionVisibility();
+}
+if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
+api("GET", "/api/auth/me").then((me) => {
+  _applyAdminTabs(me); _applyFeatureTabs(me);
+}).catch(() => {});
+
+
 /* ---------------- Farm Addons: Terminals ---------------- */
 async function loadTerminalAddon() {
   const st = $("#term-addon-status");
   const docker = $("#term-addon-docker");
   try {
     const s = await api("GET", "/api/addons/terminal/status");
-    {
+    if (_adminTabs) {
       try {
         const cfg = await api("GET", "/api/addons/terminal/config");
         const inp = $("#term-addon-storage");
@@ -7666,6 +19547,11 @@ function renderMarkdown(src) {
 function assistantMd(src) {
   return renderMarkdown(src);
 }
+// Markdown rendered as its own block element inside a chat bubble (parallel to
+// how mermaid/code fences get their own <pre> block).
+function mdBlockHtml(src) {
+  return `<div class="md-block">${renderMarkdown(src)}</div>`;
+}
 // Render a Markdown block in its own element: `src` may be supplied, otherwise
 // the element's current textContent is used. Adds .md-block for the shared
 // markdown/code/mermaid styles and renders any diagram fences.
@@ -7681,12 +19567,27 @@ window.renderMarkdown = renderMarkdown;
 window.renderMarkdownBlock = renderMarkdownBlock;
 
 function _asstSetStatus(msg, cls) {
+  if (msg === "ready" && !window.__farmReadyLogged) {
+    window.__farmReadyLogged = true;
+    try { _farmDiag("app_ready", { perf: Math.round(performance.now()) }); } catch (_) {}
+  }
   const el = $("#asst-status");
   if (!el) return;
   el.textContent = msg;
   el.className = "serving-ind" + (cls ? " " + cls : "");
 }
 
+function _asstFillSelect(id, list, withNone) {
+  const sel = $(id);
+  if (!sel) return;
+  const cur = sel.value;
+  const opts = [];
+  if (withNone) opts.push('<option value="">(none)</option>');
+  (list || []).forEach(v => opts.push(`<option value="${escHtml(v)}">${escHtml(v)}</option>`));
+  sel.innerHTML = opts.join("") || '<option value="">(none)</option>';
+  if (cur && (list || []).includes(cur)) sel.value = cur;
+  else if (!withNone && (list || []).length) sel.value = list[0];
+}
 
 function _asstProviderLabel(pid) {
   const p = (_asst.providers || []).find(x => x.id === pid) ||
@@ -7912,17 +19813,24 @@ function _asstFillModelSelect(id, list, withNone) {
   if (!sel) return;
   const cur = sel.value;
   const all = list || [];
-  sel.innerHTML = _asstModelOptionsHtml(all, withNone, id === "#asst-chat" || id === "#asst-vision") ||
+  let _continuePrimary = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _continuePrimary = id === "#asst-chat" &&
+      !!(window._cmEnabled || (cm && cm.enabled));
+  } catch (_) {}
+  sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
+                                         id === "#asst-chat" || id === "#asst-vision") ||
     '<option value="">(none)</option>';
+  if (_continuePrimary) {
+    const first = sel.querySelector('option[value=""]');
+    if (first) first.textContent = "(Continue primary)";
+  }
   if (id === "#asst-extract-model") {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "Same as chat";
   }
-  if (cur && id === "#asst-decision" && !all.includes(cur) &&
-      (cur === "local:laya" || cur === "__chat__")) {
-    sel.insertAdjacentHTML("beforeend", `<option value="${escHtml(cur)}">${escHtml(cur === "__chat__" ? "Use current chat model (local fallback)" : "Local Laya")}</option>`);
-    sel.value = cur;
-  } else if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
+  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
     sel.value = cur;
   } else if (cur) {
     // Keep the user's chosen model even when it is not in the current list
@@ -7933,7 +19841,7 @@ function _asstFillModelSelect(id, list, withNone) {
     opt.textContent = _asstModelDisplayLabel(cur) + " · unavailable";
     sel.appendChild(opt);
     sel.value = cur;
-  } else if (withNone) {
+  } else if (withNone || _continuePrimary) {
     sel.value = "";
   } else {
     sel.value = all[0] || "";
@@ -7959,18 +19867,6 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-tts", c.tts, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
-  if (_isStandalone()) {
-    const dsel = $("#asst-decision");
-    if (dsel && ![...dsel.options].some(o => o.value === "__chat__")) {
-      dsel.insertAdjacentHTML("beforeend",
-        '<option value="__chat__">Use current chat model (local fallback)</option>');
-    }
-    if (dsel && ![...dsel.options].some(o => o.value === "local:laya")) {
-      dsel.insertAdjacentHTML("beforeend",
-        '<option value="local:laya">Local Laya (install in Local settings)</option>');
-    }
-    if (dsel && !dsel.value) dsel.value = "__chat__";
-  }
   _asstFillModelSelect("#asst-extract-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
@@ -8014,10 +19910,6 @@ function _asstModelPollStart() {
 
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
-  // the standalone empty state depends on whether any chat model exists
-  if (!(_asst.history || []).length && document.body.dataset.farmMode === "standalone") {
-    try { _asstRenderHistory(); } catch (_) {}
-  }
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat);
@@ -8105,16 +19997,15 @@ function _asstRenderMachineChip(c) {
   const chip = $("#asst-machine-chip");
   if (!chip) return;
   const target = (c && c.terminal_target) || "sandbox";
-  const home = _isStandalone() ? "This computer" : "Farm";
-  let label = home;
+  let label = "Farm";
   if (target === "sandbox") {
-    label = _isStandalone() ? "Docker sandbox · Open Terminal" : home + " · Open Terminal";
+    label = "Farm · Open Terminal";
   } else if (target === "farm") {
-    label = _isStandalone() ? "This computer" : "Farm native";
+    label = "Farm native";
   } else {
     const hid = String((c && c.desktop_agent_selected) || "");
     const h = ((c && c.desktop_agent_harnesses) || []).find(x => x.id === hid);
-    label = (h && (h.name || h.host)) || hid || home;
+    label = (h && (h.name || h.host)) || hid || "Farm";
   }
   const text = chip.querySelector("span");
   if (text) text.textContent = label;
@@ -8126,28 +20017,6 @@ function _asstRenderDesktopState(c) {
   const desktop = $("#asst-desktop-agent");
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
-  if (_isStandalone()) {
-    const target = c.terminal_target || "farm";
-    const localSel = target !== "sandbox";
-    const sandboxSel = target === "sandbox";
-    const docker = _hostDepsCache.docker || {};
-    const dockerReady = !!docker.ready;
-    if (host) host.innerHTML = `
-      <div class="asst-harness-card${localSel ? " sel" : ""}" data-harness-id="local" role="button" tabindex="0">
-        <div class="hn"><span class="asst-harness-dot live"></span>This computer</div>
-        <div class="hd">local shell · ${escHtml(c.workspace || "home")}</div></div>
-      <div class="asst-harness-card${sandboxSel ? " sel" : ""}${dockerReady ? "" : " dim"}" data-harness-id="sandbox" role="button" tabindex="0">
-        <div class="hn"><span class="asst-harness-dot ${dockerReady ? "live" : ""}"></span>Docker sandbox</div>
-        <div class="hd">${dockerReady ? "Open Terminal · Linux bash" : "Docker required · install in Local settings"}</div></div>`;
-    const hint = $("#asst-desktop-agent-hint");
-    if (hint) hint.textContent = sandboxSel
-      ? "Commands run in the local Docker sandbox. Install/start Docker in Harness Settings → Local if this fails."
-      : "Commands run locally on this computer. Choose Docker sandbox for an isolated Linux shell; there is no farm or companion in local mode.";
-    ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
-      const b = $(x); if (b) b.disabled = true;
-    });
-    return;
-  }
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
   const target = c.terminal_target || "sandbox";
@@ -8192,34 +20061,40 @@ function _asstRenderDesktopState(c) {
       hint.textContent = "No live companion — using Open Terminal. Open the companion on that machine to connect.";
     }
   }
-  const noWs = !c.desktop_agent_workspace;
-  ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
+  // Only the companion backend requires a desktop workspace; farm-native
+  // and the sandbox can browse/status their own chat workspace.
+  const noWs = target === "companion" && !c.desktop_agent_workspace;
+  ["#asst-git-status", "#asst-git-diff", "#asst-code-index", "#asst-fs-root"].forEach(x => {
     const b = $(x);
-    if (b) b.disabled = noWs;
+    if (b) b.disabled = !!noWs;
   });
 }
 
 async function _asstSelectHarness(id) {
+  window._farmSwitchGuardUntil = Date.now() + 8000;
+  _farmDiag("switch_backend", { to: id, from: (_asst.cfg || {}).terminal_target });
   const cfg = _asst.cfg || (_asst.cfg = {});
-  if (_isStandalone()) {
-    const target = id === "sandbox" ? "sandbox" : "farm";
-    cfg.terminal_target = target;
-    cfg.desktop_agent_selected = "none";
-    cfg.desktop_agent_connected = false;
-    _asstRenderDesktopState(cfg);
-    _asstScheduleSave(true);
-    try { await api("POST", "/api/assistant/terminal-target", { target }); } catch (_) {}
-    toast(target === "sandbox" ? "Using Docker sandbox" : "Using this computer", "ok");
-    return;
-  }
   try {
     // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
       cfg.terminal_target = "farm";
+      cfg.desktop_agent_selected = "none";
+      cfg.desktop_agent_connected = false;
+      cfg.desktop_agent_workspace = "";
       _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
       toast("Using farm native terminal", "ok");
+      try { _asstIndexStatus(); } catch (_) {}
+      try { _asstDesktopPanel(""); } catch (_) {}
       await api("POST", "/api/assistant/terminal-target", { target: "farm" });
+      try {
+        await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
+      } catch (_) {}
+      try {
+        _asst.cfg = await api("GET", "/api/assistant/config");
+        _asstRenderConfig();
+      } catch (_) {}
+      try { await _asstIndexStatus(); } catch (_) {}
       return;
     }
     if (id === "none") {
@@ -8253,6 +20128,10 @@ async function _asstSelectHarness(id) {
       _asst.cfg = await api("GET", "/api/assistant/config");
       _asstRenderConfig();
     } catch (_) {}
+  } finally {
+    window._farmSwitchGuardUntil = Date.now() + 4000;
+    _farmDiag("switch_backend_done", { target: id,
+      now: (_asst.cfg || {}).terminal_target });
   }
 }
 
@@ -8321,6 +20200,16 @@ function _asstDesktopPanel(html) {
 }
 
 async function _asstDesktopGitStatus() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading git status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asstChatId()));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(clean)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Status: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading git status…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/status");
@@ -8333,12 +20222,22 @@ async function _asstDesktopGitStatus() {
   } catch (e) {
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git status failed: " + escHtml(m));
   }
 }
 
 async function _asstDesktopGitDiff() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading diff…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asstChatId()));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Diff: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading diff…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/diff");
@@ -8346,9 +20245,149 @@ async function _asstDesktopGitDiff() {
   } catch (e) {
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git diff failed: " + escHtml(m));
   }
+}
+
+async function _asstIndexStatus() {
+  const el = $("#asst-index-status");
+  if (!el) return;
+  try {
+    const r = await api("GET", "/api/assistant/repo/index/status?chat_id=" +
+      encodeURIComponent(_asstChatId()));
+    const a = (r && r.active) || {};
+    const tgt = String((_asst.cfg || {}).terminal_target || (r && r.target) || "sandbox");
+    const ws = String((r && r.workspace) || _asst.activeChatMeta?.workspace || "").trim();
+    let label = "workspace: not set";
+    if (ws) label = "workspace: " + ws;
+    if (ws && r && r.workspace_ok === false && tgt !== "companion") {
+      label += " (not accessible on this machine)";
+    }
+    el.textContent = label + " · " + (a.collection
+      ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
+      : "code index: not built");
+  } catch (_) { el.textContent = ""; }
+}
+async function _asstCodeIndex() {
+  _asstIndexStatus();
+  _asstDesktopPanel("Indexing this workspace…");
+  try {
+    const r = await api("POST", "/api/assistant/repo/index", {
+      chat_id: _asstChatId(),
+    });
+    const entry = (r && r.code_index) || {};
+    _asstDesktopPanel("Indexed " + (entry.files || 0) + " files into " +
+      escHtml(entry.collection || "the code lane") + ".");
+    _farmDiag("index_ok", { files: entry.files || 0,
+      collection: entry.collection || "" });
+    _asstIndexStatus();
+  } catch (e) {
+    const msg = String(e.message || e);
+    _asstDesktopPanel("Index failed: " + escHtml(msg));
+    _farmDiag("index_error", { message: msg,
+      chat_id: _asstChatId(),
+      target: String((_asst.cfg || {}).terminal_target || "") });
+  }
+}
+async function _asstFarmBrowse(path = "") {
+  const cid = _asstChatId();
+  const old = $("#asst-fs-modal"); if (old) old.remove();
+  const back = document.createElement("div");
+  back.id = "asst-fs-modal"; back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-fs-close></div>
+    <div class="modal-dialog asst-fs-dialog" role="dialog" aria-modal="true" aria-label="Farm workspace files">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-folder-tree"></i> Farm workspace</h3>
+        <button type="button" class="small" data-fs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="asst-fs-body">
+        <div class="asst-fs-head"><span class="hint" id="asst-farm-crumb">/</span>
+          <button type="button" class="small" id="asst-farm-use"><i class="fa-solid fa-check"></i> Use this folder</button>
+        </div>
+        <div id="asst-farm-list" class="asst-fs-tree"><span class="hint">Loading…</span></div>
+        <div id="asst-farm-preview" class="asst-fs-preview hint"></div>
+      </div>
+    </div>`;
+  _asstMountModal(back);
+  const close = () => back.remove();
+  back.querySelectorAll("[data-fs-close]").forEach(el => el.addEventListener("click", close));
+  const list = $("#asst-farm-list"), crumb = $("#asst-farm-crumb");
+  let cur = { path: "", abs: "" };
+  const load = async (rel) => {
+    list.innerHTML = '<span class="hint">Loading…</span>';
+    try {
+      const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+        encodeURIComponent(cid) + "&path=" + encodeURIComponent(rel || ""));
+      cur = { path: r.path || "", abs: r.abs || "" };
+      const use = $("#asst-farm-use");
+      const sandbox = r.backend === "sandbox";
+      if (use) {
+        use.disabled = sandbox;
+        use.title = sandbox ? "Open Terminal files are read-only here" : "";
+      }
+      crumb.textContent = (sandbox ? "sandbox: " : "") +
+        ((r.workspace || "") + "/" + (r.path || "")).replace(/\/+$/, "/") +
+        (r.git === false && !sandbox && (r.path || "").length
+          ? "  (not a git repo — Index needs a repo)" : "") +
+        (r.workspace_set === false && !sandbox
+          ? "  (choose a folder to set this chat's workspace)" : "");
+      const rows = ['<button type="button" class="asst-fs-row dir" data-nav=".."><i class="fa-solid fa-arrow-up"></i><span>..</span></button>'];
+      for (const e of (r.entries || [])) {
+        rows.push(`<button type="button" class="asst-fs-row ${e.type === "dir" ? "dir" : ""}" data-nav="${escHtml(e.path)}" data-file="${e.type === "file" ? "1" : ""}">` +
+          `<i class="fa-solid ${e.type === "dir" ? "fa-folder" : "fa-file"}"></i><span>${escHtml(e.name)}</span></button>`);
+      }
+      list.innerHTML = rows.join("") || '<span class="hint">Empty folder.</span>';
+    } catch (e) {
+      list.innerHTML = `<span class="status-bad">${escHtml(String(e.message || e))}</span>`;
+    }
+  };
+  list.addEventListener("click", async (ev) => {
+    const row = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+    if (!row) return;
+    const nav = row.dataset.nav;
+    const rel = cur.path ? cur.path.replace(/\/+$/, "") : "";
+    let next = nav === ".."
+      ? rel.split("/").slice(0, -1).join("/")
+      : (rel ? rel + "/" : "") + nav;
+    if (row.dataset.file) {
+      try {
+        const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+          encodeURIComponent(cid) + "&path=" + encodeURIComponent(next));
+        $("#asst-farm-preview").innerHTML =
+          `<pre style="max-height:280px;overflow:auto;white-space:pre-wrap">${escHtml(r.content || "")}</pre>`;
+      } catch (e) {
+        const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+      }
+      return;
+    }
+    load(next);
+  });
+  $("#asst-farm-use")?.addEventListener("click", async () => {
+    if (!cur.abs) return;
+    try {
+      let useId = cid || _asstChatId();
+      if (!useId) {
+        // No chat open yet: create one so the folder has somewhere to live.
+        const title = (cur.abs.split(/[\\/]/).filter(Boolean).pop() || "New chat").slice(0, 60);
+        const c = await api("POST", "/api/assistant/chats", { title: title });
+        useId = String((c && c.id) || "");
+        if (!useId) throw new Error("could not create a chat");
+        _asst.chatId = useId;
+        _asst.activeChatMeta = c;
+      }
+      await api("POST", "/api/assistant/chats/" + encodeURIComponent(useId) + "/workspace",
+        { workspace: cur.abs });
+      if (_asst.activeChatMeta) _asst.activeChatMeta.workspace = cur.abs;
+      close();
+      try { await _asstSelectChat(useId); } catch (_) {}
+      _asstIndexStatus();
+    } catch (e) {
+      const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+    }
+  });
+  load(path);
 }
 
 async function _asstDesktopBrowse(path = "") {
@@ -8513,7 +20552,8 @@ async function _asstLoadProviders(force = false) {
   }
   const host = $("#asst-provider-cards");
   if (host && !(_asst.providerCatalog || []).length) {
-    host.innerHTML = '<span class="hint">Loading providers…</span>';
+    host.innerHTML = '<h3>Connect a model provider</h3>'
+      + '<button type="button" class="asst-suggestion" data-open-providers>Open model providers</button>';
   }
   const needCatalog = !(_asst.providerCatalog || []).length;
   const [p, cat] = await Promise.all([
@@ -8529,6 +20569,20 @@ async function _asstLoadProviders(force = false) {
   _asstRefreshModelSelects();
 }
 
+async function _asstLoadProviderCatalog(force = false) {
+  if ((_asst.providerCatalog || []).length && !force) {
+    _asstRenderProviderCards();
+    return;
+  }
+  try {
+    const r = await api("GET", "/api/assistant/providers/catalog");
+    _asst.providerCatalog = r.providers || [];
+  } catch (_) {
+    _asst.providerCatalog = [];
+  }
+  _asstRenderProviderCards();
+  _asstRefreshModelSelects();
+}
 
 function _asstRenderProviderCards() {
   const host = $("#asst-provider-cards");
@@ -8555,7 +20609,7 @@ function _asstRenderProviderCards() {
         ? `<span class="asst-provider-status on"><span class="pulse"></span> ${(saved.models || []).length} model(s)</span>`
         : '<span class="asst-provider-status">not configured</span>';
     return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
-      <b>${escHtml((saved && saved.name) || p.name || p.id)}</b>
+      <b>${escHtml(p.name || p.id)}</b>
       <span class="chip-sub">${escHtml(isInternal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
@@ -8620,164 +20674,14 @@ function _asstCloseProviderModal() {
   m.setAttribute("aria-hidden", "true");
 }
 
-// Local Omni provider (standalone): install/start/stop on the local engine.
-function _asstPill(ok, text) {
-  return `<span class="serving-ind ${ok ? "status-ok" : "status-warn"}">${ok ? '<i class="fa-solid fa-check"></i> ' : ""}${escHtml(text)}</span>`;
-}
-async function _asstLoadLocalModels() {
-  let b;
-  try { b = await api("GET", "/api/assistant/brain"); } catch (_) { return; }
-  const r = (b && b.retrieval) || {};
-  const le = r.local_embed || {};
-  const ep = $("#asst-local-embed-pill"), rp = $("#asst-local-rerank-pill");
-  if (ep) ep.innerHTML = _asstPill(!!le.available, le.available ? "embedding ready" : "embedding not downloaded");
-  if (rp) rp.innerHTML = _asstPill(r.rerank_mode === "onnx", r.rerank_mode === "onnx" ? "reranker ready" : "reranker not downloaded");
-  const btn = $("#asst-local-models-download");
-  if (btn) btn.innerHTML = (le.available && r.rerank_mode === "onnx")
-    ? '<i class="fa-solid fa-rotate"></i> Download again' : '<i class="fa-solid fa-download"></i> Download local models';
-}
-function _asstLoadLocalProvider() {
-  _asstLoadOmni();
-  _asstLoadLocalModels();
-  try { _asstLoadLocalLaya(); } catch (_) {}
-}
-async function _asstLoadOmni() {
-  const eng = $("#asst-omni-engine"), st = $("#asst-omni-status");
-  let o;
-  try { o = await api("GET", "/api/standalone/omni"); }
-  catch (e) { if (st) st.textContent = "Unknown: " + (e.message || e); return; }
-  const f = (o.engine || {}).found || {};
-  if (eng) {
-    const where = f.exe ? ` · <code>${escHtml(f.exe)}</code>` : "";
-    const src = f.source === "chosen" ? "the one you chose" : f.source === "profile" ? "installed for the Harness" : "found in the usual place";
-    eng.innerHTML = f.ok
-      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(src)} · ${escHtml((f.devices || []).join("; ") || "CPU")}${where}</span>`
-      : f.exe
-        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+${where}. Choose a newer llama-server below, or Install downloads a private copy.</span>`
-        : `<span class="hint">no llama.cpp chosen. Point to your llama-server below, or Install downloads the right build for this computer.</span>`;
-  }
-  const ps = $("#asst-engine-path-status");
-  if (ps) ps.textContent = f.missing_choice
-    ? `Your chosen llama-server is missing or this app is not allowed to read it: ${f.missing_choice}` : "";
-  const pin = $("#asst-engine-path");
-  if (pin && document.activeElement !== pin) pin.value = (o.engine || {}).chosen || "";
-  const rb = $("#asst-engine-reset");
-  if (rb) rb.hidden = !(o.engine || {}).chosen;
-  const bb = $("#asst-engine-browse");
-  if (bb) bb.hidden = !(window.companionLocal && window.companionLocal.pickFile);
-  if (st) {
-    st.innerHTML = o.running
-      ? `${_asstPill(true, "running")} <span class="hint">${escHtml(o.model)} on ${escHtml(o.machine || "this computer")} · pick it in the chat model menu</span>`
-      : o.installed
-        ? `${_asstPill(false, "installed, stopped")} <span class="hint">${escHtml(o.error || "")}</span>`
-        : `<span class="hint">not installed · ${escHtml(o.size || "")}</span>`;
-  }
-  const terms = $("#asst-omni-terms");
-  if (terms) terms.textContent = o.license || "";
-  $("#asst-omni-install").hidden = !!o.installed;
-  $("#asst-omni-start").hidden = !o.installed || !!o.running;
-  $("#asst-omni-stop").hidden = !o.running;
-  return o;
-}
-async function _asstStreamNdjson(url, log) {
-  const headers = {};
-  if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
-  const resp = await fetch(url, { headers });
-  if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
-  const reader = resp.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "", final = null, lastPct = {};
-  const add = (m) => { if (!log) return; log.textContent += m + "\n"; log.scrollTop = log.scrollHeight; };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split("\n"); buf = lines.pop();
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
-      if (ev.event === "progress") {
-        if (ev.pct >= 0 && ev.pct % 10 === 0 && lastPct[ev.file] !== ev.pct) {
-          lastPct[ev.file] = ev.pct;
-          add(`  ${ev.file}: ${ev.pct}% (${(ev.done / 1e6).toFixed(0)} MB)`);
-        }
-      } else if (ev.event === "log") add(ev.message);
-      else if (ev.event === "done") final = ev;
-    }
-  }
-  return final || { ok: false, error: "install stream ended early" };
-}
-document.addEventListener("click", async (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (t && t.closest("#asst-engine-browse")) {
-    const r = await window.companionLocal.pickFile({ title: "Choose llama-server", program: "llama-server" });
-    if (r && r.path) { $("#asst-engine-path").value = r.path; $("#asst-engine-use").click(); }
-    return;
-  }
-  if (t && t.closest("#asst-engine-use, #asst-engine-reset")) {
-    const reset = !!t.closest("#asst-engine-reset");
-    const ps = $("#asst-engine-path-status");
-    const path = ($("#asst-engine-path").value || "").trim();
-    if (!reset && !path) { if (ps) ps.textContent = "Enter the path to llama-server first."; return; }
-    if (ps) ps.textContent = reset ? "Switching back…" : "Checking that it runs…";
-    try {
-      const r = reset ? await api("DELETE", "/api/standalone/engine/binary")
-        : await api("POST", "/api/standalone/engine/binary", { path });
-      if (r && r.ok === false) { if (ps) ps.textContent = r.error || "Not usable"; return; }
-      toast(reset ? "Using the default llama.cpp" : "Using your llama-server", "ok");
-    } catch (err) { if (ps) ps.textContent = String(err.message || err); return; }
-    _asstLoadOmni();
-    return;
-  }
-  if (t && t.closest("#asst-local-open-models")) {
-    e.preventDefault();
-    try { _asstSelectSection("cloud"); } catch (_) {}
-    _asstOpenProviderCard("local-omni");
-    return;
-  }
-  const btn = t && t.closest("#asst-omni-install, #asst-omni-start, #asst-omni-stop");
-  if (!btn) return;
-  const log = $("#asst-omni-log");
-  btn.disabled = true;
-  try {
-    if (btn.id === "asst-omni-install") {
-      if (!confirm("Install LFM3-Omni-2B (vision & audio)?\n\nDownloads about 1.6 GB (plus the local engine if this computer needs one).\n\nLFM Open License v1.0: free for individuals and organizations under USD 10M annual revenue.")) return;
-      if (log) { log.style.display = "block"; log.textContent = ""; }
-      const r = await _asstStreamNdjson("/api/standalone/omni/install/stream", log);
-      toast(r.ok ? "Local Omni is running" : ("Install failed: " + (r.error || "")), r.ok ? "ok" : "bad");
-    } else if (btn.id === "asst-omni-start") {
-      const r = await api("POST", "/api/standalone/omni/start");
-      if (!r.ok) toast("Could not start: " + (r.error || ""), "bad");
-    } else {
-      await api("POST", "/api/standalone/omni/stop");
-    }
-  } catch (err) {
-    toast(String(err.message || err), "bad");
-  } finally {
-    btn.disabled = false;
-    await _asstLoadOmni();
-    try { await _asstLoadProviders(true); } catch (_) {}
-    try { _asstRenderProviderCards(); } catch (_) {}
-  }
-});
-
 function _asstOpenProviderCard(id) {
   const modalTitle = $("#asst-provider-modal-title");
-  if ($("#asst-omni-panel")) $("#asst-omni-panel").hidden = id !== "local-omni";
-  if (id === "local-omni") {
-    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-microchip"></i> Local · this computer';
-    $("#asst-ollama-admin").hidden = true;
-    $("#asst-provider-form").hidden = true;
-    _asstOpenProviderModal();
-    _asstLoadLocalProvider();
-    return;
-  }
   if (id === "ollama") {
     const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
     if (!admin) {
       toast((_asst.cfg && _asst.cfg.cloud_configured)
-        ? "Ollama Cloud is connected."
-        : "Add an Ollama Cloud key in Settings → General to use Ollama Cloud.", "warn");
+        ? "Ollama Cloud is connected and managed by the farm admin."
+        : "Ollama Cloud has not been configured by the farm admin.", "warn");
       return;
     }
     if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-cloud"></i> Ollama Cloud';
@@ -8805,8 +20709,6 @@ function _asstOpenProviderCard(id) {
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
-  if ($("#asst-provider-emb")) $("#asst-provider-emb").value = ((saved && saved.embedding_models) || []).join(", ");
-  if ($("#asst-provider-vision")) $("#asst-provider-vision").value = ((saved && saved.vision_models) || []).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -8822,7 +20724,7 @@ function _asstProviderModels(v) {
 }
 
 function _asstProviderReset() {
-  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models", "asst-provider-emb", "asst-provider-vision"]) {
+  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
     const el = $("#" + id); if (el) el.value = "";
   }
   _asst.providerModelDetails = {};
@@ -8968,16 +20870,39 @@ on("#asst-log", "click", (e) => {
 });
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
-  if (card) _asstSelectHarness(card.dataset.harnessId);
+  if (card) {
+    _asstSelectHarness(card.dataset.harnessId);
+    setTimeout(() => { try { _asstIndexStatus(); } catch (_) {} }, 300);
+  }
 });
 on("#asst-harness-cards", "keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
   const card = e.target.closest("[data-harness-id]");
   if (card) { e.preventDefault(); _asstSelectHarness(card.dataset.harnessId); }
 });
+on("#asst-code-index", "click", _asstCodeIndex);
+document.querySelectorAll('[data-asst-side="desktop"]').forEach(b =>
+  b.addEventListener("click", () => setTimeout(_asstIndexStatus, 200)));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
 on("#asst-git-diff", "click", _asstDesktopGitDiff);
-on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
+on("#asst-repo-auto", "change", async (e) => {
+  _asstScheduleSave(true);
+  try {
+    await api("POST", "/api/assistant/repo/auto", {
+      enabled: !!e.target.checked,
+      chat_id: _asstChatId(),
+    });
+    _asstIndexStatus();
+  } catch (err) {
+    _asstDesktopPanel("Auto-reindex: " + escHtml(String(err.message || err)));
+    if (e.target) e.target.checked = false;
+  }
+});
+on("#asst-fs-root", "click", () => {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt === "companion") _asstDesktopBrowse("");
+  else _asstFarmBrowse("");
+});
 on("#asst-desktop-panel", "click", (e) => {
   const dir = e.target.closest("[data-asst-browse]");
   if (dir) { _asstDesktopBrowse(dir.dataset.asstBrowse); return; }
@@ -9018,14 +20943,6 @@ async function _asstLoadAgentProfiles() {
       else _modelPickerShowProviders();
     }
   } catch (_) {}
-}
-
-/* The desktop companion (Electron) loads the farm view with ?companion=1 and
-   intercepts llama-harness:// navigations in its main process; that is
-   how /login and /local reach the app shell from the sandboxed page. Android
-   has no such handler, so the commands are desktop-only. */
-function _asstDesktopCompanion() {
-  return !!window.__FARM_COMPANION__ && /Electron\//.test(navigator.userAgent || "");
 }
 
 async function _asstLoadCommands() {
@@ -9212,12 +21129,6 @@ async function _asstUpdateContextBudget() {
   const model = $("#asst-chat")?.value || "";
   if (!model) {
     el.textContent = "Pick a chat model to see its context budget.";
-    return;
-  }
-  // Standalone has no farm model fleet; the provider endpoint owns the
-  // context window. Do not call the farm-only capacity route.
-  if (_isStandalone()) {
-    el.textContent = "Local provider — context is managed by the configured endpoint.";
     return;
   }
   if (model.startsWith("harness:")) {
@@ -10543,7 +22454,7 @@ function _asstShowQuestion(q) {
     } catch (e) {
       const m = String(e.message || e);
       if (/expired or unknown|already answered/i.test(m)) {
-        // answered from another window (the TUI or a second tab)
+        // answered from another client (the TUI or a second tab)
         _asstAskClose();
         toast("That question was already answered", "ok");
         return;
@@ -10578,6 +22489,11 @@ function _asstIsMarkdown(src) {
   return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|^\s*\|.*\||\*\*|__|\[[^\]]+\]\(|^\s*>|`[^`]+`/m.test(t);
 }
 
+function _asstAnswerInner(src) {
+  const t = String(src || "");
+  if (_asstIsMarkdown(t)) return renderMarkdown(t);
+  return escHtml(t).replace(/\n/g, "<br>");
+}
 
 function _asstAnswerHtml(src) {
   const t = String(src || "");
@@ -10679,6 +22595,15 @@ function _asstToolTraceHtml(tools, opts = {}) {
   return _asstToolGroupHtml(tools, !!opts.open);
 }
 
+function _asstToolDisplay(t) {
+  if (!t) return { name: "tool", args: "", output: "" };
+  let args = t.rawArgs || t.args;
+  if (args && typeof args === "object") {
+    try { args = JSON.stringify(args); } catch (_) { args = String(args); }
+  }
+  return { name: t.name || "tool", args: String(args || ""),
+           output: t.output == null ? null : String(t.output) };
+}
 
 function _asstOrderSegments(segments) {
   return (segments || []).filter(seg =>
@@ -10754,23 +22679,6 @@ function _asstRenderHistory() {
   const log = $("#asst-log");
   if (!log) return;
   log.innerHTML = "";
-  const _c = _asst.cfg || {};
-  if (!_asst.history.length && _asst.cfg && document.body.dataset.farmMode === "standalone" &&
-      !(_c.chat || []).length) {
-    // Standalone with no provider: say so and open Providers (spec §6).
-    log.innerHTML = `<div class="asst-empty">
-      <h3>Connect a model provider</h3>
-      <p class="hint">This Harness runs on your computer. Add an OpenAI-compatible provider (OpenAI, OpenRouter, Ollama, LM Studio, …) to start chatting.</p>
-      <div class="asst-suggestions">
-        <button type="button" class="asst-suggestion" data-open-providers>Open model providers</button>
-      </div>
-    </div>`;
-    log.querySelector("[data-open-providers]")?.addEventListener("click", () => {
-      _asstOpenSettings();
-      _asstSelectSection("cloud");
-    });
-    return;
-  }
   if (!_asst.history.length) {
     log.innerHTML = `<div class="asst-empty">
       <h3>How can I help?</h3>
@@ -11320,6 +23228,9 @@ async function _asstDeleteArtifacts(items) {
   _asstLoadArtifacts();
 }
 
+function _asstDeleteArtifact(item) {
+  return _asstDeleteArtifacts([item]);
+}
 
 let _asstNotifications = [];
 
@@ -11852,6 +23763,8 @@ function _asstRenderTodos() {
   const pane = $("#asst-side-tasks");
   if (!box || !list) return;
   // The Tasks tab is ALWAYS available; only its contents are chat-scoped.
+  // Never hide it or drop the list here — tasks persist through the chat and
+  // are cleared only when the chat itself is deleted.
   if (tab) tab.hidden = false;
   if (!_asst.chatId) {
     if (badge) { badge.hidden = true; badge.textContent = ""; }
@@ -11911,7 +23824,8 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
-  // Keep completed tasks visible until the chat is deleted.
+  // Keep completed tasks visible; they are cleared only when the chat is
+  // deleted, not when the run finishes.
   _asstTodos = _asstMergeTodos(_asstTodos, rows);
   _asstRenderTodos();
 }
@@ -11950,6 +23864,7 @@ let _asstAgentModels = {};
 let _asstAgentCap = null;
 let _asstAgentSel = null;
 let _asstAgentStream = null;
+let _asstAgentModal = null;
 let _asstAgentRefreshTimer = null;
 let _asstAgentSelectMode = false;
 let _asstAgentSelIds = new Set();
@@ -12734,13 +24649,26 @@ async function _asstDeleteSelectedChats() {
   toast(`${ids.length} chat${ids.length === 1 ? "" : "s"} deleted`, "ok");
 }
 
-
-function _isStandalone() {
-  return document.body && document.body.dataset.farmMode === "standalone";
+function _asstAnimateChatOut(id) {
+  return new Promise((resolve) => {
+    let target = null;
+    document.querySelectorAll("#asst-chat-list [data-chat-id]").forEach(el => {
+      if (el.dataset.chatId === id) target = el;
+    });
+    if (!target) return resolve();
+    let done = false;
+    const finish = () => { if (done) return; done = true; resolve(); };
+    target.style.height = target.offsetHeight + "px";
+    void target.offsetHeight;
+    target.classList.add("asst-chat-item-leave");
+    target.style.height = "0px";
+    target.addEventListener("transitionend", finish, { once: true });
+    setTimeout(finish, 260);
+  });
 }
 
 function _asstChatBackend(c) {
-  let name = "This computer";
+  let name = "Farm";
   const hid = String(c.harness_id || "");
   if (hid && hid !== "none") {
     const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);
@@ -12895,6 +24823,7 @@ async function _asstSelectChat(id) {
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
+    _asstTurnCheck(id);
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
@@ -12917,6 +24846,36 @@ async function _asstSelectChat(id) {
   }
 }
 
+function _asstChatId() {
+  return String(_asst.chatId || _asst.activeChatMeta?.id || "");
+}
+async function _asstTurnCheck(id) {
+  const btn = $("#asst-resume");
+  if (!btn) return;
+  if (!id) { btn.hidden = true; return; }
+  try {
+    const r = await api("GET", "/api/assistant/turns/" + encodeURIComponent(id));
+    btn.dataset.chatId = id;
+    btn.hidden = !(r && r.resumable);
+  } catch (_) { btn.hidden = true; }
+}
+async function _asstResumeTurn() {
+  const btn = $("#asst-resume");
+  const id = (btn && btn.dataset.chatId) || _asst.activeChatMeta?.id || "";
+  if (!id) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Resuming…'; }
+  try {
+    const resp = await fetch("/api/assistant/turns/" + encodeURIComponent(id) + "/resume",
+      { method: "POST", credentials: "include", headers: _addonsAuthHeaders({}) });
+    if (resp.body) {
+      const rd = resp.body.getReader();
+      for (;;) { const { done } = await rd.read(); if (done) break; }
+    }
+  } catch (_) {}
+  try { await _asstSelectChat(id); } catch (_) {}
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-play"></i> Resume'; }
+  _asstTurnCheck(id);
+}
 async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
@@ -13087,18 +25046,29 @@ async function _asstDeleteChat(id = "") {
   _asst.deletedChatIds.add(cid);
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
-    // Local-first: remove the chat and open a fresh local chat immediately.
-    // Stop any live stream first so it cannot write into the new chat.
+    // Delete means delete: stop the stream and leave no active/new chat.
+    // _asstSaveHistory() also skips because the id is tombstoned.
     try { _asst.abort?.abort(); } catch (_) {}
     _asst.abort = null;
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
-    await _asstNewChat(true);
-  } else {
-    _asstRenderChatList();
+    _asst.chatId = null;
+    _asst.activeChatMeta = null;
+    _asst.history = [];
+    _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstAgentReported.clear();
+    _asstRenderTodos();
+    _asstRenderHistory();
+    _asstRenderAttachments();
+    _asstRenderAgents();
   }
+  _asstRenderChatList();
   toast("Chat deleted", "warn");
+  const delP = api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
   try {
-    const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
+    const r = await delP;
     _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
     _asstRenderChatList();
   } catch (e) {
@@ -13226,7 +25196,7 @@ async function loadAssistant() {
     _asst.loaded = false;
     _asstSetStatus("error", "status-bad");
     _asstSetLoading(true, "Could not load chat",
-      (e && e.message) || "Check that the Harness is running and retry.", true);
+      (e && e.message) || "Check the farm connection and retry.", true);
   }
 }
 
@@ -13601,6 +25571,35 @@ async function asstSend(opts = {}) {
 
   const memColl = $("#asst-collection")?.value || "";
   const memEmbed = $("#asst-embed")?.value || "";
+  // On a cloud-harness turn the farm model is only a placeholder; never warm
+  // it (that loaded Inkling via llama-swap while using Claude Code). Use the
+  // saved default too, in case the picker is stale.
+  const _savedHarness = String((_asst.cfg || {}).harness_backend || "");
+  const _chatPinned = String((_asst.activeChatMeta || {}).backend || "");
+  const _harnessTurn = _isHarness
+    || (!!_savedHarness && _savedHarness !== "farm")
+    || (!!_chatPinned && _chatPinned !== "farm")
+    || (hasImages && String(visionModel).startsWith("harness:"));
+  const warmModels = [...new Set([
+    ...(_harnessTurn ? [] : [model]),
+    ...(!_harnessTurn && hasImages ? [visionModel] : []),
+    ...(_asst.audio ? [audioModel] : []),
+    ...(((_asst.docs || []).length) ? [memEmbed] : []),
+  ])].filter(Boolean);
+  if (warmModels.length) {
+    // Kick off the cold load in the background. The chat request itself waits
+    // on llama-swap, so the user sees the message + thinking state immediately
+    // instead of staring at an unchanged composer during model warmup.
+    _asstSetStatus("starting " + warmModels.join(", ") + "…", "status-warn");
+    const _effBackend = _isHarness ? harnessBackend
+      : (_chatPinned || _savedHarness || "farm");
+    api("POST", "/api/assistant/warm", {
+      models: warmModels,
+      chat_id: _asst.chatId || "",
+      backend: _effBackend,
+    }, _asst.abort.signal).catch(() => {});
+  }
+
   if (_asst.audio) {
     if (!audioModel) { toast("Pick an audio model to transcribe", "bad"); resetSend(); return; }
     _asstSetStatus("transcribing…", "status-warn");
@@ -13649,12 +25648,42 @@ async function asstSend(opts = {}) {
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
   _asst.followStream = true;
+  let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
   _asstStartThinking();
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
   $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+  {
+    let label = model || "model";
+    const _cmInit = (typeof window._cmGetState === "function")
+      ? window._cmGetState() : null;
+    const _cmFirst = _cmInit && _cmInit.enabled && Array.isArray(_cmInit.order)
+      ? _cmInit.order.map(x => String(x || "").trim()).find(Boolean) : "";
+    if (_cmFirst) {
+      let _cmLabel = _cmFirst;
+      try { _cmLabel = _asstModelDisplayLabel(_cmFirst) || _cmFirst; } catch (_) {}
+      label = "Continue · " + _cmLabel;
+    } else if (_isHarness) {
+      const def = (_asstHarnessBackends || []).find(d => d.id === harnessBackend);
+      let mname = "";
+      if (harnessModel) {
+        const hit = (def && def.models || []).find(x => String(x.value) === harnessModel);
+        mname = hit ? (hit.name || hit.value) : harnessModel;
+      }
+      label = (def ? (def.label || def.id) : harnessBackend)
+        + (mname ? " · " + mname : " · Auto");
+    }
+    liveMeta = document.createElement("div");
+    liveMeta.className = "chat-meta";
+    liveMeta.textContent = `${label} · 0.0s`;
+    holder.appendChild(liveMeta);
+    metaTimer = setInterval(() => {
+      if (!liveMeta || !liveMeta.isConnected) return;
+      liveMeta.textContent = `${label} · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+    }, 500);
+  }
 
   const body = {
     model, capability,
@@ -13970,7 +25999,8 @@ async function asstSend(opts = {}) {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
-    let sawDone = false;
+    let sawDone = false, sawFinal = false;
+    const armIdleFinal = () => {};
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
@@ -13983,6 +26013,12 @@ async function asstSend(opts = {}) {
         lastSeq = ev.seq;
       }
       if (ev.error) throw new Error(ev.error);
+      if (typeof ev.final === "string" && ev.final) {
+        if (!full) full = ev.final;
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+        sawFinal = true;
+        return;
+      }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
       if (ev.usage) {
@@ -14049,6 +26085,7 @@ async function asstSend(opts = {}) {
         render(); return;
       }
       if (ev.tool_call) {
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
         const tc = ev.tool_call;
         let row = (tc.id && toolTrace.find(t => t.streamId === tc.id))
           || toolTrace.find(t => t.output == null &&
@@ -14098,6 +26135,8 @@ async function asstSend(opts = {}) {
         }
         if (u.output != null && u.output !== "" && u.output !== "[]") {
           row.output = typeof u.output === "string" ? u.output : JSON.stringify(u.output);
+          // Kiro sends the tool output without a terminal status.
+          if (!u.status) row.status = "completed";
         }
         const st = String(row.status || "").toLowerCase();
         if (["completed", "failed", "error"].includes(st) && row.output == null) {
@@ -14144,6 +26183,7 @@ async function asstSend(opts = {}) {
         if (!live.answerEntry) startAnswer();
         live.answerEntry.text += cc;
         _asstTtsStream(cc);          // speak complete sentences as they arrive
+        armIdleFinal();
       }
       if (cc || rd) render();
     };
@@ -14153,6 +26193,10 @@ async function asstSend(opts = {}) {
       buf += dec.decode(value, { stream: true });
       const lines = buf.split("\n"); buf = lines.pop();
       for (const ln of lines) consumeLine(ln);
+      if (sawFinal) {
+        try { await reader.cancel(); } catch (_) {}
+        break;
+      }
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
@@ -14212,10 +26256,13 @@ async function asstSend(opts = {}) {
       displayModel = (def ? (def.label || def.id) : harnessBackend)
         + (mname ? " · " + mname : " · Auto");
     }
-    const meta = document.createElement("div");
-    meta.className = "chat-meta";
-    meta.textContent = `${displayModel} · ${secs}s`;
-    holder.appendChild(meta);
+    if (!liveMeta || !liveMeta.isConnected) {
+      liveMeta = document.createElement("div");
+      liveMeta.className = "chat-meta";
+      holder.appendChild(liveMeta);
+    }
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
+    liveMeta.textContent = `${displayModel} · ${secs}s`;
     const segPayload = segments.map(seg => seg.type === "tool"
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
           args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
@@ -14317,6 +26364,8 @@ async function asstSend(opts = {}) {
       toast(msg, "bad");
     }
   } finally {
+    if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
     const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     _asstAskClose();
@@ -14668,30 +26717,6 @@ on("#asst-budget-save", "click", async () => {
     _asstLoadBrain();
   } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
 });
-on("#asst-brain-sync", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  const model = $("#asst-embed")?.value || "";
-  if (msg) msg.textContent = "Rebuilding index…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/sync",
-                        { collection, model });
-    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
-      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
-});
-on("#asst-brain-import", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
-  if (msg) msg.textContent = "Importing…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/import", { collection });
-    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
-});
 on("#asst-rerank-download", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Downloading ONNX model (~91 MB)…";
@@ -14787,6 +26812,53 @@ function _asstCloseSettings() {
     try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
   }, 160);
 }
+function _asstRepoChatId() {
+  return String(_asst.activeChatMeta?.id || "");
+}
+function _asstRepoWs() {
+  return String(_asst.activeChatMeta?.workspace || "").trim();
+}
+function _asstRepoOut(text) {
+  const el = $("#asst-repo-out");
+  if (el) el.textContent = String(text == null ? "" : text).slice(0, 200000);
+}
+function _asstRepoPaint() {
+  const el = $("#asst-repo-ws");
+  if (!el) return;
+  const ws = _asstRepoWs();
+  el.textContent = "Workspace: " + (ws || "none — set it with /workspace or the picker");
+}
+(async function () {
+  const q = (s) => document.querySelector(s);
+  if (!q("#asst-repo-status")) return;
+  q("#asst-repo-status").addEventListener("click", async () => {
+    _asstRepoOut("Loading status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Status failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-diff").addEventListener("click", async () => {
+    _asstRepoOut("Loading diff…");
+    try {
+      const path = String(q("#asst-repo-path")?.value || "").trim();
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()) +
+        (path ? "&path=" + encodeURIComponent(path) : ""));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Diff failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-index").addEventListener("click", async () => {
+    _asstRepoOut("Indexing…");
+    try {
+      const r = await api("POST", "/api/assistant/repo/index", {
+        chat_id: _asstRepoChatId(),
+      });
+      _asstRepoOut(JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Index failed: " + (e.message || e)); }
+  });
+})();
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#asst-settings-modal")?.classList.contains("hidden")) {
     _asstCloseSettings();
@@ -14799,404 +26871,12 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
-  if (sec === "local") { try { _asstLoadLocal(); } catch (_) {} }
+
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
   }
 }
-
-/* Harness Settings → Local (standalone only; SPEC-COMPANION-STANDALONE-MODE-001 phase 6) */
-let _asstLocalDiag = null;
-const _ASST_LOCAL_PILL = { ok: "status-ok", warn: "status-warn", fail: "status-bad" };
-
-function _asstLocalCard(id, title, sub, status, on) {
-  return `<button type="button" class="server-chip asst-provider-card${on ? " connected" : ""}" data-local-card="${escHtml(id)}">
-      <b>${escHtml(title)}</b>
-      <span class="chip-sub">${escHtml(sub)}</span>
-      ${status}
-    </button>`;
-}
-
-function _asstLocalStatus(on, text) {
-  return on ? `<span class="asst-provider-status on"><span class="pulse"></span> ${escHtml(text)}</span>`
-            : `<span class="asst-provider-status">${escHtml(text)}</span>`;
-}
-
-// Addons launcher. Lives on <body> above every other modal (Settings
-// included): mounting it inside #asst-main left it in a 0x0 box whenever the
-// assistant pane was not on screen. Handlers are delegated from document so
-// they work wherever the markup sits relative to this script.
-function _asstOpenAddons() {
-  const m = $("#asst-addons-modal");
-  if (!m) return;
-  if (m.parentElement !== document.body) document.body.appendChild(m);
-  m.classList.remove("hidden", "modal-closing", "asst-inline-modal");
-  m.style.zIndex = "1100";
-  m.setAttribute("aria-hidden", "false");
-  m.querySelector("#asst-addons-close")?.focus();
-}
-function _asstCloseAddons() {
-  const m = $("#asst-addons-modal");
-  if (!m) return;
-  m.classList.add("hidden");
-  m.setAttribute("aria-hidden", "true");
-}
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" &&
-      !$("#asst-addons-modal")?.classList.contains("hidden")) {
-    e.stopImmediatePropagation();
-    _asstCloseAddons();
-  }
-}, true);
-document.addEventListener("click", (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (!t || !t.closest("#asst-addons-modal")) return;
-  if (t.closest("#asst-addons-close") || t.id === "asst-addons-backdrop") {
-    _asstCloseAddons();
-    return;
-  }
-  const b = t.closest("[data-addon-goto]");
-  if (!b) return;
-  const tab = b.dataset.addonGoto;
-  _asstCloseAddons();
-  try { _asstCloseSettings(); } catch (_) {}
-  const btn = document.querySelector(`button[data-tab="${tab}"]`);
-  if (btn && !btn.hidden) btn.click();
-  else toast("That addon is not available here", "bad");
-});
-
-// Local mode has no farm navigation around the addon pages: give each one a
-// way back to Harness Settings (Local), where the Addons launcher lives.
-function _asstAddonBackBars() {
-  if (!_isStandalone()) return;
-  document.querySelectorAll('section[id^="tab-addons-"], div[id^="tab-addons-"]').forEach(panel => {
-    if (panel.querySelector(":scope > .asst-addon-back")) return;
-    const bar = document.createElement("div");
-    bar.className = "asst-addon-back";
-    bar.innerHTML = `<button type="button" class="small" data-asst-addon-back><i class="fa-solid fa-arrow-left"></i> Back to Settings</button>`;
-    panel.prepend(bar);
-  });
-}
-function _asstBackToSettings() {
-  document.querySelector('button[data-tab="assistant"]')?.click();
-  setTimeout(() => {
-    try { _asstOpenSettings(); _asstSelectSection("local"); } catch (_) {}
-  }, 60);
-}
-document.addEventListener("click", (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (t && t.closest("[data-asst-addon-back]")) { _asstBackToSettings(); return; }
-  if (t && t.closest('button[data-tab^="addons-"], [data-addon-goto]')) _asstAddonBackBars();
-}, true);
-
-async function _asstLoadLocal() {
-  const host = $("#asst-local-cards");
-  if (!host) return;
-  // These panels have their own endpoints: load them now, not after the
-  // (slow on Windows: Docker/Qdrant probes) overview, which may also fail.
-  _asstLoadLocalLaya();
-  try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
-  let o;
-  try { o = await api("GET", "/api/standalone/overview"); }
-  catch (e) { host.innerHTML = `<span class="hint">Could not load: ${escHtml(e.message || e)}</span>`; return; }
-  const a = o.addons || {};
-  const perm = o.permissions || {};
-  const provs = o.providers || [];
-  const cat = o.catalogs || null;
-  host.innerHTML = [
-    _asstLocalCard("cloud", "Model providers", provs.map(p => p.name || p.id).join(", ") || "none yet",
-      _asstLocalStatus(o.chat_models > 0, o.chat_models > 0 ? o.chat_models + " chat model(s)" : "add a provider"), o.chat_models > 0),
-    _asstLocalCard("memory", "Memory", o.memory.qdrant ? "file + vector" : "file memory",
-      _asstLocalStatus(true, (o.embedding_models || []).length ? "embeddings ready" : "no embedding model"), true),
-    _asstLocalCard("addons", "Addons", `${a.skills || 0} skills · ${a.mcp || 0} MCP · ${a.prompts || 0} prompts · ${a.plugins || 0} plugins`,
-      _asstLocalStatus(true, "open addons"), true),
-    ...(cat ? [_asstLocalCard("catalogs", "Catalogs", cat.summary || "",
-      _asstLocalStatus(!!cat.ok, cat.ok ? "verified" : (cat.status || "not cached")), !!cat.ok)] : []),
-    _asstLocalCard("desktop", "Permissions", perm.bypass ? "bypass on" : "asks before risky tools",
-      _asstLocalStatus(!perm.bypass, `${perm.rules || 0} saved rule(s)`), !perm.bypass),
-    _asstLocalCard("data", "Data", o.data_dir || "",
-      _asstLocalStatus(true, `${o.backups || 0} backup(s)`), true),
-  ].join("");
-  host.querySelectorAll("[data-local-card]").forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.localCard;
-      if (id === "addons") {
-        _asstOpenAddons();
-      } else if (id === "data") {
-        $("#asst-local-backups")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else if (id === "catalogs") {
-        $("#asst-local-catalogs")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else {
-        _asstSelectSection(id);
-      }
-    };
-  });
-  _asstRenderLocalIndex(o.memory_index);
-  const restore = o.restore_pending
-    ? `Restore of ${o.restore_pending} is staged: restart the app to apply it.` : "";
-  const lr = o.last_restore;
-  const bs = $("#asst-local-backup-status");
-  if (bs) bs.textContent = restore || (lr ? (lr.ok ? `Restored ${lr.restored}; previous data kept as ${lr.previous}.` : `Last restore failed: ${lr.error}`) : "");
-  _asstLoadLocalBackups();
-  _asstLoadLocalQdrant();
-  _asstLoadLocalObsidian();
-  _asstRenderLocalCatalogs(cat);
-}
-
-const _ASST_CATALOG_LABEL = { "mcp-registry": "MCP Registry", skills: "Skills", plugins: "Plugins" };
-
-function _asstRenderLocalCatalogs(cat) {
-  const host = $("#asst-local-catalogs");
-  if (!host || !cat) return;
-  host.innerHTML = (cat.items || []).map(c => {
-    const st = c.ok ? "ok" : c.status === "tampered" ? "fail" : "warn";
-    const when = c.created ? new Date(c.created * 1000).toLocaleString() : "";
-    const detail = c.ok ? `updated ${when}` : c.status === "tampered"
-      ? "failed verification; not used" : c.bundled ? "bundled copy" : "fetched on first browse";
-    return `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
-      <span class="serving-ind ${_ASST_LOCAL_PILL[st]}">${escHtml(c.ok ? "verified" : c.status)}</span>
-      <b style="font-size:12.5px">${escHtml(_ASST_CATALOG_LABEL[c.name] || c.name)}</b>
-      <span class="hint">${escHtml(detail)}</span>
-      ${c.can_rollback ? `<button type="button" class="small" data-catalog-rollback="${escHtml(c.name)}">Roll back</button>` : ""}
-    </div>`;
-  }).join("");
-  host.querySelectorAll("[data-catalog-rollback]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.catalogRollback;
-    if (!confirm(`Roll back the ${_ASST_CATALOG_LABEL[name] || name} catalog to the previous version?`)) return;
-    try { await api("POST", `/api/standalone/catalogs/${encodeURIComponent(name)}/rollback`, {}); toast("Catalog rolled back", "ok"); _asstLoadLocal(); }
-    catch (e) { toast("Rollback failed: " + (e.message || e), "bad"); }
-  });
-}
-
-async function _asstLoadLocalBackups() {
-  const host = $("#asst-local-backups");
-  if (!host) return;
-  let r;
-  try { r = await api("GET", "/api/standalone/backups"); } catch (_) { return; }
-  const rows = r.backups || [];
-  host.innerHTML = rows.length ? rows.map(b => `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
-      <b style="font-size:12.5px">${escHtml(b.name)}</b>
-      <span class="hint">${escHtml(new Date(b.created).toLocaleString())} · ${_fmtBytes ? _fmtBytes(b.bytes) : b.bytes + " B"}</span>
-      <a class="small" href="/api/standalone/backups/${encodeURIComponent(b.name)}" download>Download</a>
-      <button type="button" class="small" data-backup-restore="${escHtml(b.name)}">Restore</button>
-      <button type="button" class="small danger" data-backup-delete="${escHtml(b.name)}">Delete</button>
-    </div>`).join("") : '<span class="hint">No backups yet.</span>';
-  host.querySelectorAll("[data-backup-restore]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.backupRestore;
-    if (!confirm(`Restore ${name}?\n\nIt is applied the next time the app starts. Your current data is kept as a backup first.`)) return;
-    try { await api("POST", `/api/standalone/backups/${encodeURIComponent(name)}/restore`, {}); toast("Restore staged: restart the app to apply it", "ok"); _asstLoadLocal(); }
-    catch (e) { toast("Restore failed: " + (e.message || e), "bad"); }
-  });
-  host.querySelectorAll("[data-backup-delete]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.backupDelete;
-    if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
-    try { await api("DELETE", `/api/standalone/backups/${encodeURIComponent(name)}`); _asstLoadLocalBackups(); }
-    catch (e) { toast("Delete failed: " + (e.message || e), "bad"); }
-  });
-}
-
-async function _asstLoadLocalLaya() {
-  const st = $("#asst-local-laya-status");
-  const btn = $("#asst-local-laya-install");
-  if (!st) return;
-  try {
-    const r = await api("GET", "/api/standalone/laya");
-    if (btn) btn.hidden = !!r.installed;
-    if (r.installed) {
-      const where = r.source === "venv" ? "isolated venv" : "system Python";
-      const ver = r.version ? ` ${r.version}` : "";
-      st.innerHTML = `<span class="serving-ind ${_ASST_LOCAL_PILL.ok}"><i class="fa-solid fa-check"></i> Local Laya${escHtml(ver)} installed</span>
-        <span class="hint" title="${escHtml(r.python || "")}">${escHtml(where)} · choose it under Settings → Models → Decision</span>`;
-    } else {
-      st.textContent = r.error
-        ? `Not installed (last attempt: ${r.error}).`
-        : "Optional: isolated Laya venv + checkpoint (~several GB).";
-    }
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-on("#asst-local-laya-install", "click", async () => {
-  if (!confirm("Install Local Laya?\n\nCreates an isolated Python venv, installs laya + torch, and downloads its checkpoint on first decision. This is several GB and may take a while.")) return;
-  const st = $("#asst-local-laya-status");
-  const log = $("#asst-local-laya-log");
-  const btn = $("#asst-local-laya-install");
-  if (btn) btn.disabled = true;
-  if (log) { log.style.display = "block"; log.textContent = ""; }
-  const add = (m) => {
-    if (!log) return;
-    log.textContent += m + "\n";
-    log.scrollTop = log.scrollHeight;
-  };
-  if (st) st.textContent = "Installing laya + torch… this can take several minutes.";
-  try {
-    const headers = {};
-    if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
-    const resp = await fetch("/api/standalone/laya/install/stream", {headers});
-    if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "", final = null;
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      const lines = buf.split("\n"); buf = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
-        if (ev.event === "log") add(ev.message || "")
-        else if (ev.event === "done") final = ev;
-      }
-    }
-    if (!final || !final.ok) throw new Error((final && final.error) || "install failed");
-    toast(final.already ? "Local Laya already detected" : "Local Laya installed", "ok");
-  } catch (e) {
-    add("ERROR: " + (e.message || e));
-    toast("Local Laya install failed: " + (e.message || e), "bad");
-  } finally { if (btn) btn.disabled = false; _asstLoadLocalLaya(); }
-});
-
-async function _asstLoadLocalObsidian() {
-  const st = $("#asst-local-obsidian-status");
-  const btn = $("#asst-local-obsidian-install");
-  if (!st) return;
-  try {
-    const o = await api("GET", "/api/addons/graph/obsidian/status");
-    const running = !!o.running;
-    const installed = !!(o.installed || o.binary || o.appimage);
-    const vault = o.vault_dir || "";
-    if (btn) btn.hidden = running || installed;
-    st.textContent = running ? ("Running" + (vault ? " · " + vault : ""))
-      : installed ? ("Installed" + (vault ? " · " + vault : "") + (o.vault ? "" : " · start it to use graph memory"))
-      : "Not installed. Memory notes work without it; install only for the graph UI.";
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-
-async function _asstLoadLocalQdrant() {
-  const st = $("#asst-local-qdrant-status");
-  const btn = $("#asst-local-qdrant-install");
-  if (!st) return;
-  try {
-    const q = await api("GET", "/api/addons/qdrant/status");
-    const c = q.container || {};
-    const docker = (q.docker || {}).available;
-    if (btn) btn.hidden = !!q.external || !docker || !!c.exists;
-    st.textContent = q.external
-      ? (q.auth_required ? `Using existing Qdrant at ${q.detected_url} (API key required)`
-                         : `Using existing Qdrant at ${q.detected_url}`)
-      : !docker ? "Docker is not installed, so vector memory is off. File memory still works."
-      : c.running ? `Running: ${c.name} on ${q.url}`
-      : c.exists ? `${c.name} is stopped.` : "Not installed.";
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-
-function _asstRenderLocalIndex(ix) {
-  const st = $("#asst-local-index-status");
-  if (!st || !ix) return;
-  const d = ix.documents || {};
-  const parts = [];
-  parts.push(`${d.documents || 0} document(s)`);
-  if (d.pending) parts.push(`${d.pending} waiting to be indexed`);
-  if (ix.qdrant === false && d.pending) parts.push("Qdrant is offline; they index when it is back");
-  if (ix.last) parts.push("last indexed " + new Date(ix.last * 1000).toLocaleString());
-  const err = d.error || ix.error;
-  st.textContent = parts.join(" · ") + (err ? ` · ${err}` : "") +
-    (ix.vault ? ` · Notes: ${ix.vault}` : "");
-}
-
-on("#asst-local-reindex", "click", async () => {
-  const st = $("#asst-local-index-status");
-  if (st) st.textContent = "Indexing…";
-  try {
-    const r = await api("POST", "/api/standalone/memory/reindex", {});
-    const res = r.result || {};
-    toast(res.qdrant === false ? "Qdrant is not available; indexing waits for it (Run diagnostics in Local for the reason)"
-      : `Indexed ${res.indexed || 0} document(s)`, res.qdrant === false ? "bad" : "ok");
-    _asstRenderLocalIndex(r.status);
-  } catch (e) { toast("Re-index failed: " + (e.message || e), "bad"); }
-});
-
-on("#asst-local-obsidian-install", "click", async () => {
-  if (!confirm("Install Obsidian?\n\nThis downloads the official Obsidian desktop app and its Local REST API plugin for this computer. It is optional; file memory and memory notes work without it.")) return;
-  const st = $("#asst-local-obsidian-status");
-  if (st) st.textContent = "Installing…";
-  try {
-    const r = await api("POST", "/api/addons/graph/obsidian/install", {});
-    if (r && r.ok === false) throw new Error(r.error || "install failed");
-    toast("Obsidian installed", "ok");
-  } catch (e) { toast("Obsidian install failed: " + (e.message || e), "bad"); }
-  _asstLoadLocalObsidian();
-});
-
-on("#asst-local-qdrant-install", "click", async () => {
-  // Docker installs need explicit consent (spec §8).
-  if (!confirm("Install Qdrant?\n\nThis downloads the qdrant/qdrant Docker image and starts a container named llama-farm-standalone-qdrant on 127.0.0.1:6433. It stays on this computer.")) return;
-  const st = $("#asst-local-qdrant-status");
-  if (st) st.textContent = "Installing…";
-  try {
-    const r = await api("POST", "/api/addons/qdrant/install", {});
-    if (r && r.ok === false) throw new Error(r.error || "install failed");
-    toast("Qdrant installed", "ok");
-  } catch (e) { toast("Qdrant install failed: " + (e.message || e), "bad"); }
-  _asstLoadLocalQdrant();
-});
-
-on("#asst-local-models-download", "click", async () => {
-  const st = $("#asst-local-models-status");
-  const btn = $("#asst-local-models-download");
-  if (btn) btn.disabled = true;
-  try {
-    if (st) st.textContent = "Downloading embedding model (~23 MB)…";
-    await api("POST", "/api/assistant/brain/embed/download", {});
-    if (st) st.textContent = "Downloading reranker (~91 MB)…";
-    await api("POST", "/api/assistant/brain/rerank/download", { force: true });
-    if (st) st.textContent = "Local embedding and reranker ready.";
-    _asstLoadLocalModels();
-    _asst.cfg = await api("GET", "/api/assistant/config");
-    _asstRenderConfig();
-    if (typeof _asstLoadBrain === "function") _asstLoadBrain();
-  } catch (e) {
-    if (st) st.textContent = "Download failed: " + (e.message || e);
-  } finally { if (btn) btn.disabled = false; }
-});
-
-on("#asst-local-diag-run", "click", async () => {
-  const host = $("#asst-local-diag");
-  const st = $("#asst-local-diag-status");
-  if (st) st.textContent = "Checking…";
-  try {
-    _asstLocalDiag = await api("GET", "/api/standalone/diagnostics");
-  } catch (e) { if (st) st.textContent = "Diagnostics failed: " + (e.message || e); return; }
-  const d = _asstLocalDiag;
-  if (st) st.textContent = d.status === "ok" ? "All good." : d.status === "warn" ? "Working, with optional items." : "Needs attention.";
-  if (host) host.innerHTML = (d.checks || []).map(c => `<div style="margin:6px 0">
-      <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-        <span class="serving-ind ${_ASST_LOCAL_PILL[c.status] || ""}">${escHtml(c.status)}</span>
-        <b style="font-size:12.5px">${escHtml(c.label)}</b>
-        <span class="hint">${escHtml(c.detail || "")}</span>
-      </div>
-      ${c.fix ? `<div class="hint" style="margin:2px 0 0 4px">${escHtml(c.fix)}</div>` : ""}
-    </div>`).join("");
-});
-
-on("#asst-local-diag-copy", "click", async () => {
-  if (!_asstLocalDiag) { $("#asst-local-diag-run")?.click(); return; }
-  const d = _asstLocalDiag;
-  const text = ["Local Harness diagnostics", new Date(d.generated * 1000).toISOString(), ""]
-    .concat((d.checks || []).map(c => `[${c.status}] ${c.label}: ${c.detail || ""}${c.fix ? "\n    fix: " + c.fix : ""}`)).join("\n");
-  try { await navigator.clipboard.writeText(text); toast("Diagnostics copied", "ok"); }
-  catch (_) { toast("Copy failed", "bad"); }
-});
-
-on("#asst-local-backup", "click", async () => {
-  const st = $("#asst-local-backup-status");
-  if (st) st.textContent = "Backing up…";
-  try {
-    const b = await api("POST", "/api/standalone/backups", {});
-    if (st) st.textContent = `Saved ${b.name}.`;
-    _asstLoadLocalBackups();
-  } catch (e) { if (st) st.textContent = "Backup failed: " + (e.message || e); }
-});
 
 let _asstHb = null;
 
@@ -15412,6 +27092,7 @@ async function _asstLoadBackendPicker() {
 }
 
 
+on("#asst-resume", "click", _asstResumeTurn);
 on("#asst-settings-btn", "click", _asstOpenSettings);
 on("#asst-settings-close", "click", _asstCloseSettings);
 on("#asst-settings-done", "click", _asstCloseSettings);
@@ -15436,11 +27117,17 @@ function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
-  const _lcmS = (typeof window._lcmGetState === "function")
-    ? window._lcmGetState() : null;
+  const _cmS = (typeof window._cmGetState === "function")
+    ? window._cmGetState() : null;
+  let _cmOrder = _cmS && Array.isArray(_cmS.order) ? _cmS.order.slice() : null;
+  if (_cmOrder && _isH && _asstHarnessModel) {
+    const autoId = "harness:" + _asstHarnessBackend;
+    const specific = autoId + ":" + _asstHarnessModel;
+    _cmOrder = _cmOrder.map(x => String(x || "") === autoId ? specific : x);
+  }
   return {
-    ...(_lcmS ? { continue_mode: _lcmS.enabled,
-                  continue_order: _lcmS.order } : {}),
+    ...(_cmS ? { continue_mode: _cmS.enabled,
+                 continue_order: _cmOrder } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
@@ -15451,6 +27138,10 @@ function _asstCollectSettings() {
     embedding_model: v("#asst-embed") || "",
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
+    parallel_tools: (v("#asst-parallel-tools") || "auto"),
+    prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    strict_tools: !!$("#asst-strict-tools")?.checked,
+    auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
@@ -15501,6 +27192,17 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  window._cmEnabled = !!s.continue_mode;
+  if (s.continue_mode && !s.chat_model && (!s.harness_backend || s.harness_backend === "farm")) {
+    const _chatPick = $("#asst-chat");
+    if (_chatPick) {
+      if (![..._chatPick.options].some(o => o.value === "")) {
+        _chatPick.insertAdjacentHTML("afterbegin", '<option value="">(Continue primary)</option>');
+      }
+      _chatPick.value = "";
+      try { _modelPickerSync(_chatPick); } catch (_) {}
+    }
+  }
   _asstHarnessBackend = String(s.harness_backend || "farm");
   _asstHarnessModel = String(s.harness_model || "");
   const _chatSel = $("#asst-chat");
@@ -15531,6 +27233,10 @@ function _asstApplySettings(s) {
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
+  if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
+  if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
+  if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
@@ -15563,8 +27269,8 @@ function _asstApplySettings(s) {
   _asstUpdateContextBudget();
   try {
     if ((s.continue_mode !== undefined || Array.isArray(s.continue_order))
-        && typeof window._lcmApply === "function") {
-      window._lcmApply(!!s.continue_mode,
+        && typeof window._cmApply === "function") {
+      window._cmApply(!!s.continue_mode,
                 Array.isArray(s.continue_order) ? s.continue_order : []);
     }
   } catch (_) {}
@@ -15659,9 +27365,9 @@ function _asstFlushSettings() {
 }
 
 function _asstStartSettingsStream() {
-  if (_asst.settingsStream) return;
+  if (_asst.settingsStream || !window.EventSource) return;
   try {
-    const es = new AuthEventSource("/api/assistant/settings/stream");
+    const es = new EventSource("/api/assistant/settings/stream");
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -15761,9 +27467,10 @@ function _asstStartSettingsStream() {
       _asst.settingsReconnectTimer = null;
     };
     es.onerror = () => {
-      // Rebuild the stream with capped backoff so live settings/chat/
-      // notification sync can never stay dead.
-      if (es.readyState !== 2) return;
+      // EventSource retries automatically while CONNECTING. If the browser
+      // gives up (CLOSED), rebuild the stream ourselves with capped backoff
+      // so live settings/chat/notification sync can never stay dead.
+      if (es.readyState !== EventSource.CLOSED) return;
       if (_asst.settingsStream !== es) return;
       _asst.settingsStream = null;
       const n = Math.min(6, (_asst.settingsStreamRetry || 0) + 1);
@@ -15779,6 +27486,13 @@ function _asstStartSettingsStream() {
   } catch (_) {}
 }
 
+async function _asstLoadSettings() {
+  try {
+    const r = await api("GET", "/api/assistant/settings");
+    _asstApplySettings(r.settings || {});
+    _asst.settingsReady = true;
+  } catch (_) {}
+}
 
 ["#asst-chat", "#asst-vision", "#asst-audio", "#asst-tts", "#asst-embed",
  "#asst-decision", "#asst-collection"].forEach(sel => {
@@ -16005,7 +27719,13 @@ setTimeout(_asstNotifPollStart, 1500);
 
   /* ---------- command palette ---------- */
   let _cmdRows = [], _cmdSel = 0, _cmdCache = { models: null, machines: null };
-  const CMD_ACTIONS = [];
+  const CMD_ACTIONS = [
+    { g: "Actions", t: "Copy OpenAI endpoint", ic: "fa-copy", run: () => copyEndpoint() },
+    { g: "Actions", t: "Start all (RPC + swap)", ic: "fa-play", admin: true, run: () => $("#start-all")?.click() },
+    { g: "Actions", t: "Stop all (swap + RPC)", ic: "fa-stop", admin: true, danger: true, run: () => $("#stop-swap")?.click() },
+    { g: "Actions", t: "Restart farm app", ic: "fa-rotate", admin: true, danger: true, run: () => $("#restart-app")?.click() },
+    { g: "Actions", t: "Refresh dashboard", ic: "fa-arrows-rotate", run: () => { try { startAutoRefresh(); } catch (_) {} } },
+  ];
   async function armClick(sel, body) {
     const ok = await confirmAction({ title: "Are you sure?", body, ok: "Continue", danger: true });
     if (!ok) return;
@@ -16019,6 +27739,14 @@ setTimeout(_asstNotifPollStart, 1500);
     _cmdRows = buildCmdRows();
     renderPalette();
   }
+  function loadCmdLists() {
+    if (_cmdCache.machines === null) {
+      api("GET", API_MACHINES).then((r) => {
+        _cmdCache.machines = Array.isArray(r) ? r.map((m) => (typeof m === "string" ? m : (m.name || m.id || ""))).filter(Boolean) : [];
+        refreshPaletteIfOpen();
+      }).catch(() => { _cmdCache.machines = []; refreshPaletteIfOpen(); });
+    }
+  }
   function buildCmdRows() {
     const groups = [];
     const tabs = [];
@@ -16029,9 +27757,14 @@ setTimeout(_asstNotifPollStart, 1500);
     });
     const admin = !!(window.__me && window.__me.admin);
     groups.push(...CMD_ACTIONS.filter((a) => !a.admin || admin), ...tabs);
+    if (tabVisible("machines")) {
+      (_cmdCache.machines || []).forEach((name) => groups.push({ g: "Machines", t: String(name), ic: "fa-server", run: () => { navTo("machines"); setTimeout(() => { try { openMachineDetail(name); } catch (_) {} }, 250); } }));
+    }
     return groups;
   }
   function openPalette() {
+    if (!$("#login-modal")?.classList.contains("hidden")) return;
+    loadCmdLists();
     _cmdRows = buildCmdRows();
     _cmdSel = 0;
     $("#cmd-input").value = "";
@@ -16078,12 +27811,33 @@ setTimeout(_asstNotifPollStart, 1500);
   });
 
   /* ---------- status strip ---------- */
-  // version chip: fetched once (nothing else in the strip is live locally)
-  api("GET", "/api/app-version").then((ver) => {
-    const ev = $("#fs-version");
-    const v = ver && (ver.current || ver.version || "");
-    if (ev && v) ev.textContent = "v" + String(v);
-  }).catch(() => {});
+  function copyEndpoint() {
+    const url = `http://${location.hostname}:8090/v1`;
+    const done = () => toast("Endpoint copied: " + url, "ok");
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(done).catch(() => toast(url, "info"));
+    else toast(url, "info");
+  }
+  async function refreshStatusStrip() {
+    try {
+      const [st, sw, ver] = await Promise.all([
+        api("GET", API_STATS + "?light=true").catch(() => null),
+        api("GET", API_SWAP_STATUS).catch(() => null),
+        api("GET", "/api/app-version").catch(() => null),
+      ]);
+      let online = 0, total = 0;
+      if (st && Array.isArray(st.data)) { total = st.data.length; online = st.data.filter((d) => d.status === "online").length; }
+      const eh = $("#fs-health");
+      if (eh) eh.innerHTML = `<span class="status-dot ${online === total && total > 0 ? "on" : total && online ? "on" : "off"}"></span><span>${total ? (online === total ? "healthy" : online + "/" + total + " online") : "no machines"}</span>`;
+      const em = $("#fs-machines");
+      if (em) em.textContent = `${online}/${total} machine${total === 1 ? "" : "s"}`;
+      const es = $("#fs-swap");
+      if (es) es.innerHTML = `<span class="status-dot ${sw && sw.running ? "on" : "off"}"></span>swap ${sw && sw.running ? "up" : "down"}`;
+      const ev = $("#fs-version");
+      if (ev && ver) { const v = ver.version || ver.app_version || ver.app || ""; if (v) ev.textContent = "v" + String(v); }
+    } catch (_) {}
+  }
+  refreshStatusStrip();
+  setInterval(refreshStatusStrip, 10000);
 
   /* ---------- calm motion ---------- */
   function calmOn() {
@@ -16115,6 +27869,91 @@ setTimeout(_asstNotifPollStart, 1500);
   /* ---------- command palette hotkey ---------- */
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); openPalette(); }
+  });
+
+  /* ---------- dashboard quick actions + checklist ---------- */
+  function buildQuickActions() {
+    const host = $("#dash-quick");
+    if (!host || host.dataset.built) return;
+    host.dataset.built = "1";
+    const acts = [
+      ["fa-wand-magic-sparkles", "Open Harness", "assistant"],
+      ["fa-box", "Browse models", "models"],
+      ["fa-cloud-arrow-down", "Downloads", "downloads"],
+      ["fa-server", "Machines", "machines"],
+      ["fa-diagram-project", "Visualizer", "visualizer"],
+      ["fa-scroll", "Logs", "logs"],
+      ["fa-gear", "Settings", "settings"],
+    ].filter((a) => tabVisible(a[2]));
+    const html = acts.map((a) =>
+      `<button type="button" class="small" data-qa="${a[2]}"><i class="fa-solid ${a[0]}"></i> ${escHtml(a[1])}</button>`).join("") +
+      '<button type="button" class="small" data-qa="__copy"><i class="fa-solid fa-copy"></i> Copy endpoint</button>';
+    host.innerHTML = html;
+    host.querySelectorAll("[data-qa]").forEach((b) => {
+      b.onclick = () => { if (b.dataset.qa === "__copy") copyEndpoint(); else navTo(b.dataset.qa); };
+    });
+  }
+  async function refreshChecklist() {
+    const card = $("#dash-checklist-card");
+    const host = $("#dash-checklist");
+    if (!card || !host) return;
+    // Admin-only: this is an install/setup aid for control identities.
+    if (!(window.__me && window.__me.admin)) { card.style.display = "none"; return; }
+    card.style.display = "";
+    const open = localStorage.getItem("farm-checklist-open") !== "0";
+    host.style.display = open ? "" : "none";
+    const tb = $("#dash-checklist-toggle");
+    if (tb) { tb.textContent = open ? "Hide" : "Show"; tb.setAttribute("aria-expanded", open ? "true" : "false"); }
+    let machines = 0, models = 0, enginesOK = false;
+    try { const m = await api("GET", API_MACHINES).catch(() => []); machines = Array.isArray(m) ? m.length : 0; } catch (_) {}
+    try { const mm = await api("GET", "/api/models").catch(() => []); models = Array.isArray(mm) ? mm.length : 0; } catch (_) {}
+    try {
+      if (typeof fetchReadiness === "function") {
+        const data = await fetchReadiness(false);
+        enginesOK = !(typeof _readinessIssues === "function" && _readinessIssues(data).length);
+      }
+    } catch (_) {}
+    const steps = [
+      { t: "Add a machine", done: machines > 0, tab: "machines" },
+      { t: "Install engines & llama-swap", done: enginesOK, tab: "setup-guide" },
+      { t: "Add or download a model", done: models > 0, tab: "models" },
+      { t: "Open the Harness", done: models > 0, tab: "assistant" },
+    ];
+    const hasTab = (name) => !!document.querySelector(`nav button[data-tab="${name}"]`);
+    const visibleSteps = steps.filter((s) => hasTab(s.tab));
+    if (!visibleSteps.length) { card.style.display = "none"; return; }
+    host.innerHTML = visibleSteps.map((s) =>
+      `<button type="button" class="dash-check${s.done ? " done" : ""}" data-go="${escHtml(s.tab)}"><span class="dc-dot">${s.done ? "✓" : ""}</span><span>${escHtml(s.t)}</span></button>`).join("") +
+      (visibleSteps.every((s) => s.done) ? '<span class="hint" style="margin-top:4px">All set — you\'re ready to go. 🎉</span>' : "");
+    host.querySelectorAll("[data-go]").forEach((b) => { b.onclick = () => navTo(b.dataset.go); });
+  }
+  document.querySelectorAll("[data-goto-tab]").forEach((a) => {
+    a.addEventListener("click", (e) => { e.preventDefault(); navTo(a.dataset.gotoTab); });
+  });
+  on("#dash-checklist-toggle", "click", () => {
+    const open = localStorage.getItem("farm-checklist-open") !== "0";
+    localStorage.setItem("farm-checklist-open", open ? "0" : "1");
+    refreshChecklist();
+  });
+
+  // Dismissible setup banner
+  function setupBanner() {
+    const el = $("#setup-readiness");
+    if (!el) return;
+    if (localStorage.getItem("farm-setup-dismissed") === "1") { el.style.display = "none"; return; }
+    if (el.querySelector(".setup-dismiss") || el.style.display === "none") return;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "small setup-dismiss"; b.textContent = "×";
+    b.title = "Dismiss"; b.setAttribute("aria-label", "Dismiss setup notice");
+    b.style.cssText = "float:right;margin-left:8px";
+    b.onclick = () => { localStorage.setItem("farm-setup-dismissed", "1"); el.style.display = "none"; };
+    el.prepend(b);
+  }
+  setInterval(setupBanner, 2500);
+  setInterval(() => { if (document.querySelector("#tab-dashboard.active")) buildQuickActions(); if (document.querySelector("#tab-user.active")) refreshChecklist(); }, 20000);
+  setTimeout(() => { buildQuickActions(); setupBanner(); renderActivity(); if (document.querySelector("#tab-user.active")) refreshChecklist(); }, 1200);
+  document.addEventListener("click", (e) => {
+    if (e.target.closest('nav button[data-tab="user"]')) setTimeout(refreshChecklist, 300);
   });
 
   window.farmConfirm = confirmAction;
@@ -16160,6 +27999,25 @@ setTimeout(_asstNotifPollStart, 1500);
 })();
 
 /* Gauge deltas (▲/▼ vs previous totals) */
+(function () {
+  if (typeof _paintTotals !== "function") return;
+  const orig = _paintTotals;
+  let prev = null;
+  _paintTotals = function (totals) {
+    orig(totals);
+    if (!totals) return;
+    ["vram", "ram", "cpu"].forEach((k) => {
+      const el = document.getElementById("ov-" + k + "-meta");
+      if (!el) return;
+      if (el.dataset.base == null) el.dataset.base = el.textContent;
+      let d = 0;
+      if (prev && prev[k] && totals[k]) d = (totals[k].pct || 0) - (prev[k].pct || 0);
+      const arrow = Math.abs(d) < 1 ? "" : (d > 0 ? `  ▲${Math.abs(d).toFixed(0)}%` : `  ▼${Math.abs(d).toFixed(0)}%`);
+      el.textContent = (el.dataset.base || "") + arrow;
+    });
+    prev = JSON.parse(JSON.stringify(totals));
+  };
+})();
 
 /* Skeleton loaders: upgrade every loadingSpinner() call to a skeleton. */
 (function () {
@@ -16213,6 +28071,42 @@ document.addEventListener("click", function (e) {
   else if (a === "machines-add") { document.querySelector("#machine-form")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.querySelector("#machine-form input, #machine-form select")?.focus(); }
 });
 
+/* Remember HF quant/task chip choices (restored after init). */
+(function () {
+  try {
+    if (typeof hfSetQuant === "function") {
+      const o = hfSetQuant;
+      hfSetQuant = function (q) { try { localStorage.setItem("farm-hf-quant", q || ""); } catch (_) {} return o(q); };
+    }
+    if (typeof hfSetTask === "function") {
+      const o = hfSetTask;
+      hfSetTask = function (t) { try { localStorage.setItem("farm-hf-task", t || ""); } catch (_) {} return o(t); };
+    }
+    if (typeof initHfBrowse === "function") {
+      const o = initHfBrowse;
+      initHfBrowse = async function () {
+        const r = await o.apply(this, arguments);
+        try {
+          const q = localStorage.getItem("farm-hf-quant") || "";
+          const t = localStorage.getItem("farm-hf-task") || "";
+          if (q) hfSetQuant(q);
+          if (t) hfSetTask(t);
+        } catch (_) {}
+        return r;
+      };
+    }
+  } catch (_) {}
+})();
+
+/* Offline-machine "why + fix" actions. */
+document.addEventListener("click", function (e) {
+  const r = e.target.closest("[data-diag-retry]");
+  if (r) { try { openMachineDetail(r.dataset.diagRetry); } catch (_) {} return; }
+  if (e.target.closest("[data-diag-machines]")) {
+    try { closeMachineDetail(); } catch (_) {}
+    document.querySelector('nav button[data-tab="machines"]')?.click();
+  }
+});
 
 /* ===================== Help & documentation (auth-gated) ===================== */
 (function () {
@@ -16230,29 +28124,88 @@ document.addEventListener("click", function (e) {
 
   const DOCS = [
     /* ---------------- Basics ---------------- */
-    { id: "start-here", cat: "Basics", title: "Start here", icon: "fa-map-signs", gate: null, search: "start here quickstart tasks provider model harness memory troubleshoot",
+    { id: "start-here", cat: "Basics", title: "Start here", icon: "fa-map-signs", gate: null, search: "start here quickstart tasks add machine add model connect client harness memory troubleshoot",
       body: `<p>Pick the job you are trying to do. Each step opens a short page; the full docs are also searchable by the Harness.</p>
       <div class="docs-task-grid">
-        <button type="button" class="docs-task" data-doc-go="cloud"><b>Add a model provider</b><span>Local models, OpenAI-compatible APIs, cloud harnesses.</span></button>
+        <button type="button" class="docs-task" data-doc-go="machines"><b>Add a machine</b><span>IP, agent token, detect, install engines.</span></button>
+        <button type="button" class="docs-task" data-doc-go="models"><b>Add or serve a model</b><span>Scan, add, place, tune, launch.</span></button>
+        <button type="button" class="docs-task" data-doc-go="client-config"><b>Connect a client</b><span>OpenAI/Anthropic endpoint, key, model.</span></button>
         <button type="button" class="docs-task" data-doc-go="harness"><b>Use the Harness</b><span>Chat, tools, vision, documents, agents.</span></button>
-        <button type="button" class="docs-task" data-doc-go="harness-memory"><b>Set up memory</b><span>Notes, Qdrant collections, Obsidian.</span></button>
-        <button type="button" class="docs-task" data-doc-go="troubleshooting"><b>Fix a problem</b><span>Ports, Docker, interrupted replies.</span></button>
+        <button type="button" class="docs-task" data-doc-go="usage"><b>Check usage/limits</b><span>Farm quota, tokens, provider balances.</span></button>
+        <button type="button" class="docs-task" data-doc-go="troubleshooting"><b>Fix a problem</b><span>Offline, swap down, 401, interrupted, slow.</span></button>
       </div>
       <h4>First run, in order</h4>
-      <ol><li><b>Providers</b>: the installer sets up local models; add any API providers in Harness Settings → Providers.</li>
-      <li><b>Models</b>: choose the chat, vision, audio and embedding models in Harness Settings → Models.</li>
-      <li><b>Memory</b>: Qdrant and Obsidian run on this computer; check them under Add-ons → Memory.</li>
-      <li><b>Terminal</b>: pick this computer or the Docker sandbox in the Machine tab.</li></ol>` },
-    { id: "overview", cat: "Basics", title: "Overview", icon: "fa-compass", gate: null, search: "start intro overview local",
-      body: `<p>Llama Harness is an AI workspace that runs on this computer: chat with tools, memory, sub-agents, a Kanban board, automations and a terminal.</p>
-      <ul><li>Models come from local engines (llama.cpp, Ollama) or any provider you add.</li>
-      <li>The sidebar has the Harness, the add-ons (MCP, Skills, Prompts, Agents, Plugins, Memory, Terminals) and Settings.</li>
+      <ol><li><b>Machines</b>: add this host and any peers, then detect hardware.</li>
+      <li><b>Storage</b>: choose shared or sync and point at your model store.</li>
+      <li><b>Engines</b>: install llama.cpp/RPC (and llama-swap on the swap host).</li>
+      <li><b>Models</b>: scan or download a GGUF, add it, place devices, tune.</li>
+      <li><b>Access</b>: create a key, grant models and surfaces.</li>
+      <li><b>Client config</b>: copy the endpoint/key into your client. Open the Harness for the built-in chat.</li></ol>
+      <div class="docs-note">Only see part of the app? Your access key controls the pages and tools. Ask an admin for the missing grant.</div>` },
+    { id: "overview", cat: "Basics", title: "Overview", icon: "fa-compass", gate: null, search: "start intro endpoints openai anthropic gateway",
+      body: `<p>Llama RPC Farm runs stock llama.cpp across one or more machines and puts a single OpenAI- and Anthropic-compatible endpoint in front of them.</p>
+      <ul><li>Clients point at the <b>gateway</b> on port <code>8090</code> with an access key.</li>
+      <li>The sidebar manages machines, models, downloads, groups, access and the Harness.</li>
       <li>Search (top bar or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd>) jumps anywhere.</li>
-      <li>Press <kbd>?</kbd> or the <b>Help</b> button for this documentation.</li></ul>` },
+      <li>Press <kbd>?</kbd> or the <b>Help</b> button for this access-aware documentation.</li></ul>
+      <div class="docs-tip">What you see is filtered by your access key. Missing sections mean your key lacks that permission.</div>` },
+    { id: "concepts", cat: "Basics", title: "Core concepts", icon: "fa-lightbulb", gate: null, search: "master peer gateway swap rpc store key grants replica",
+      body: `<h4>Master & peers</h4><p>The machine running this app is the <b>master</b>; others are <b>peers</b> reached through their peer agent (no SSH).</p>
+      <h4>Gateway vs swap</h4><p>The <b>gateway</b> (:8090) is the client entry point (keys, grants, quotas). <b>llama-swap</b> (:8080, loopback) starts/stops models on demand behind it.</p>
+      <h4>RPC</h4><p><code>ggml-rpc-server</code> on peers lets one model span multiple machines/GPUs. Ports are deterministic per model.</p>
+      <h4>Stores & keys</h4><p>Models live under <code>store://</code> aliases. Access is by API key; each key sees only its grants.</p>` },
+    { id: "dashboard", cat: "Basics", title: "Dashboard", icon: "fa-gauge-high", gate: "dashboard", search: "overview vram ram cpu swap loaded start stop readiness",
+      body: `<p>The live cluster board: combined VRAM/RAM/CPU, loaded models, and swap status.</p>
+      <ul><li><b>Start All</b> starts RPC on every machine then llama-swap. <b>Stop All</b> stops them.</li>
+      <li>Machine cards show live GPU/VRAM/temp; click for details.</li>
+      <li>The readiness banner shows anything missing per machine.</li></ul>` },
     { id: "appearance", cat: "Basics", title: "Appearance & motion", icon: "fa-palette", gate: null, search: "theme dark light motion animations calms reduce accessibility background sidebar",
       body: `<p>Choose a theme family and light/dark mode under <b>Settings → Theme</b>; themes apply instantly and sync to other signed-in clients.</p>
       <ul><li><b>Motion</b> (same Theme section) switches the animated background and ambient effects on or off. It is remembered on this device and also honors your OS <code>prefers-reduced-motion</code> setting.</li>
       <li>The setting is client-local (<code>localStorage</code>), so a calm dashboard stays calm across theme changes and reloads.</li></ul>` },
+    /* ---------------- Cluster ---------------- */
+    { id: "machines", cat: "Cluster", title: "Machines & agents", icon: "fa-server", gate: "machines", search: "add machine peer agent detect install engines update rdma offline ip token discovery",
+      body: `<p>Every row is a machine. All remote actions go through the peer agent.</p>
+      <ul><li><b>Add machine</b>: name, IP, agent port and token (token stored in the vault).</li>
+      <li><b>Detect</b> refreshes hardware/GPU/OS; <b>Install engines</b> installs llama.cpp + RPC; swap hosts also need llama-swap.</li>
+      <li><b>Agent ⟳</b> updates the peer agent; app pill updates the farm app on the master.</li>
+      <li><b>RDMA</b> (RoCE) can be enabled per machine for faster cross-box RPC.</li></ul>
+      <div class="docs-tip">Offline? Click the machine for a diagnosis and Retry. Check power, the agent service and TCP 8198 over LAN/VPN.</div>` },
+    { id: "model-sync", cat: "Cluster", title: "Storage & model sync", icon: "fa-hard-drive", gate: "machines", search: "shared nas cifs store sync model_dir copy peer",
+      body: `<p>Two storage modes:</p><ul><li><b>Shared</b>: one NAS/CIFS store every machine reads (<code>storage_mode: shared</code>).</li>
+      <li><b>Sync</b>: each machine has a local model dir; the farm copies missing GGUFs through the agent (<code>storage_mode: sync</code>).</li></ul>
+      <div class="docs-note">Only the main GGUF is copied in sync mode; mmproj/draft companions still need the shared store.</div>` },
+    { id: "visualizer", cat: "Cluster", title: "Flow Visualizer", icon: "fa-diagram-project", gate: "visualizer", search: "flow tensors gpu assignment scheduler rpc map live",
+      body: `<p>Real per-tensor device assignment from llama.cpp's scheduler: which GPU on which machine handles what, live as models run. Pulsing GPUs = compute in flight.</p>` },
+    { id: "perf", cat: "Cluster", title: "Performance", icon: "fa-chart-line", gate: "perf", search: "performance history gpu cpu ram samples interval chart",
+      body: `<p>Rolling per-machine hardware history (GPU util/VRAM/temp, CPU, RAM), sampled in the background. Admins can change the sample interval.</p>` },
+    { id: "logs", cat: "Cluster", title: "Logs & activity", icon: "fa-scroll", gate: "logs", search: "logs live stream filter errors activity",
+      body: `<p>Live llama-swap and server logs with filters — see load/start/stop events and errors as they happen.</p>` },
+    /* ---------------- Models & serving ---------------- */
+    { id: "models", cat: "Models & serving", title: "Models", icon: "fa-box", gate: "models", search: "scan add model flags context cache variants placement devices tune load balance pin delete",
+      body: `<p>Configure how each model is served. The editor has three synced views of the same flags: common inputs, chip rows, and raw text.</p>
+      <ul><li><b>Scan</b> finds GGUFs in your store; <b>Add</b> creates a config.</li>
+      <li><b>Placement</b>: pick GPU/RAM chips across machines; order matters for RPC splitting.</li>
+      <li><b>Tune</b> estimates fit and benchmarks for the fastest safe settings; <b>Pin</b> keeps it visible.</li></ul>
+      <div class="docs-note">A model is one of: single-box, RPC split, peer-local, custom runtime, or MLX — not a mix.</div>` },
+    { id: "rpc-model", cat: "Models & serving", title: "RPC split & placement", icon: "fa-microchip", gate: "models", search: "rpc split device order tensor split gpu ram host cuda rocm metal",
+      body: `<p>For models too big for one box, the farm generates launch scripts that start RPC servers on peers, then runs <code>llama-server --rpc host:port,...</code>.</p>
+      <ul><li>Device tokens are vendor-prefixed: <code>CUDA0</code>, <code>ROCm0</code>, <code>SYCL0</code>, <code>Metal</code>, <code>CPU</code>.</li>
+      <li>Peer order equals the <code>--rpc</code> order; per peer, GPUs by index then CPU if RAM was selected.</li></ul>
+      <div class="docs-tip">RPC trades tokens/sec for reach. If a model fits on one machine, keep it there.</div>` },
+    { id: "variants", cat: "Models & serving", title: "Variants & load balancing", icon: "fa-code-branch", gate: "models", search: "variants load balance replicas parallel same model different flags",
+      body: `<p><b>Variants</b> reuse the same GGUF with different flags (e.g. a 128k context copy). <b>Load balance</b> runs one full replica per machine and distributes requests through the same public model name.</p>` },
+    { id: "downloads", cat: "Models & serving", title: "Downloads (Hugging Face)", icon: "fa-cloud-arrow-down", gate: "downloads", search: "hugging face hf gguf quant task store custom link bundles retry cancel",
+      body: `<p>Find and fetch models without leaving the farm.</p>
+      <ul><li><b>Browse Hugging Face</b> with GGUF-aware filters (quant, task, company, collection).</li>
+      <li>Downloads land in self-contained per-model folders (weights, shards, mmproj, tokenizer, manifest).</li>
+      <li><b>Custom link</b> accepts an hf:// link; jobs show progress, logs, <b>Retry</b> and <b>Cancel</b>.</li></ul>` },
+    { id: "groups", cat: "Models & serving", title: "Groups & serve groups", icon: "fa-layer-group", gate: "groups", search: "machine groups serve groups always on take turns solo co-serve behavior together",
+      body: `<p><b>Machine groups</b> bundle machines that deploy and update together. <b>Serve groups</b> choose behavior: always-on, take turns, solo, or co-serve.</p>` },
+    { id: "launch", cat: "Models & serving", title: "Launch & serve", icon: "fa-rocket", gate: "launch", search: "launch start stop warm load evict serve models daemon",
+      body: `<p>Start/stop the swap daemon and warm or evict individual models. Models load on first request; the daemon keeps them warm until evicted or stopped.</p>` },
+    { id: "tests", cat: "Models & serving", title: "Test bench", icon: "fa-flask", gate: () => tabVis("chat") || tabVis("vision") || tabVis("audio") || tabVis("embeddings") || tabVis("decision"), search: "test chat vision audio embeddings decision benchmark",
+      body: `<p>Quickly test configured models — chat, vision, audio, embeddings and the decision layer — through the same endpoints clients use.</p>` },
     /* ---------------- Harness ---------------- */
     { id: "harness", cat: "Harness", title: "Harness chat", icon: "fa-wand-magic-sparkles", gate: "assistant", search: "chat composer vision audio dictation documents memory tools model commands name retry reconnect reliability",
       body: `<p>One per-user chat with tools, vision, dictation and document memory.</p>
@@ -16262,65 +28215,107 @@ document.addEventListener("click", function (e) {
       <li>The selected model/provider usage appears next to <b>Type / for commands</b>; click it for detail.</li>
       <li>Live sync reconnects automatically. If a reply is cut off, the error card offers <b>Retry</b> (and <b>Details</b>); a finished turn is saved server-side.</li></ul>` },
     { id: "harness-tools", cat: "Harness", title: "Skills, MCP & plugins", icon: "fa-puzzle-piece", gate: "assistant", search: "skills mcp servers prompts plugins tools permissions grants selection",
-      body: `<p>Only checked Skills and MCP servers are offered to the native model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add tools and hooks.</p>
-      <div class="docs-note">Cloud harnesses receive the local MCP endpoint, which mirrors the native tools as <code>farm_&lt;name&gt;</code> and exposes your MCP servers. Per-chat MCP selection is not yet applied to ACP sessions.</div>` },
+      body: `<p>Only checked Skills and MCP servers are offered to the native model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add desktop tools/hooks (farm-managed).</p>
+      <div class="docs-note">Cloud harnesses receive the farm MCP endpoint, which mirrors the native tools as <code>farm_&lt;name&gt;</code> and exposes all MCP upstreams allowed by the key. Per-chat MCP selection is not yet applied to ACP sessions.</div>` },
     { id: "docs-tools", cat: "Harness", title: "Docs tools", icon: "fa-book-open", gate: "assistant", search: "docs documentation read search list help tool farm_docs_list farm_docs_search farm_docs_read",
       body: `<p>The Harness can read its own documentation. Three read-only tools are available to native models, cloud provider models, ACP cloud harnesses (as <code>farm_docs_*</code>), and sub-agents:</p>
       <ul><li><code>docs_list</code> — list installed pages with slug, title, description, size.</li>
       <li><code>docs_search</code> — keyword search, returning slug, line, score, and a snippet.</li>
       <li><code>docs_read</code> — read a page by slug, optionally one section heading.</li></ul>
-      <div class="docs-note">Use these only for questions about Llama Harness itself — setup, settings, add-ons and the Harness. For upstream llama.cpp, model releases, general programming, or library docs, ask the Harness to use web search or an MCP docs server instead.</div>` },
+      <div class="docs-note">Use these only for questions about Llama RPC Farm itself — pages, setup, config, API, Harness, addons, releases, or how to change this farm. For upstream llama.cpp, model releases, general programming, or library docs, ask the Harness to use web search or an MCP docs server instead.</div>` },
     { id: "harness-memory", cat: "Harness", title: "Memory (RAG)", icon: "fa-brain", gate: "assistant", search: "memory qdrant collection rag obsidian documents recall ingest",
-      body: `<p>Memory is tool-driven: the model calls <code>search_memory</code> when it needs stored context. Pick a collection, upload docs from the composer. Qdrant and Obsidian run on this computer.</p>` },
+      body: `<p>Memory is tool-driven: the model calls <code>search_memory</code> when it needs stored context. Pick a collection, upload docs from the composer; the farm manages Qdrant and shows an Obsidian graph.</p>` },
     { id: "harness-terminal", cat: "Harness", title: "Terminal & artifacts", icon: "fa-terminal", gate: "assistant", search: "terminal sandbox open terminal companion harness artifacts download zip",
-      body: `<p>The model can run terminal commands on this computer or in the Docker Open Terminal sandbox. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
-      <div class="docs-note">The sandbox is a convenience boundary, not a hard security boundary.</div>` },
+      body: `<p>The model can run terminal commands in the farm's Open Terminal sandbox or on a connected companion you trust. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
+      <div class="docs-note">Sandbox is per-user workspace separation, not a hard security boundary.</div>` },
     { id: "harness-agents", cat: "Harness", title: "Sub-agents & todos", icon: "fa-sitemap", gate: "assistant", search: "agents sub-agents todos tasks capacity reports profiles",
       body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p><p>The same panel has an <b>Agents / Board</b> switch: Board opens the Harness-authored Kanban board (claims, deps, epics, auto-dispatch).</p><p>Cloud harnesses ask through <code>farm_ask_user</code>, which opens the normal question modal.</p>` },
     { id: "automations", cat: "Harness", title: "Automations", icon: "fa-clock-rotate-left", gate: "assistant", search: "automations cron once event heartbeat scheduled tasks runs history",
       body: `<p>Schedule tasks or heartbeats (cron, one-time, or event triggers). Each run has a history you can open, and results can notify you.</p>` },
     { id: "usage", cat: "Harness", title: "Usage & limits", icon: "fa-gauge-high", gate: "assistant", search: "usage limits remaining quota balance credits ollama openrouter deepseek tokens budget provider unsupported",
-      body: `<p>At-a-glance usage combines today's Harness token budget, Ollama Cloud, and provider balances. The selected provider's line sits next to <code>Type / for commands</code>; click it for detail.</p>
-      <ul>      <li><b>Harness</b>: tokens used today vs the daily cap.</li>
-      <li><b>Ollama Cloud</b>: included/purchased balance and 24h spend.</li>
+      body: `<p>At-a-glance usage combines farm request quotas, today's Harness token budget, Ollama Cloud, and provider balances. The selected provider's line sits next to <code>Type / for commands</code>; Client config has a compact Usage card; click either for detail.</p>
+      <ul><li><b>Farm</b>: day/week/month requests used, limit, remaining, reset.</li>
+      <li><b>Harness</b>: tokens used today vs the daily cap.</li>
+      <li><b>Ollama Cloud</b>: included/purchased balance and 24h spend (admin).</li>
       <li><b>OpenRouter</b>: per-key remaining/usage. <b>DeepSeek</b>: total/granted/topped-up.</li>
       <li><b>OpenAI / Anthropic</b>: spend only, with an Admin API key. <b>Gemini / Qwen / OpenCode</b>: not exposed; shown explicitly.</li></ul>
       <div class="docs-note">Summary is cached 60s; the detail modal has Refresh. ACP harness usage appears after the first turn when the adapter emits it.</div>` },
     { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys usage balance remaining",
-      body: `<p>Add cloud providers in Harness Settings → Providers: Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode, and Anthropic (through a local bridge). Keys are stored encrypted on this computer.</p>
+      body: `<p>Admins can configure cloud providers per key: Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode, and Anthropic via a farm-managed bridge. Cloud models are granted per access key; keys stay in the vault.</p>
       <p>Each provider modal now shows a usage line and cards for the loaded models. Ollama/OpenRouter/DeepSeek expose balances; OpenAI/Anthropic need an Admin key; Gemini/Qwen/OpenCode are marked not exposed.</p>` },
+    { id: "companions", cat: "Harness", title: "Companions & TUI", icon: "fa-mobile-screen", gate: null, search: "android desktop companion tui lrf harness terminal pairing qr",
+      body: `<p>Thin Harness clients: an Electron desktop app, an Android app, and the <code>lrf</code>/<code>harness</code> terminal UI. Connect with your farm login or a one-time pairing QR/deep link; the desktop companion can act as the Harness terminal.</p>` },
+    /* ---------------- Access ---------------- */
+    { id: "access", cat: "Access", title: "Access, keys & quotas", icon: "fa-key", gate: "access", search: "users keys grants groups models quotas limits access gateway views client",
+      body: `<p>Access is by API key, not IP. Each key sees only its granted models/tools; grants can be set directly or via access groups.</p>
+      <ul><li>Optional daily/weekly/monthly request limits are enforced at the gateway (429 + Retry-After).</li>
+      <li>Surface gates control which pages/tools a key can open.</li></ul>
+      <div class="docs-tip">Changes apply on the next request — no restart.</div>` },
+    { id: "client-config", cat: "Access", title: "Client config", icon: "fa-plug", gate: "client-config", search: "client config endpoint copy openai anthropic key connect",
+      body: `<p>Ready-to-copy connection snippets for your key — every system it can actually use (models, MCP, Skills, Terminal, Harness) with per-system config text and an all-in-one setup.</p>
+      <p>The Usage card shows farm quota, Harness tokens, and provider balances; <b>Details</b> expands all sources.</p>` },
+    { id: "user-page", cat: "Access", title: "Your account", icon: "fa-id-badge", gate: "user", search: "user account api key url copy companion pairing usage logout",
+      body: `<p>Your identity, API key and gateway URL (with a switcher to copy key, URL, or both), companion pairing QR, and your usage stats over time.</p>` },
     { id: "addons-mcp", cat: "Addons", title: "MCP host", icon: "fa-server", gate: "addons-mcp", search: "mcp model context protocol host servers tools registry grants",
-      body: `<p>Run MCP servers on this computer behind one endpoint. The Harness can call their tools.</p><p>ACP cloud harnesses use the same endpoint, including native tools mirrored as <code>farm_&lt;name&gt;</code> and <code>farm_ask_user</code>. Per-chat MCP selection does not yet scope ACP sessions.</p>` },
+      body: `<p>Host MCP servers behind one keyed endpoint; grant servers per key. The Harness can call their tools.</p><p>ACP cloud harnesses use the same endpoint, including native tools mirrored as <code>farm_&lt;name&gt;</code> and <code>farm_ask_user</code>. Per-key MCP grants apply; per-chat MCP selection does not yet scope ACP sessions.</p>` },
     { id: "addons-skills", cat: "Addons", title: "Skills host", icon: "fa-graduation-cap", gate: "addons-skills", search: "skills host catalog export zip scoped tokens opencode sync",
-      body: `<p>Keep private Agent Skills in a local catalog; export zips and share them with OpenCode.</p>` },
+      body: `<p>Serve private Agent Skills from a catalog; export zips, use derived-token URLs, and sync with OpenCode. Skills are scoped per access key.</p>` },
     { id: "addons-prompts", cat: "Addons", title: "Prompt library", icon: "fa-scroll", gate: "addons-prompts", search: "prompts library catalog promptmd slash commands host",
       body: `<p>Browse a public prompt catalog, install reusable prompts, and serve them as slash commands in the Harness.</p>` },
     { id: "addons-plugins", cat: "Addons", title: "Plugins catalog", icon: "fa-plug-circle-bolt", gate: "addons-plugins", search: "plugins catalog opencode desktop plugins install grants",
-      body: `<p>Plugin catalog (OpenCode-style packages work without OpenCode installed). Plugin tools go through the permission policy.</p>` },
+      body: `<p>Farm-managed plugin catalog for desktop companions (OpenCode-style packages work without OpenCode installed). Plugin tools go through the desktop permission policy.</p>` },
     { id: "addons-memory", cat: "Addons", title: "Memory addon", icon: "fa-brain", gate: "addons-rag", search: "memory qdrant obsidian raft brain visualizer collections pools",
-      body: `<p>The memory stack: Qdrant, the Obsidian graph, and the live Points/Brain visualizer.</p>` },
+      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Access is per-key via memory pools.</p>` },
     { id: "addons-terminal", cat: "Addons", title: "Terminals", icon: "fa-terminal", gate: "addons-terminal", search: "terminal open terminal sandbox docker per user artifacts egress",
-      body: `<p>The Open Terminal sandbox (needs Docker). Set an egress allowlist if needed.</p>` },
-    { id: "host-deps", cat: "Help", title: "Host dependencies", icon: "fa-screwdriver-wrench", gate: "admin", search: "host deps docker node uv pipx git install detect",
-      body: `<p>Docker/Node/uv/pipx/git are detected and (optionally) installed on this computer with OS-aware recipes.</p>` },
+      body: `<p>Per-user Open Terminal sandbox (Docker-managed), plus the admin Agent PTY. Workspace separation is per-user; set an egress allowlist if needed.</p>` },
+    /* ---------------- Admin ---------------- */
+    { id: "setup", cat: "Admin", title: "Setup guide", icon: "fa-list-check", gate: "setup-guide", search: "setup wizard storage engines model access addons harness ready onboarding",
+      body: `<p>The admin walkthrough: create the admin account, choose storage (shared or sync), install engines, add a model, configure access, addons, Harness defaults, and readiness.</p>` },
+    { id: "peer-agent", cat: "Admin", title: "Peer agents", icon: "fa-server", gate: "admin", search: "peer agent install update token rotate tls discovery systemd scheduled task launchd pairing",
+      body: `<p>Peers run a small token-authenticated agent (systemd+linger on Linux, boot task on Windows, launchd on macOS). Tokens are per-machine, stored as digests; updates are release-driven. Discovery uses UDP 8199.</p>` },
+    { id: "secrets", cat: "Admin", title: "Secrets vault", icon: "fa-lock", gate: "admin", search: "secrets vault fernet hf token agent token env encryption .env",
+      body: `<p>HF token and agent tokens live in an encrypted Fernet vault (.env, 0600), never in YAML or generated scripts. The UI only shows “set” flags, not values.</p>` },
+    { id: "secure-rpc", cat: "Admin", title: "Secure RPC (mTLS)", icon: "fa-shield-halved", gate: "admin", search: "secure rpc mtls tls certs ca tunnel 5399 53000",
+      body: `<p>Optional mutual-TLS transport for RPC (<code>rpc_security: mtls</code>) without changing llama.cpp or port numbering. The master proxies over one TLS tunnel per peer; peers get certs issued/installed automatically.</p>` },
+    { id: "reverse-proxy", cat: "Admin", title: "Reverse proxy & public API", icon: "fa-globe", gate: "admin", search: "reverse proxy nginx tls https public 443 tailscale trusted proxy firewall",
+      body: `<p>Put HTTPS in front with nginx; forwarded headers are trusted only from loopback or <code>FARM_TRUSTED_PROXIES</code>. Tailscale HTTPS is the easiest trusted option. Never expose RPC ports or the UI to the internet.</p>` },
+    { id: "host-deps", cat: "Admin", title: "Host dependencies", icon: "fa-screwdriver-wrench", gate: "admin", search: "host deps docker node uv pipx git install detect",
+      body: `<p>Docker/Node/uv/pipx/git are detected and (optionally) installed on the <b>app machine</b> with OS-aware recipes. Peer engines stay on the agent install path.</p>` },
+    { id: "engine-updates", cat: "Admin", title: "Engine updates", icon: "fa-arrows-rotate", gate: "admin", search: "engine update llama.cpp group preflight version fleet tag",
+      body: `<p>Engines update per machine; a group only updates when every member can reach the same llama.cpp tag. The group update preflights each peer's assets/toolchain first.</p>` },
+    { id: "backup", cat: "Admin", title: "Backups & restore", icon: "fa-box-archive", gate: "admin", search: "backup restore config vault export import",
+      body: `<p>Config lives in <code>config/*.yaml</code> (git-ignored user data) and secrets in the vault. Back up the whole data dir; restore by placing it back and restarting.</p>` },
+    { id: "config-map", cat: "Admin", title: "Configuration map", icon: "fa-folder-tree", gate: "admin", search: "config files machines models groups stores swap settings secrets env",
+      body: `<p>The source of truth is <code>config/*.yaml</code> (machines, groups, models/, stores, swap, settings). The swap host's <code>~/.config/llama-swap/</code> is generated output — never hand-edit it.</p>` },
+    { id: "distribution", cat: "Admin", title: "Distribution", icon: "fa-box-open", gate: "admin", search: "docker ghcr homebrew winget proxmox unraid casaos install release",
+      body: `<p>Install via release packages, Docker compose profiles, GHCR images, Homebrew, winget, or Proxmox/Unraid/CasaOS. Apple Metal cannot run in a Linux container; use the native macOS app.</p>` },
+    { id: "staging", cat: "Admin", title: "Staging & releases", icon: "fa-code-branch", gate: "admin", search: "staging release promote prerelease stage version signature checksum",
+      body: `<p>Pushes to <code>staging</code> build a <code>stage-*</code> prerelease; auto-promote waits for all checks, groups duplicate check runs, then opens/reuses the staging → main PR and enables auto-merge. Direct pushes to main are blocked; <code>PROMOTE_TOKEN</code> is required.</p>
+      <p>Releases include signed <code>SHA256SUMS.txt</code>; verify before installing. macOS jobs are skipped unless Apple secrets exist — <code>ALLOW_UNSIGNED_MACOS=1</code> produces a deliberate unsigned build.</p>` },
+    { id: "admin-security", cat: "Admin", title: "Security model", icon: "fa-shield", gate: "admin", search: "security lan vpn token auth default deny ipgate middleware grants rpc unauthenticated",
+      body: `<p>Control plane is default-deny (valid key or session cookie for /api and /ws, loopback included). RPC is unauthenticated by design — keep it on a trusted LAN/VPN or use the mTLS wrapper.</p>` },
     /* ---------------- Help ---------------- */
-    { id: "troubleshooting", cat: "Help", title: "Troubleshooting", icon: "fa-life-ring", gate: null, search: "port in use docker model not found interrupted download failed",
-      body: `<h4>Port already in use</h4><p>Another program holds a port the Harness needs. The error names the port: close that program and retry.</p>
-      <h4>Docker not running</h4><p>The sandbox and Qdrant need Docker. Start Docker Desktop (or the Docker service) and retry under Harness Settings → Local.</p>
-      <h4>Model not found</h4><p>Pick a model from a configured provider in Harness Settings → Models.</p>
+    { id: "troubleshooting", cat: "Help", title: "Troubleshooting", icon: "fa-life-ring", gate: null, search: "offline swap down 401 model not loading download failed oom slow rpc",
+      body: `<h4>Machine offline</h4><p>Check power, the peer agent, and TCP 8198 over LAN/VPN; open the machine for Retry.</p>
+      <h4>Swap down</h4><p>Start All or Launch; models load on first request.</p>
+      <h4>401 / access denied</h4><p>Your key lacks the model or surface — ask an admin.</p>
       <h4>Response interrupted</h4><p>A dropped stream is detected even without the final frame. In the web Harness use the error card's <b>Retry</b>; in the TUI use <code>/retry</code>. Live sync reconnects on its own.</p>
-      <h4>Download failed</h4><p>Retry from Harness Settings → Local; partial downloads resume.</p>` },
-    { id: "faq", cat: "Help", title: "FAQ", icon: "fa-circle-question", gate: null, search: "faq cpu data privacy common questions",
-      body: `<p><b>Does anything leave this computer?</b> Only requests to providers you add. <b>Can I run CPU-only?</b> Yes; local models run slower. <b>Where is my data?</b> In the folder you chose at install.</p>` },
+      <h4>Download failed</h4><p>Open the job's error + log; use Retry to resume missing files.</p>
+      <h4>Slow over RPC</h4><p>Expected: RPC trades speed for reach. Keep models that fit on one box there.</p>` },
+    { id: "faq", cat: "Help", title: "FAQ", icon: "fa-circle-question", gate: null, search: "faq rpc speed matching gpus windows mac security common questions",
+      body: `<p><b>Does RPC need matching GPUs?</b> No, but mismatched cards share the slowest link. <b>Windows peers?</b> Supported via the agent. <b>Expose to the internet?</b> No — use a VPN/Tailscale or the reverse-proxy setup. <b>Can I run CPU-only?</b> Yes, single-box or as an RPC RAM/CPU peer.</p>` },
+    { id: "cli", cat: "Help", title: "CLI (farmctl)", icon: "fa-terminal", gate: null, search: "cli farmctl status start launch tune assistant ask terminal addons deps doctor",
+      body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
     { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
       body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Mouse capture is on by default: the wheel scrolls and clicking tool/thinking/agent cards expands them. For terminal-native selection/copy use <code>LRF_MOUSE=0</code> (or hold Shift while dragging in most terminals). Ctrl/Cmd+K opens commands.</p>
       <ul><li><code>/model</code> shows Local, Ollama Cloud, all configured providers, and every unconfigured provider preset; picking one opens its setup. Unavailable cloud harnesses are listed with their install/login hint.</li>
       <li>Memory maintenance: <code>/memory status</code>, <code>/memory extract</code>, <code>/memory download</code>, plus ensure/create/clear/delete.</li>
       <li>Provider balances and the selected-provider usage strip are web-only for now; use the web Usage card.</li>
-      <li>Live sync and the agent side panel reconnect automatically with capped backoff after a restart.</li>
-            <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },
+      <li>Live sync and the agent side panel reconnect automatically with capped backoff after a farm restart or network blip.</li>
+      <li>If a desktop companion stops answering, it is marked offline and deselected instead of blocking the turn; it reconnects and re-registers on its own.</li>
+      <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },
     { id: "license", cat: "Help", title: "License", icon: "fa-scale-balanced", gate: null, search: "license agpl mit llama.cpp llama-swap",
-      body: `<p>This app is AGPL-3.0; llama.cpp is MIT under its own terms. Network use of modified versions must offer corresponding source.</p>` },
+      body: `<p>This app is AGPL-3.0; llama.cpp and llama-swap are MIT under their own terms. Network use of modified versions must offer corresponding source.</p>` },
   ];
   let cur = localStorage.getItem("farm-docs-topic") || "overview";
 
@@ -16475,118 +28470,19 @@ setInterval(() => {
   } catch (_) {}
 }, 30000);
 
-// Add-on pages open from Settings → Local (they are not in the sidebar).
-document.addEventListener("click", (e) => {
-  const b = e.target.closest && e.target.closest("[data-open-tab]");
-  if (!b) return;
-  const t = document.querySelector(`nav button[data-tab="${b.dataset.openTab}"]`);
-  if (t) t.click();
-});
-
-// Top-bar Settings button: toggles between Settings and the Harness.
-document.addEventListener("click", (e) => {
-  const b = e.target.closest && e.target.closest("#fs-settings");
-  if (!b) return;
-  const onHarness = !!document.querySelector('nav button[data-tab="assistant"].active');
-  const t = document.querySelector(`nav button[data-tab="${onHarness ? "settings" : "assistant"}"]`);
-  if (t) t.click();
-  _fsSettingsLabel();
-});
-function _fsSettingsLabel() {
-  const b = document.getElementById("fs-settings");
-  if (!b) return;
-  const onHarness = !!document.querySelector('nav button[data-tab="assistant"].active');
-  // only shown off the Harness: the Harness has its own Settings button
-  b.hidden = onHarness;
-  b.innerHTML = '<i class="fa-solid fa-arrow-left"></i> Back to Harness';
-}
-document.addEventListener("click", () => setTimeout(_fsSettingsLabel, 0));
-setTimeout(_fsSettingsLabel, 0);
-
-// ---- Local Omni llama-server settings (Settings → Local) ----
-async function _omniCfgLoad() {
-  if (!$("#omni-ctx")) return;
-  try {
-    const r = await api("GET", "/api/standalone/omni/config");
-    const c = r.config || {};
-    const opts = ['<option value="">default</option>'].concat((r.cache_types || []).map(t => `<option value="${escHtml(t)}">${escHtml(t)}</option>`)).join("");
-    $("#omni-ck").innerHTML = opts; $("#omni-cv").innerHTML = opts;
-    $("#omni-ctx").value = c.ctx || ""; $("#omni-parallel").value = c.parallel || 0;
-    $("#omni-ngl").value = c.ngl || ""; $("#omni-fa").value = c.flash_attn || "";
-    $("#omni-ck").value = c.cache_k || ""; $("#omni-cv").value = c.cache_v || "";
-    $("#omni-flags").value = c.flags || "";
-    $("#omni-jinja").checked = c.jinja !== false;
-    const m = r.model || {};
-    if (m.max_ctx) $("#omni-ctx").max = m.max_ctx;
-    const est = () => {
-      const el = $("#omni-estimate");
-      if (!el || !m.kv_elems_per_token) return;
-      const kb = m.kv_bytes || {}, half = m.kv_elems_per_token / 2;
-      const ctx = Number($("#omni-ctx").value || 0);
-      const kv = ctx * half * ((kb[$("#omni-ck").value] || 2) + (kb[$("#omni-cv").value] || 2));
-      const gb = (b) => (b / 1024 ** 3).toFixed(1);
-      el.textContent = `Needs about ${gb(m.weights + kv)} GB (model ${gb(m.weights)} + KV cache ${gb(kv)})`
-        + (m.max_ctx ? ` · Omni's max context: ${m.max_ctx.toLocaleString()}` : "")
-        + (m.max_ctx && ctx > m.max_ctx ? " — above the max" : "");
-    };
-    ["#omni-ctx", "#omni-ck", "#omni-cv"].forEach(id => { const el = $(id); if (el) el.oninput = el.onchange = est; });
-    est();
-    $("#omni-reset").onclick = () => {
-      const d = r.defaults || {};
-      $("#omni-ctx").value = d.ctx; $("#omni-parallel").value = d.parallel;
-      $("#omni-ngl").value = d.ngl || ""; $("#omni-fa").value = d.flash_attn || "";
-      $("#omni-ck").value = d.cache_k || ""; $("#omni-cv").value = d.cache_v || "";
-      $("#omni-jinja").checked = d.jinja !== false; $("#omni-flags").value = "";
-      est();
-    };
-  } catch (_) {}
-}
-document.addEventListener("click", async (e) => {
-  if (e.target.closest && e.target.closest('[data-asst-sec="local"],[data-asst-goto="local"]')) setTimeout(_omniCfgLoad, 0);
-  if (!(e.target.closest && e.target.closest("#omni-save"))) return;
-  const st = $("#omni-cfg-status");
-  if (st) st.textContent = "Saving and restarting Omni…";
-  try {
-    const r = await api("POST", "/api/standalone/omni/config", {
-      ctx: Number($("#omni-ctx").value || 0) || 32768,
-      parallel: Number($("#omni-parallel").value || 0),
-      ngl: $("#omni-ngl").value.trim(), flash_attn: $("#omni-fa").value,
-      cache_k: $("#omni-ck").value, cache_v: $("#omni-cv").value,
-      jinja: !!$("#omni-jinja")?.checked,
-      flags: $("#omni-flags").value.trim(),
-    });
-    const s = r.status || {};
-    if (st) st.textContent = s.running ? "Saved. Omni restarted." : (s.error ? "Saved, but Omni did not start: " + s.error : "Saved.");
-    toast("Omni settings saved", "ok");
-  } catch (err) {
-    if (st) st.textContent = "";
-    toast("Omni settings: " + (err.message || err), "bad");
-  }
-});
-
-
-// Desktop app: offer the switch back to farm mode (the two modes share nothing;
-// the app asks to confirm, then restarts).
-(() => {
-  const sw = window.companionLocal && window.companionLocal.switchMode;
-  const row = document.getElementById("asst-mode-switch");
-  if (!row || typeof sw !== "function") return;
-  row.hidden = false;
-  document.getElementById("asst-mode-farm")?.addEventListener("click", () => sw("farm"));
-})();
-
-/* ---------- Continue mode (local Harness settings) ---------- */
+/* ---------- Continue mode (Models → Continue mode) ---------- */
 (function () {
-  const st = { order: [], chat: [], enabled: false, loaded: false };
-  const q = (x) => document.querySelector(x);
+  const cmState = { order: [], chat: [], enabled: false, loaded: false };
+  const $c = (sel) => document.querySelector(sel);
   const esc = (v) => String(v == null ? "" : v)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  const label = (v) => {
+
+  function cmLabel(v) {
     try { if (typeof _asstModelDisplayLabel === "function") return _asstModelDisplayLabel(v); } catch (_) {}
     return v;
-  };
-  const group = (v) => {
+  }
+  function cmGroup(v) {
     v = String(v || "");
     if (v.startsWith("ollama:")) return "Ollama Cloud";
     if (v.startsWith("prov:")) {
@@ -16595,13 +28491,14 @@ document.addEventListener("click", async (e) => {
       return "Providers";
     }
     return "Local";
-  };
-  function opts(cur) {
-    const seen = new Set(), groups = new Map();
-    for (const v of (st.chat || [])) {
+  }
+  function cmOptions(cur) {
+    const seen = new Set();
+    const groups = new Map();
+    for (const v of (cmState.chat || [])) {
       if (String(v).startsWith("harness:")) continue;
       seen.add(v);
-      const k = group(v);
+      const k = cmGroup(v);
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(v);
     }
@@ -16609,8 +28506,8 @@ document.addEventListener("click", async (e) => {
     for (const [k, arr] of groups) {
       html += '<optgroup label="' + esc(k) + '">';
       for (const v of arr) {
-        html += '<option value="' + esc(v) + '"' + (v === cur ? " selected" : "") +
-          ">" + esc(label(v)) + "</option>";
+        html += '<option value="' + esc(v) + '"' +
+          (v === cur ? " selected" : "") + ">" + esc(cmLabel(v)) + "</option>";
       }
       html += "</optgroup>";
     }
@@ -16619,123 +28516,150 @@ document.addEventListener("click", async (e) => {
     for (const d of hs) {
       if (!d || !d.available || !d.id) continue;
       const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+      let rows = "";
       const av = "harness:" + d.id;
       seen.add(av);
-      let rows = '<option value="' + esc(av) + '"' + (cur === av ? " selected" : "") +
+      rows += '<option value="' + esc(av) + '"' + (cur === av ? " selected" : "") +
         ">" + esc(base + " · Auto") + "</option>";
       for (const m of (d.models || [])) {
-        const mv = String(m.value || ""); if (!mv) continue;
-        const val = av + ":" + mv; seen.add(val);
+        const mv = String(m.value || "");
+        if (!mv) continue;
+        const val = av + ":" + mv;
+        seen.add(val);
         const nm = mv === "default"
           ? "Auto" + (m.description ? " (" + m.description + ")" : "")
           : String(m.name || mv);
-        rows += '<option value="' + esc(val) + '"' + (cur === val ? " selected" : "") +
-          ">" + esc(nm) + "</option>";
+        rows += '<option value="' + esc(val) + '"' +
+          (cur === val ? " selected" : "") + ">" + esc(nm) + "</option>";
       }
       html += '<optgroup label="' + esc(base) + '">' + rows + "</optgroup>";
     }
     if (cur && !seen.has(cur)) {
-      html += '<option value="' + esc(cur) + '" selected>' + esc(cur) + " · unavailable</option>";
+      html += '<option value="' + esc(cur) + '" selected>' + esc(cur) +
+        " · unavailable</option>";
     }
     return html;
   }
-  function render() {
-    const box = q("#lcm-list"); if (!box) return;
-    if (!st.order.length) {
-      box.innerHTML = '<p class="hint" style="margin:0">No fallbacks yet.</p>';
+  function cmRender() {
+    const box = $c("#cm-list");
+    if (!box) return;
+    if (!cmState.order.length) {
+      box.innerHTML = '<p class="hint">No fallbacks yet. Add the models to try ' +
+        "after the active one, in order.</p>";
       return;
     }
-    box.innerHTML = st.order.map((v, i) =>
-      '<div class="row" style="align-items:center; gap:6px">' +
-        '<span class="hint" style="width:20px; text-align:right">' + (i + 1) + '</span>' +
-        '<select class="lcm-sel" style="flex:1" data-i="' + i + '">' + opts(v) + '</select>' +
-        '<button type="button" class="small lcm-up" data-i="' + i + '" title="Up" ' + (i === 0 ? "disabled" : "") + '>↑</button>' +
-        '<button type="button" class="small lcm-down" data-i="' + i + '" title="Down" ' + (i === st.order.length - 1 ? "disabled" : "") + '>↓</button>' +
-        '<button type="button" class="small danger lcm-del" data-i="' + i + '" title="Remove">✕</button>' +
+    box.innerHTML = cmState.order.map((v, i) =>
+      '<div class="row cm-row" style="align-items:center; gap:8px">' +
+        '<span class="hint" style="width:22px; text-align:right">' + (i + 1) + '</span>' +
+        '<select class="cm-sel" style="flex:1" data-i="' + i + '">' +
+          cmOptions(v) + '</select>' +
+        '<button type="button" class="small cm-up" data-i="' + i + '" title="Move up" ' +
+          (i === 0 ? "disabled" : "") + '>↑</button>' +
+        '<button type="button" class="small cm-down" data-i="' + i + '" title="Move down" ' +
+          (i === cmState.order.length - 1 ? "disabled" : "") + '>↓</button>' +
+        '<button type="button" class="small danger cm-del" data-i="' + i + '" title="Remove">✕</button>' +
       "</div>").join("");
     try {
-      (box.querySelectorAll("select.lcm-sel") || []).forEach((sel) => {
+      (box.querySelectorAll("select.cm-sel") || []).forEach((sel) => {
         if (typeof _modelPickerAttach === "function") {
           _modelPickerAttach(sel, "Continue mode · model");
         }
       });
     } catch (_) {}
   }
-  async function load() {
+  async function cmLoad(force) {
+    if (cmState.loaded && !force) return;
     try {
-      const [sr, cfg] = await Promise.all([
+      const [sres, cfg] = await Promise.all([
         api("GET", "/api/assistant/settings"),
         api("GET", "/api/assistant/config"),
       ]);
-      const s = (sr && sr.settings) || {};
-      st.chat = (cfg && cfg.chat) || [];
+      const st = (sres && sres.settings) || {};
+      cmState.chat = (cfg && cfg.chat) || [];
       try {
         if (typeof _asstLoadBackendPicker === "function") await _asstLoadBackendPicker();
       } catch (_) {}
-      st.order = Array.isArray(s.continue_order) ? s.continue_order.slice() : [];
-      st.enabled = !!s.continue_mode;
-      st.loaded = true;
-      const en = q("#lcm-enabled"); if (en) en.checked = st.enabled;
-      render();
-    } catch (e) { /* ignore until logged in */ }
-  }
-  async function save() {
-    const en = q("#lcm-enabled");
-    st.enabled = !!(en && en.checked);
-    try {
-      await api("POST", "/api/assistant/settings",
-        { settings: { continue_mode: st.enabled, continue_order: st.order },
-          client_id: (typeof _asst !== "undefined" && _asst.clientId) || "" });
-      const s = q("#lcm-status");
-      if (s) { s.textContent = "Saved"; setTimeout(() => { s.textContent = ""; }, 1500); }
+      cmState.order = Array.isArray(st.continue_order) ? st.continue_order.slice() : [];
+      cmState.enabled = !!st.continue_mode;
+      window._cmEnabled = cmState.enabled;
+      cmState.loaded = true;
+      const en = $c("#cm-enabled");
+      if (en) en.checked = cmState.enabled;
+      cmRender();
     } catch (e) {
-      const s = q("#lcm-status");
-      if (s) s.textContent = "Save failed: " + (e && e.message ? e.message : e);
+      const st = $c("#cm-status");
+      if (st) st.textContent = "Could not load: " + (e && e.message ? e.message : e);
     }
   }
-  let lcmSaveTimer = 0;
-  function lcmAutoSave() {
-    clearTimeout(lcmSaveTimer);
-    lcmSaveTimer = setTimeout(() => { save(); }, 400);
+  async function cmSave() {
+    const en = $c("#cm-enabled");
+    cmState.enabled = !!(en && en.checked);
+    try {
+      await api("POST", "/api/assistant/settings", {
+        settings: { continue_mode: cmState.enabled, continue_order: cmState.order },
+        client_id: (typeof _asst !== "undefined" && _asst.clientId) || "",
+      });
+      const st = $c("#cm-status");
+      if (st) { st.textContent = "Saved"; setTimeout(() => { st.textContent = ""; }, 1500); }
+    } catch (e) {
+      const st = $c("#cm-status");
+      if (st) st.textContent = "Save failed: " + (e && e.message ? e.message : e);
+    }
+  }
+  let cmSaveTimer = 0;
+  function cmAutoSave() {
+    clearTimeout(cmSaveTimer);
+    cmSaveTimer = setTimeout(() => { cmSave(); }, 400);
   }
   document.addEventListener("click", (ev) => {
-    if (ev.target.closest && ev.target.closest("#lcm-add")) {
-      st.order.push(""); render(); lcmAutoSave(); return;
+    const opened = ev.target.closest && ev.target.closest(
+      '#asst-settings-btn, [data-asst-sec="models"], [data-asst-goto="models"]');
+    if (opened) { setTimeout(() => cmLoad(true), 120); }
+    if (ev.target.closest && ev.target.closest("#cm-add")) {
+      cmState.order.push("");
+      cmRender();
+      cmAutoSave();
+      return;
     }
-    if (ev.target.closest && ev.target.closest("#lcm-save")) { save(); return; }
-    const up = ev.target.closest && ev.target.closest("#lcm-list .lcm-up");
-    const dn = ev.target.closest && ev.target.closest("#lcm-list .lcm-down");
-    const del = ev.target.closest && ev.target.closest("#lcm-list .lcm-del");
+    if (ev.target.closest && ev.target.closest("#cm-save")) { cmSave(); return; }
+    const up = ev.target.closest && ev.target.closest("#cm-list .cm-up");
+    const dn = ev.target.closest && ev.target.closest("#cm-list .cm-down");
+    const del = ev.target.closest && ev.target.closest("#cm-list .cm-del");
     if (up || dn) {
       const i = parseInt((up || dn).dataset.i, 10);
       const j = up ? i - 1 : i + 1;
-      if (j >= 0 && j < st.order.length) {
-        const t = st.order[i]; st.order[i] = st.order[j]; st.order[j] = t; render(); lcmAutoSave();
+      if (j >= 0 && j < cmState.order.length) {
+        const t = cmState.order[i];
+        cmState.order[i] = cmState.order[j];
+        cmState.order[j] = t;
+        cmRender();
+        cmAutoSave();
       }
     } else if (del) {
-      st.order.splice(parseInt(del.dataset.i, 10), 1); render(); lcmAutoSave();
+      cmState.order.splice(parseInt(del.dataset.i, 10), 1);
+      cmRender();
+      cmAutoSave();
     }
   });
   document.addEventListener("change", (ev) => {
-    if (ev.target && ev.target.classList && ev.target.classList.contains("lcm-sel")) {
-      st.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
-      lcmAutoSave();
-    } else if (ev.target && ev.target.id === "lcm-enabled") {
-      save();
+    if (ev.target && ev.target.classList && ev.target.classList.contains("cm-sel")) {
+      cmState.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+      cmAutoSave();
+    } else if (ev.target && ev.target.id === "cm-enabled") {
+      cmSave();
     }
   });
-  try { load(); } catch (_) {}
-  window._lcmGetState = () => (st.loaded
-    ? { enabled: !!((q("#lcm-enabled") || {}).checked),
-        order: st.order.slice() } : null);
-  window._lcmApply = (enabled, order) => {
-    if (Array.isArray(order)) st.order = order.slice();
-    if (typeof enabled === "boolean") st.enabled = enabled;
-    if (!st.loaded) st.loaded = true;
-    const en = q("#lcm-enabled");
-    if (en) en.checked = st.enabled;
-    render();
+  window._cmGetState = () => (cmState.loaded
+    ? { enabled: !!(($c("#cm-enabled") || {}).checked),
+        order: cmState.order.slice() } : null);
+  window._cmApply = (enabled, order) => {
+    if (Array.isArray(order)) cmState.order = order.slice();
+    if (typeof enabled === "boolean") cmState.enabled = enabled;
+    window._cmEnabled = cmState.enabled;
+    if (!cmState.loaded) cmState.loaded = true;
+    const en = $c("#cm-enabled");
+    if (en) en.checked = cmState.enabled;
+    cmRender();
   };
-  setTimeout(load, 1200);
+  setTimeout(() => cmLoad(true), 800);
 })();
-

@@ -33,7 +33,9 @@ if [ -z "${SKIP_SIDECAR:-}" ]; then
   step "Python environment"
   [ -x "$LOCAL/.venv/bin/python" ] || "$PY" -m venv "$LOCAL/.venv"
   "$LOCAL/.venv/bin/python" -m pip install -q --upgrade pip
-  "$LOCAL/.venv/bin/python" -m pip install -q -r "$LOCAL/requirements-dev.txt"
+  # cryptography from a wheel only: a source build links the system OpenSSL dynamically and clashes with the
+  # libssl the bundle ships (macOS Intel: "Symbol not found: _SSL" at launch)
+  "$LOCAL/.venv/bin/python" -m pip install -q --only-binary cryptography -r "$LOCAL/requirements-dev.txt"
 
   step "Local Harness service (PyInstaller)"
   cd "$LOCAL"

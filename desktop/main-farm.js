@@ -1228,6 +1228,9 @@ async function runBackendJob(base, job, reply, eventFn) {
         || result.session_id || result.id)) || '');
       if (!sessionId) throw new Error('session/new returned no session id');
       next.sessionId = sessionId;
+      next.configOptions = (result && Array.isArray(result.configOptions))
+        ? result.configOptions : [];
+      next.thinkingState = {};
       const data = {
         session_key: key, definition, command, args, session_id: sessionId,
       };
@@ -1279,6 +1282,19 @@ async function runBackendJob(base, job, reply, eventFn) {
         } catch (_) {
           try {
             await session.bridge.setModel({ sessionId, modelId: wantModel });
+          } catch (_) {}
+        }
+      }
+      // Thinking level from the farm (older farms send none: agent default).
+      if (a.thinking) {
+        const t = acp.thinkingTarget(a.thinking, session.configOptions,
+          session.thinkingState || (session.thinkingState = {}));
+        if (t.configId) {
+          try {
+            await session.bridge.setConfigOption({
+              sessionId, configId: t.configId, value: t.value,
+            });
+            session.thinkingState.current = t.value;
           } catch (_) {}
         }
       }

@@ -6628,3 +6628,5 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   border-style: dashed;
   opacity: 0.88;
 }
+.asst-thinking-wrap { display:inline-flex; align-items:center; gap:4px; margin:0; cursor:pointer; }
+.asst-thinking-wrap select { width:auto; min-width:0; padding:1px 4px; font-size:12px; height:auto; background:transparent; }

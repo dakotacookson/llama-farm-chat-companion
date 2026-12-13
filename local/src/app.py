@@ -120,6 +120,7 @@ from routes.host_deps import router as host_deps_router
 from routes.addons_skills import router as addons_skills_router
 from routes.addons_prompts import router as addons_prompts_router
 from routes.addons_agents import router as addons_agents_router
+from routes.addons_item_groups import router as addons_item_groups_router
 from routes.agents_host import router as agents_host_router
 from routes.prompts_host import router as prompts_host_router
 from routes.addons_qdrant import router as addons_qdrant_router
@@ -143,7 +144,7 @@ from routes.local_app import router as local_app_router
 
 for _router in (local_app_router, ui_state_router, settings_router, host_deps_router,
                 addons_mcp_router, addons_status_router, addons_skills_router, addons_prompts_router,
-                addons_agents_router, agents_host_router, prompts_host_router, addons_qdrant_router,
+                addons_agents_router, addons_item_groups_router, agents_host_router, prompts_host_router, addons_qdrant_router,
                 addons_graph_router, skills_host_router, assistant_router, assistant_board_router,
                 addons_terminal_router, addons_plugins_router, standalone_api_router):
     app.include_router(_router)

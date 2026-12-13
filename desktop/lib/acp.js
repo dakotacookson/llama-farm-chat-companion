@@ -552,6 +552,73 @@ class AcpBridge {
   }
 }
 
+// Thinking control (mirrors the farm's src/thinking.py): map a level
+// (default/off/low/medium/high/max) onto the agent's own thought_level
+// config option (Claude "effort", Codex "reasoning_effort"). Agents without
+// one keep their default.
+const THINKING_LEVELS = ["default", "off", "low", "medium", "high", "max"];
+const THINKING_IDS = ["effort", "reasoning_effort", "thought_level",
+  "thinking", "reasoning", "thinking_level"];
+const THINKING_PREF = {
+  off: ["off", "none", "disabled", "nothink", "no_think"],
+  low: ["low", "minimal"],
+  medium: ["medium", "default"],
+  high: ["high"],
+  max: ["max", "xhigh", "ultra", "high"],
+};
+
+function normalizeThinking(value) {
+  const aliases = { none: "off", nothink: "off", no: "off", false: "off",
+    disabled: "off", on: "high", true: "high", xhigh: "max", ultra: "max",
+    min: "low", minimal: "low", med: "medium", auto: "default" };
+  let v = String(value == null ? "" : value).trim().toLowerCase();
+  v = aliases[v] || v;
+  return THINKING_LEVELS.includes(v) ? v : "";
+}
+
+function thinkingOption(configOptions) {
+  const opts = (Array.isArray(configOptions) ? configOptions : [])
+    .filter((o) => o && typeof o === "object");
+  return opts.find((o) => String(o.category || "") === "thought_level")
+    || opts.find((o) => THINKING_IDS.includes(String(o.id || "").toLowerCase()))
+    || null;
+}
+
+// Returns {configId, value, status}; configId is "" when nothing is sent.
+// state (kept with the session) remembers the agent's starting value and
+// what was last set, so "default" restores it on a reused session.
+function thinkingTarget(level, configOptions, state) {
+  const st = state && typeof state === "object" ? state : {};
+  const opt = thinkingOption(configOptions);
+  if (!opt) {
+    return { configId: "", value: "",
+      status: "agent has no thinking option, using its default" };
+  }
+  const oid = String(opt.id || "");
+  if (st.initial === undefined) st.initial = String(opt.currentValue || "");
+  const current = st.current !== undefined ? st.current : st.initial;
+  const lvl = normalizeThinking(level) || "default";
+  let target = "";
+  if (lvl === "default") {
+    target = st.initial || "";
+  } else {
+    const vals = (opt.options || []).map((v) => (v && typeof v === "object")
+      ? String(v.value !== undefined ? v.value : (v.id || "")) : String(v));
+    const low = new Map(vals.map((v) => [v.toLowerCase(), v]));
+    for (const want of THINKING_PREF[lvl] || []) {
+      if (low.has(want)) { target = low.get(want); break; }
+    }
+  }
+  if (!target) {
+    return { configId: "", value: "", status: lvl === "default" ? "default"
+      : lvl + " not offered by the agent (" + oid + "), using its default" };
+  }
+  if (target === current) {
+    return { configId: "", value: target, status: oid + "=" + target };
+  }
+  return { configId: oid, value: target, status: oid + "=" + target };
+}
+
 module.exports = {
   BACKENDS,
   ENV_ALLOW,
@@ -561,4 +628,7 @@ module.exports = {
   isDangerousEnvKey,
   probeVersion,
   resolveCommand,
+  normalizeThinking,
+  thinkingOption,
+  thinkingTarget,
 };

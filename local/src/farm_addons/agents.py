@@ -60,9 +60,187 @@ def _meta_save(data: dict):
 
 
 def isolation(slug: str) -> bool:
+    """Whether this agent gets its own memory partition. Default: isolated."""
     with _OWNERS_LOCK:
         rec = _meta_load().get(str(slug or "")) or {}
     return bool(rec.get("isolated", True))
+
+
+def prompt_sections(slug: str) -> dict:
+    """Per-agent prompt-section switches. Missing means enabled."""
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    val = rec.get("prompt_sections")
+    return val if isinstance(val, dict) else {}
+
+
+CAPABILITIES = ("board", "kanban", "automations", "subagents",
+                "memory", "terminal", "mcp", "code", "docs",
+                "skills", "machines")
+
+# Off for a sub-agent unless its own agent file (`capabilities:` in the
+# frontmatter), one of its groups, or its Tool access toggle turns it on.
+# The main chat keeps these tools; the switch only covers sub-agents.
+OPT_IN_CAPABILITIES = ("kanban",)
+
+
+def default_capabilities() -> dict:
+    return {k: k not in OPT_IN_CAPABILITIES for k in CAPABILITIES}
+
+
+def file_capabilities(meta) -> dict:
+    """`capabilities:` from an agent file's frontmatter: a list (or comma
+    string) of names to turn on, or a name: true/false map."""
+    raw = (meta or {}).get("capabilities") if isinstance(meta, dict) else None
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"[,\s\[\]]+", raw) if x]
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            k = str(k).strip()
+            if k in CAPABILITIES:
+                out[k] = (str(v).strip().lower() in ("1", "true", "yes", "on", "allow")
+                          if isinstance(v, str) else bool(v))
+    elif isinstance(raw, (list, tuple)):
+        for k in raw:
+            k = str(k).strip()
+            if k in CAPABILITIES:
+                out[k] = True
+    return out
+
+
+def file_capabilities_for(slug: str) -> dict:
+    """The capabilities an agent's own file grants: custom store file first,
+    then the built-in team role file."""
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        return {}
+    root = os.path.realpath(store_dir())
+    path = os.path.realpath(os.path.join(root, slug + ".md"))
+    # Belt and braces next to the slug check: never read outside the store.
+    if os.path.commonpath([root, path]) == root:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return file_capabilities(_frontmatter(f.read())[0])
+        except OSError:
+            pass
+    try:
+        import assistant_team
+        prof = assistant_team.team_profile(slug) or {}
+        return dict(prof.get("file_capabilities") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+STYLES = ("general", "engineering", "roleplay", "research", "writing",
+          "review")
+
+
+CAPABILITY_TOOLS = {
+    "docs": ["docs_list", "docs_search", "docs_read"],
+    "board": ["board_post", "board_read"],
+    "kanban": ["contract_set", "software_team", "board_*", "chief_*",
+               "learning_*", "brain_*"],
+    "automations": ["automation_*", "ask_decision", "prompt_create",
+                    "prompt_update", "prompt_delete", "prompt_import",
+                    "agent_create", "agent_update", "agent_delete",
+                    "agent_import", "search_sessions"],
+    "subagents": ["spawn_agents", "wait_agents", "cancel_agent"],
+    "memory": ["search_memory", "save_memory", "save_note", "index_codebase"],
+    "terminal": ["run_terminal"],
+    "mcp": ["mcp__*"],
+    "code": ["read", "list_dir", "glob", "grep", "write", "edit", "patch",
+             "code_*", "lsp_*", "git_*", "worktree_*", "plugin_*"],
+    "skills": ["skill", "skill_list", "skill_create", "skill_update",
+               "skill_delete", "skill_import", "skill_curate"],
+    "machines": ["machine_list", "machine_select"],
+}
+
+
+def style(slug: str) -> str:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    return str(rec.get("style") or "").strip().lower()
+
+
+def set_style(slug: str, value: str) -> str:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    val = str(value or "").strip().lower()
+    if val and val not in STYLES:
+        raise ValueError("unknown style")
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        if val:
+            rec["style"] = val
+        else:
+            rec.pop("style", None)
+        data[slug] = rec
+        _meta_save(data)
+    return val
+
+
+def capabilities(slug: str) -> dict:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    val = rec.get("capabilities")
+    return val if isinstance(val, dict) else {}
+
+
+def set_capabilities(slug: str, values: dict) -> dict:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    clean = {str(k): bool(v) for k, v in (values or {}).items()
+             if str(k).strip()}
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["capabilities"] = clean
+        data[slug] = rec
+        _meta_save(data)
+    return clean
+
+
+def deleted_defaults() -> set:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get("_defaults") or {}
+    vals = rec.get("deleted") if isinstance(rec, dict) else []
+    return {str(x) for x in (vals or [])}
+
+
+def set_default_deleted(slug: str, deleted: bool = True) -> bool:
+    slug = str(slug or "").strip()
+    if not slug:
+        raise ValueError("invalid agent id")
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get("_defaults") if isinstance(data.get("_defaults"), dict) else {}
+        vals = {str(x) for x in (rec.get("deleted") or []) if str(x).strip()}
+        if deleted:
+            vals.add(slug)
+        else:
+            vals.discard(slug)
+        rec["deleted"] = sorted(vals)
+        data["_defaults"] = rec
+        _meta_save(data)
+    return bool(deleted)
+
+
+def set_prompt_sections(slug: str, values: dict) -> dict:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    clean = {str(k): bool(v) for k, v in (values or {}).items()
+             if str(k).strip()}
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["prompt_sections"] = clean
+        data[slug] = rec
+        _meta_save(data)
+    return clean
 
 
 def set_isolation(slug: str, isolated: bool) -> bool:
@@ -194,18 +372,25 @@ def _permissions(meta: dict) -> list:
 
 
 def memory_for(slug: str, isolated: bool = True) -> dict:
-    """Deterministic memory partition derived from the agent id."""
+    """Deterministic memory partition derived from the agent id.
+
+    Never read scope/collection/folder names from frontmatter: an AI-written
+    agent profile must not be able to point at another agent's memory.
+    """
     slug = str(slug or "").strip()
     if not isolated:
         return {
-            "mode": "shared", "scope": "", "collection": "",
+            "mode": "shared",
+            "scope": "",
+            "collection": "",
             "obsidian_folder": "",
             "read": ["private:*", "org:*", "team:*", "board:*", "run:*"],
             "write": ["org"],
         }
     scope = "agent:" + slug
     return {
-        "mode": "isolated", "scope": scope,
+        "mode": "isolated",
+        "scope": scope,
         "collection": "agent-" + slug,
         "obsidian_folder": "Agents/" + slug,
         "read": [scope, "org:*", "team:*"],
@@ -232,13 +417,15 @@ def _profile(slug: str, text: str) -> dict:
     meta, body = _frontmatter(text)
     return {
         "id": slug,
-        "name": _title(slug, body),
+        "name": str(meta.get("name") or _title(slug, body)),
         "mode": "subagent",
         "description": str(meta.get("description") or ""),
+        "style": str(meta.get("style") or "").strip().lower(),
         "system": body.strip(),
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
         "permissions": _permissions(meta),
+        "file_capabilities": file_capabilities(meta),
         "memory": memory_for(slug, isolation(slug)),
         "custom": True,
     }
@@ -258,6 +445,7 @@ def list_agents(token: str = "", admin: bool = False) -> list:
         except OSError:
             continue
         p = _profile(slug, text)
+        p["style"] = style(slug) or p.get("style") or ""
         p["owner_name"] = own.get("name") or ""
         p["isolated"] = isolation(slug)
         out.append(p)
@@ -282,10 +470,10 @@ def validate(text: str):
     return errors
 
 
-def _write_agent(slug: str, text: str, guard=None):
+def _write_agent(slug: str, text: str, guard=None, allow_builtin=False):
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("invalid agent id")
-    if is_builtin(slug):
+    if is_builtin(slug) and not allow_builtin:
         raise ValueError("built-in agent is read-only")
     errors = validate(text)
     if errors:
@@ -335,19 +523,77 @@ def create_agent(name: str, description: str, body: str, *, model: str = "",
     return _write_agent(slug, text, guard=guard)
 
 
-def save_agent(slug: str, content: str, guard=None):
-    return _write_agent(str(slug or ""), str(content or ""), guard=guard)
+def save_agent(slug: str, content: str, guard=None, allow_builtin=False):
+    return _write_agent(str(slug or ""), str(content or ""), guard=guard,
+                        allow_builtin=allow_builtin)
 
 
-def delete_agent(slug: str) -> bool:
+def update_agent(slug: str, *, name: str | None = None,
+                 description: str | None = None, body: str | None = None,
+                 edit: str | None = None, terminal: str | None = None,
+                 isolated: bool | None = None, guard=None,
+                 allow_builtin: bool = False, base: dict | None = None) -> bool:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug) or (is_builtin(slug) and not allow_builtin):
+        raise ValueError("invalid or read-only agent id")
+    path = os.path.join(store_dir(), slug + ".md")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        meta, old_body = _frontmatter(text)
+    except OSError:
+        if base is None:
+            raise ValueError("agent not found")
+        meta = {
+            "name": base.get("name") or slug,
+            "description": base.get("description") or "",
+            "mode": base.get("mode") or "subagent",
+            "model": base.get("model") or "inherit",
+            "permission": {
+                "edit": "deny" if any(x.get("action") == "edit" and x.get("effect") == "deny" for x in (base.get("permissions") or [])) else "allow",
+                "bash": "deny" if any(x.get("action") == "shell" and x.get("effect") == "deny" for x in (base.get("permissions") or [])) else "allow",
+            },
+        }
+        old_body = str(base.get("system") or "")
+    if name is not None:
+        meta["name"] = str(name).strip()[:120]
+    if description is not None:
+        meta["description"] = str(description).strip()[:2000]
+    if edit is not None:
+        perm = meta.get("permission") if isinstance(meta.get("permission"), dict) else {}
+        perm["edit"] = str(edit).lower()
+        meta["permission"] = perm
+    if terminal is not None:
+        perm = meta.get("permission") if isinstance(meta.get("permission"), dict) else {}
+        perm["bash"] = str(terminal).lower()
+        meta["permission"] = perm
+    new_body = old_body if body is None else str(body)
+    errors = validate(_dump(meta, new_body))
+    if errors:
+        raise ValueError("; ".join(errors))
+    _write_agent(slug, _dump(meta, new_body), guard=guard,
+                 allow_builtin=allow_builtin)
+    set_default_deleted(slug, False)
+    if isolated is not None:
+        set_isolation(slug, bool(isolated))
+    return True
+
+
+def delete_agent(slug: str, allow_builtin: bool = False) -> bool:
     slug = str(slug or "")
-    if is_builtin(slug) or not _SLUG_RE.match(slug):
+    if is_builtin(slug) and not allow_builtin:
+        return False
+    if not _SLUG_RE.match(slug):
         return False
     path = os.path.join(store_dir(), slug + ".md")
     if not os.path.isfile(path):
+        if allow_builtin:
+            set_default_deleted(slug, True)
+            return True
         return False
     os.remove(path)
     clear_owner(slug)
+    if allow_builtin:
+        set_default_deleted(slug, True)
     return True
 
 

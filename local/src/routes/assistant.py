@@ -46,6 +46,7 @@ import engine_registry
 import features
 import farm_native
 import harness_backends
+import thinking
 import harness_local
 import model_retry
 import runtime_paths
@@ -62,6 +63,7 @@ from farm_addons import (qdrant, ingest, memory_metrics, memory_router,
                          config as addon_config, skills, terminal, scoping,
                          commands_store, plugins_store)
 from farm_addons.manager import manager as mcp_manager
+from farm_addons import item_groups
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
 
@@ -255,13 +257,14 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
     "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
+    "thinking_level", "thinking_by_model", "composer_model",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "auto_dream_enabled", "code_mode",
     "continue_mode", "strict_tools", "auto_reindex",
 }
 
@@ -650,32 +653,20 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     return f"[denied] user rejected {action} on '{resource}'"
 
 
-_BUILTIN_AGENTS = [
-    {"id": "build", "name": "Build", "mode": "primary",
-     "description": "Implement and verify changes in the workspace.",
-     "system": "", "permissions": []},
-    {"id": "plan", "name": "Plan", "mode": "primary",
-     "description": "Inspect and plan without editing files.",
-     "system": ("You are in plan mode. Inspect the workspace and propose a "
-                "concrete plan. Do not edit files or run destructive shell "
-                "commands unless the user explicitly asks."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
-    {"id": "explore", "name": "Explore", "mode": "primary",
-     "description": "Read-only codebase exploration.",
-     "system": ("You are an exploration agent. Read, search, and explain. "
-                "Do not edit files."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
-    {"id": "review", "name": "Review", "mode": "primary",
-     "description": "Review changes and report findings by severity.",
-     "system": ("Review the current workspace changes. Report findings in "
-                "severity order with file and line references. Do not edit."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
-]
+_STYLE_MAX_TOKENS = {
+    "roleplay": 512,
+    "writing": 1024,
+    "review": 1024,
+}
+
+
+def _style_max_tokens(style: str) -> int:
+    return int(_STYLE_MAX_TOKENS.get(str(style or "").strip().lower(), 0))
+
+
+_BUILTIN_AGENTS = []
 
 _BUILTIN_COMMANDS = [
-    {"name": "review", "description": "Review the current workspace changes.",
-     "template": ("Review the current workspace changes. Report findings in "
-                  "severity order with file and line references. $ARGUMENTS")},
     {"name": "explain", "description": "Explain the selected code or path.",
      "template": "Explain this clearly with short examples: $ARGUMENTS"},
 ]
@@ -700,7 +691,7 @@ def _agents_addon_allowed(key: str) -> bool:
     try:
         rec = access.key_record(key)
         if not rec:
-            return False
+            return True
         feats = access.features_for_record(rec)
         return bool((feats.get("addons") or {}).get("agents", False))
     except Exception:
@@ -714,7 +705,7 @@ def _agents_allow(key: str):
     try:
         rec = access.key_record(key)
         if not rec:
-            return set()
+            return None
         if rec.get("admin"):
             return None
         allowed = rec.get("agents")
@@ -764,10 +755,35 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         pass
     try:
         from farm_addons import agents as _agent_mem_store
+        from farm_addons import agent_groups as _agent_groups
+        _gone = _agent_mem_store.deleted_defaults()
+        if _gone:
+            out = [p for p in out if str(p.get("id") or "") not in _gone]
+        for p in out:
+            aid = str(p.get("id") or "").strip()
+            groups = _agent_groups.for_agent(aid) if aid else []
+            p["groups"] = [str(g.get("id") or "") for g in groups]
+            caps = _agent_mem_store.default_capabilities()
+            caps.update(p.get("file_capabilities")
+                        or _agent_mem_store.file_capabilities_for(aid))
+            caps.update(_agent_groups.capabilities_for(aid))
+            caps.update(_agent_mem_store.capabilities(aid))
+            p["capabilities"] = caps
+            p["style"] = (_agent_mem_store.style(aid)
+                          or _agent_groups.style_for(aid)
+                          or str(p.get("style") or ""))
+            if groups:
+                p["permissions"] = list(p.get("permissions") or []) + [
+                    x for g in groups for x in (g.get("permissions") or [])]
+                extra = _agent_groups.instructions_for(aid)
+                if extra:
+                    p["system"] = (str(p.get("system") or "").rstrip() +
+                                   "\n\n" + extra).strip()
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:
                 p["memory"] = _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid))
+                p["prompt_sections"] = _agent_mem_store.prompt_sections(aid)
     except Exception:
         pass
     return out
@@ -1128,6 +1144,48 @@ def _convo_transcript(convo) -> str:
     return "\n\n".join(rows)[-60000:]
 
 
+def _continue_on(settings: dict) -> bool:
+    return (_setting_bool((settings or {}).get("continue_mode"))
+            and not _CM_DISABLE.get())
+
+
+def _continue_primary(owner: str, key: str, settings: dict | None = None) -> str:
+    """Continue mode's first usable model; '' when Continue mode is off or
+    its list has nothing usable."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    if not _continue_on(settings):
+        return ""
+    order = settings.get("continue_order")
+    if not isinstance(order, list):
+        return ""
+    try:
+        cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
+    except Exception:
+        cloud_ok = False
+    for mid in order:
+        mid = str(mid or "").strip()
+        if not mid:
+            continue
+        if mid.startswith("prov:") and not _provider_for_model(owner, key, mid):
+            continue
+        if mid.startswith("ollama:") and not cloud_ok:
+            continue
+        return mid
+    return ""
+
+
+def _effective_chat_model(owner: str, key: str, settings: dict | None = None) -> str:
+    """The model the user's chat actually runs on: Continue mode's primary
+    when it is on, else the saved chat model. Background work (board agents,
+    sub-agents without a model, extraction, the chief) must use this, or it
+    loads the saved chat model next to the Continue model."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    return (_continue_primary(owner, key, settings)
+            or str((settings or {}).get("chat_model") or "").strip())
+
+
 async def _harness_handoff(c, request, target, convo, emit) -> str:
     """Continue an in-flight turn on an ACP harness after a quota failure.
 
@@ -1331,6 +1389,26 @@ async def _continue_harness_run(c, request, settings, owner, key):
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+def _thinking_kind(base: str, provider_kind: str = "") -> str:
+    """Backend family for thinking control: local/ollama/openai/anthropic."""
+    b = str(base or "").strip().rstrip("/")
+    if not b or b == _gateway_url("").rstrip("/"):
+        return "local"
+    if b == OLLAMA_CLOUD_BASE.rstrip("/"):
+        return "ollama"
+    pk = str(provider_kind or "").strip().lower()
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(b).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if pk == "anthropic" or host == "anthropic.com" or host.endswith(".anthropic.com"):
+        return "anthropic"
+    if pk in ("local", "ollama"):
+        return pk
+    return "openai"
 
 
 def _openai_chat_url(base: str) -> str:
@@ -1970,6 +2048,23 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k == "prompt_cache":
             mode = str(v or "").strip().lower()
             clean[k] = mode if mode in ("auto", "on", "off") else "auto"
+        elif k == "thinking_level":
+            clean[k] = thinking.normalize(v) or "default"
+        elif k == "thinking_by_model":
+            # Merged per model: {"<model>": "default"} clears that model.
+            vals = v if isinstance(v, dict) else {}
+            cur = (_read_store(owner, key).get("settings") or {}).get(k)
+            per = dict(cur) if isinstance(cur, dict) else {}
+            for mid, lvl in list(vals.items())[:400]:
+                mid = str(mid or "").strip()[:200]
+                lvl = thinking.normalize(lvl)
+                if not mid or not lvl:
+                    continue
+                if lvl == "default":
+                    per.pop(mid, None)
+                else:
+                    per[mid] = lvl
+            clean[k] = thinking.clean_map(per)
         elif k == "continue_order":
             vals = v if isinstance(v, list) else []
             seen = set()
@@ -2157,6 +2252,7 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "backend": str(c.get("backend") or ""),
             "acp_session_id": str(c.get("acp_session_id") or ""),
             "agent_profile": str(c.get("agent_profile") or ""),
+            "model_override": str(c.get("model_override") or ""),
             "memory_scope": str(c.get("memory_scope") or "main"),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
@@ -2541,6 +2637,36 @@ class ChatSaveIn(pydantic.BaseModel):
 class WorkspaceIn(pydantic.BaseModel):
     workspace: str = ""
     harness_id: str | None = None
+
+
+class ChatModelIn(pydantic.BaseModel):
+    # "" = use the default chat model from settings.
+    model: str = ""
+
+
+@router.post("/api/assistant/chats/{chat_id}/model")
+async def set_chat_model(chat_id: str, k: ChatModelIn, request: Request):
+    """Pin a model to one chat (overrides the default chat model).
+
+    Continue mode still picks the model itself while it is on; clients
+    ignore the override then.
+    """
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    mid = str(k.model or "").strip()[:200]
+    if mid:
+        chat["model_override"] = mid
+    else:
+        chat.pop("model_override", None)
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True, "model_override": mid}
 
 
 @router.post("/api/assistant/chats/{chat_id}/workspace")
@@ -3090,11 +3216,25 @@ class ProfileIn(pydantic.BaseModel):
 async def list_agent_profiles(request: Request, custom: bool = False):
     owner = _owner(request)
     key = _store_key(request)
-    return {"profiles": (_load_agent_profiles(owner, key) if custom
-                         else _agent_profiles(
-                             owner, key,
-                             include_team=(_control_identity()
-                                           or _agents_addon_allowed(key))))}
+    if custom:
+        vals = _load_agent_profiles(owner, key)
+        allow = _agents_allow(key)
+        if allow is not None:
+            vals = [p for p in vals
+                    if str(p.get("id") or "") in allow]
+        try:
+            if not access.gate_open():
+                models = access.view_allow()
+                if models is not None:
+                    vals = [p for p in vals
+                            if not str(p.get("model") or "").strip()
+                            or str(p.get("model")) in models]
+        except Exception:
+            pass
+        return {"profiles": vals}
+    return {"profiles": _agent_profiles(
+        owner, key,
+        include_team=(_control_identity() or _agents_addon_allowed(key)))}
 
 
 @router.get("/api/assistant/agent-roles")
@@ -4013,7 +4153,8 @@ def _memory_ts(value):
 async def _save_memory(collection: str, model: str, content: str,
                       title: str = "", owner: str = "",
                       subject: str = "", predicate: str = "", object: str = "",
-                      valid_from=None, valid_to=None, api_key: str = "") -> str:
+                      valid_from=None, valid_to=None, api_key: str = "",
+                      scope: str = "") -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
@@ -4026,7 +4167,8 @@ async def _save_memory(collection: str, model: str, content: str,
             from farm_addons import memory_brain
             body = ((title.strip() + "\n" + text) if title.strip() else text)
             res = memory_brain.remember(
-                owner, scope="private:" + str(owner), kind="fact",
+                owner, scope=(str(scope or "").strip() or
+                              ("private:" + str(owner))), kind="fact",
                 text=body, origin="owner", session="interactive",
                 importance=7, source="assistant-memory",
                 subject=str(subject or ""), predicate=str(predicate or ""),
@@ -4116,7 +4258,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   deep: bool = False, graph: bool = False, hops: int = 1,
                   rerank: bool = False, as_of=None, request=None,
                   decision_model: str = "", workspace: str = "",
-                  notes_folder: str = "") -> list:
+                  notes_folder: str = "", route_model: str = "",
+                  vectors: bool = True) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -4132,8 +4275,14 @@ async def _recall(collection: str, model: str, query: str, k: int,
             workspace = ""
     caps = memory_router.capabilities(owner=owner, collection=collection,
                                       model=model, workspace=workspace)
-    fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
-                      or "qwen3-5-4b-q4-0--config-1").strip()
+    # Model asked to pick a lane when the keyword router is unsure. Off unless
+    # set (Settings > memory routing model, or FARM_MEMORY_FALLBACK_MODEL):
+    # a hidden default here loaded a model the user never picked.
+    fallback_model = str(route_model
+                         or os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
+                         or "").strip()
+    if fallback_model.startswith("harness:"):
+        fallback_model = ""
 
     async def _decide_memory(q, available):
         if not (request and (decision_model or fallback_model)):
@@ -4170,82 +4319,104 @@ async def _recall(collection: str, model: str, query: str, k: int,
           ",".join(route.get("lanes") or []), route.get("confidence"),
           route.get("source"), bool(workspace))
     lanes = []
+
+    def _brain_hit(r, prefix=""):
+        kind = str(r.get("kind") or "note")
+        return {
+            "source": (r.get("source")
+                       or "memory:" + (prefix + ":" if prefix else "") + kind),
+            "doc_id": r.get("id") or "",
+            "title": ((prefix + "/" if prefix else "")
+                      + str(r.get("origin") or "agent") + "/" + kind),
+            "text": r.get("text") or "",
+            "context": r.get("text") or "",
+            "score": r.get("score"),
+            "origin": r.get("origin"),
+            "kind": r.get("kind"),
+            "scope": r.get("scope"),
+        }
+
+    # Each lane fails on its own: one broken lane (an FTS error, a graph
+    # bug, a slow embedder) must not empty the others.
+    from farm_addons import memory_brain
+    brain = []
     if owner:
         try:
-            from farm_addons import memory_brain
-            brain = []
-            for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=pool_k, now=query_as_of,
-                                         as_of=query_as_of):
-                brain.append({
-                    "source": (r.get("source")
-                               or "memory:" + str(r.get("kind") or "")),
+            brain = [_brain_hit(r) for r in memory_brain.recall(
+                owner, scopes=scopes, query=query, k=pool_k,
+                now=query_as_of, as_of=query_as_of)]
+            if brain:
+                lanes.append(brain)
+        except Exception as e:  # noqa: BLE001 - memory is optional
+            _alog("memory_lane_fail lane=brain error=%s", str(e)[:160])
+    if owner and vectors and model and not str(model).startswith("harness:"):
+        try:
+            vec_timeout = max(0.5, float(os.environ.get(
+                "FARM_MEMORY_VECTOR_TIMEOUT", "8") or 8))
+            todo = await run_in_threadpool(
+                memory_brain.vectors_missing, owner, model, scopes=scopes,
+                limit=int(os.environ.get("FARM_MEMORY_VECTOR_BATCH", "32")
+                          or 32), now=query_as_of, as_of=query_as_of)
+            vecs = await asyncio.wait_for(
+                ingest.embed_texts(model, [query] + [t["text"] for t in todo],
+                                   api_key=_req_key(request) if request else ""),
+                timeout=vec_timeout)
+            if vecs and len(vecs) == 1 + len(todo):
+                if todo:
+                    await run_in_threadpool(
+                        memory_brain.store_vectors, owner, model,
+                        [(t["id"], v) for t, v in zip(todo, vecs[1:])])
+                vhits = [_brain_hit(r, "vector") for r in await run_in_threadpool(
+                    lambda: memory_brain.vector_recall(
+                        owner, scopes=scopes, model=model, vector=vecs[0],
+                        k=pool_k, now=query_as_of, as_of=query_as_of))]
+                if vhits:
+                    lanes.append(vhits)
+        except Exception as e:  # noqa: BLE001 - vectors are optional
+            _alog("memory_lane_fail lane=vector model=%s error=%s",
+                  model, str(e)[:160])
+    if owner and deep:
+        try:
+            seen = {h.get("doc_id") for h in brain}
+            deep_hits = [_brain_hit(r, "deep") for r in memory_brain.deep_recall(
+                owner, scopes=scopes, query=query, k=pool_k, now=query_as_of)
+                if r.get("id") not in seen]
+            if deep_hits:
+                lanes.append(deep_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=deep error=%s", str(e)[:160])
+    if owner and graph:
+        try:
+            graph_hits = []
+            for r in memory_brain.graph_recall(
+                    owner, query=query, scopes=scopes, as_of=query_as_of,
+                    hops=hops, k=pool_k):
+                graph_hits.append({
+                    "source": (r.get("source") or "graph:fact"),
                     "doc_id": r.get("id") or "",
-                    "title": (str(r.get("origin") or "agent") + "/"
-                              + str(r.get("kind") or "note")),
+                    "title": ("graph/" + str(r.get("subject") or "")
+                              + "/" + str(r.get("predicate") or "")),
                     "text": r.get("text") or "",
                     "context": r.get("text") or "",
                     "score": r.get("score"),
                     "origin": r.get("origin"),
-                    "kind": r.get("kind"),
+                    "kind": "fact",
                     "scope": r.get("scope"),
+                    "valid_from": r.get("valid_from"),
+                    "valid_to": r.get("valid_to"),
                 })
-            if brain:
-                lanes.append(brain)
-            if deep:
-                deep_hits = []
-                seen = {h.get("doc_id") for h in brain}
-                for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=pool_k,
-                        now=query_as_of):
-                    if r.get("id") in seen:
-                        continue
-                    deep_hits.append({
-                        "source": (r.get("source")
-                                   or "memory:deep:" + str(r.get("kind") or "")),
-                        "doc_id": r.get("id") or "",
-                        "title": ("deep/" + str(r.get("origin") or "agent")
-                                  + "/" + str(r.get("kind") or "note")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": r.get("kind"),
-                        "scope": r.get("scope"),
-                    })
-                if deep_hits:
-                    lanes.append(deep_hits)
-            if graph:
-                graph_hits = []
-                for r in memory_brain.graph_recall(
-                        owner, query=query, scopes=scopes, as_of=query_as_of,
-                        hops=hops, k=pool_k):
-                    graph_hits.append({
-                        "source": (r.get("source") or "graph:fact"),
-                        "doc_id": r.get("id") or "",
-                        "title": ("graph/" + str(r.get("subject") or "")
-                                  + "/" + str(r.get("predicate") or "")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": "fact",
-                        "scope": r.get("scope"),
-                        "valid_from": r.get("valid_from"),
-                        "valid_to": r.get("valid_to"),
-                    })
-                if graph_hits:
-                    lanes.append(graph_hits)
-        except Exception:  # noqa: BLE001 - memory is optional
-            lanes = []
+            if graph_hits:
+                lanes.append(graph_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=graph error=%s", str(e)[:160])
     if "notes" in (route.get("lanes") or []):
         try:
             notes = memory_router.search_notes(
                 owner, query, k=pool_k, folder=notes_folder)
             if notes:
                 lanes.append(notes)
-        except Exception:  # noqa: BLE001 - notes are optional
-            pass
+        except Exception as e:  # noqa: BLE001 - notes are optional
+            _alog("memory_lane_fail lane=notes error=%s", str(e)[:160])
     if "code" in (route.get("lanes") or []):
         try:
             from farm_addons import memory_code
@@ -4257,8 +4428,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     owner, query, k=pool_k, api_key=_req_key(request))
             if code_hits:
                 lanes.append(code_hits)
-        except Exception:  # noqa: BLE001 - code search is optional
-            pass
+        except Exception as e:  # noqa: BLE001 - code search is optional
+            _alog("memory_lane_fail lane=code error=%s", str(e)[:160])
     fused = len(lanes) > 1
     hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
     reranked = False
@@ -4356,6 +4527,12 @@ class ChatIn(pydantic.BaseModel):
     no_continue: bool = False
     tools_enabled: bool = True
     continue_turn: bool = False
+    agent_memory: dict = {}
+    prompt_sections: dict = {}
+    agent_capabilities: dict = {}
+    # Thinking level for this turn only (default/off/low/medium/high/max);
+    # empty uses the saved per-model or global setting.
+    thinking: str = ""
 
 
 def _provider_error_text(model: str, err: Exception, request: Request) -> str:
@@ -4374,6 +4551,12 @@ def _provider_error_text(model: str, err: Exception, request: Request) -> str:
     return (f"Provider at {base} {what}. Check that it "
             "is running and reachable, or fix it in Harness Settings — "
             "Providers.")
+
+
+def _caps_disable_tools(caps) -> bool:
+    """True only for an explicit, non-empty all-false capability map."""
+    return (isinstance(caps, dict) and bool(caps)
+            and not any(bool(v) for v in caps.values()))
 
 
 def _check_model(mid: str) -> None:
@@ -4421,6 +4604,60 @@ class WarmIn(pydantic.BaseModel):
     backend: str = ""
 
 
+# Messages the user sends while a main-chat turn runs. The page/TUI keep
+# them queued and also post them here; the running tool loop folds them in
+# at its next step and emits user_injected, and the client then drops them
+# from its queue. Anything not taken before the turn ends is discarded here
+# and the client sends it as a normal message.
+_STEER: dict = {}       # (owner, chat_id) -> [{"id", "text"}]
+_STEER_LIVE: dict = {}  # (owner, chat_id) -> running main-chat loops
+_STEER_MAX = 20
+
+
+def _steer_open(k) -> None:
+    _STEER_LIVE[k] = _STEER_LIVE.get(k, 0) + 1
+
+
+def _steer_close(k) -> None:
+    n = _STEER_LIVE.get(k, 0) - 1
+    if n > 0:
+        _STEER_LIVE[k] = n
+    else:
+        _STEER_LIVE.pop(k, None)
+        _STEER.pop(k, None)
+
+
+def _steer_drain(k) -> list:
+    return _STEER.pop(k, None) or []
+
+
+class SteerIn(pydantic.BaseModel):
+    chat_id: str
+    text: str
+    id: str = ""
+
+
+@router.post("/api/assistant/steer")
+async def assistant_steer(k: SteerIn, request: Request):
+    """Add a message to the running turn of this chat. accepted=false when
+    no turn is running: send it as a normal message instead."""
+    chat_id = str(k.chat_id or "").strip()[:200]
+    text = str(k.text or "").strip()[:20000]
+    if not chat_id or not text:
+        raise HTTPException(400, "chat_id and text are required")
+    key = (_owner(request), chat_id)
+    if not _STEER_LIVE.get(key):
+        return {"accepted": False}
+    box = _STEER.setdefault(key, [])
+    if len(box) >= _STEER_MAX:
+        return {"accepted": False}
+    sid = str(k.id or "").strip()[:80] or uuid.uuid4().hex
+    if not any(x.get("id") == sid for x in box):
+        box.append({"id": sid, "text": text})
+    _alog("steer_queued chat=%s pending=%d", chat_id, len(box))
+    return {"accepted": True, "id": sid}
+
+
 @router.post("/api/assistant/warm")
 async def assistant_warm(w: WarmIn, request: Request):
     """Wait for the selected Assistant models to be loaded before the UI
@@ -4447,6 +4684,13 @@ async def assistant_warm(w: WarmIn, request: Request):
             _hb = str(_chat.get("backend") or "").strip()
         if not _hb:
             _hb = str(_settings.get("harness_backend") or "").strip()
+        if _continue_on(_settings):
+            # Continue mode picks the chat model itself: never preload the
+            # saved chat model next to it (that loaded a local model while a
+            # cloud/harness Continue model answered).
+            _prim = _continue_primary(_owner_, _key_, _settings)
+            _chatm = str(_settings.get("chat_model") or "")
+            models = [m for m in models if m != _chatm or m == _prim]
         if _hb and _hb != "farm":
             _chatm = str(_settings.get("chat_model") or "")
             if _chatm:
@@ -4855,9 +5099,14 @@ def _flush_agent_context(agent: dict, dropped) -> None:
         pass
     try:
         from farm_addons import memory_brain
+        mem = agent.get("memory") or {}
+        write = mem.get("write") if isinstance(mem.get("write"), list) else []
+        scope = str((write or [""])[0] or "").strip()
+        if not scope:
+            scope = "run:" + str(agent.get("run_id") or aid or "run")
         memory_brain.remember(
             agent.get("owner") or "",
-            scope="run:" + str(agent.get("run_id") or aid or "run"),
+            scope=scope,
             kind="episode",
             text=memory_brain.redact(text)[:8000],
             origin="agent",
@@ -5099,12 +5348,70 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         assistant_name = ""
     try:
         _agent_id = str(getattr(c, "agent", "") or
-                        _settings.get("agent_profile") or "build")
-        _profile = _agent_profile(owner, store_key, _agent_id)
-        if not _profile and _agent_id != "build":
-            _profile = _agent_profile(owner, store_key, "build")
+                        _settings.get("agent_profile") or "developer")
+        _profile = _agent_profile(owner, store_key, _agent_id,
+                                  include_team=True)
+        if not _profile and _agent_id != "developer":
+            _profile = _agent_profile(owner, store_key, "developer",
+                                      include_team=True)
     except Exception:
         _profile = None
+    _sections = (getattr(c, "prompt_sections", None)
+                 or ((_profile or {}).get("prompt_sections") or {}))
+    def _on(name):
+        return _sections.get(name, True) is not False
+    def _render_vars(text: str) -> str:
+        import re as _re
+        vals = {
+            "assistant_name": assistant_name, "user": user,
+            "model": str(getattr(c, "model", "") or ""),
+            "profile.id": str((_profile or {}).get("id") or ""),
+            "profile.name": str((_profile or {}).get("name") or ""),
+            "memory.collection": str(((_profile or {}).get("memory") or {}).get("collection") or (c.collection or "")),
+            "memory.mode": str(((_profile or {}).get("memory") or {}).get("mode") or ""),
+        }
+        def repl(m):
+            return str(vals.get(m.group(1), m.group(0)))
+        return _re.sub(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", repl, text or "")
+    _style = str((_profile or {}).get("style") or "").strip().lower()
+    if _style in ("roleplay", "narrative"):
+        _persona = str((_profile or {}).get("system") or "").strip()
+        if not _persona:
+            _persona = ("You are a character in a collaborative roleplay. "
+                        "Stay in character and write the scene from the "
+                        "character's point of view.")
+        lines = [
+            _render_vars(_persona),
+            "Roleplay mode: stay in character. Do not break the scene to "
+            "explain, summarize, analyze, or give meta-commentary.",
+            "Write narrative prose with concrete sensory detail and dialogue. "
+            "Use long, flowing paragraphs where the scene calls for it.",
+            "Length: 2-4 paragraphs, roughly 180-300 words, or end at a "
+            "natural scene beat, whichever comes first. Hard cap: 512 tokens. "
+            "Do not pad, recap, or continue indefinitely just because you can. "
+            "Stop when the beat lands.",
+        ]
+        _caps = (_profile or {}).get("capabilities") or {}
+        if _caps.get("memory", True) is not False:
+            lines.append(
+                "Memory: when the user tells you a durable preference or fact, "
+                "or asks you to remember something, call save_memory. When past "
+                "details matter, call search_memory. Use memory only for things "
+                "worth remembering; do not narrate the memory call in character. "
+                "This memory exception overrides any earlier instruction that "
+                "says not to use tools.")
+            lines.append(
+                "Do not use other tools, todos, boards, sub-agents, automations, "
+                "or status updates unless the user explicitly steps out of the "
+                "scene and asks for an action.")
+        else:
+            lines.append(
+                "Do not use tools, todos, boards, sub-agents, automations, "
+                "memory writes, or status updates unless the user explicitly "
+                "steps out of the scene and asks for an action.")
+        if user:
+            lines.append(f"Current user: {user}.")
+        return "\n\n".join(lines)
     parts = [
         "You are the Llama RPC Farm assistant. Be concise, practical, and honest "
         "about what you can access. Use a tool only when it is available and "
@@ -5258,7 +5565,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     ]
     _profile_system = str((_profile or {}).get("system") or "").strip()
     if _profile_system:
-        parts[0] = _profile_system
+        parts[0] = _render_vars(_profile_system)
     parts.insert(1,
         "Request handling: first classify the request. For ordinary "
         "conversation — stories, explanations, writing, brainstorming, "
@@ -5274,7 +5581,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Use a tool only when the request genuinely needs it; otherwise "
         "answer from knowledge.")
     try:
-        if _control_identity() and assistant_team.pipeline_roles():
+        if _on("developer_team") and _control_identity() and assistant_team.pipeline_roles():
             parts.append(
                 "Developer software team: for a real feature/bug project, first "
                 "call `board_list_boards` and use `board_new` if no board fits; "
@@ -5285,7 +5592,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     except Exception:
         pass
     _dec_model = str(getattr(c, "decision_model", "") or "").strip()
-    if _dec_model:
+    if _dec_model and _on("decision_layer"):
         parts.append(
             "Decision layer: the user configured the TypeSafe decision model "
             f"`{_dec_model}`. Use `ask_decision` as a cheap first pass for "
@@ -5313,13 +5620,13 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             cap_ctx = assistant_agents.context_per_slot(_cur_model)
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
-    if getattr(c, "continue_turn", False):
+    if _on("delegation") and getattr(c, "continue_turn", False):
         parts.append(
             f"Delegation: Continue mode is active for model `{_cur_model}`. Do NOT "
             "spawn sub-agents during this turn; the turn may be running on a "
             "fallback/handoff target and delegation would race or corrupt the "
             "ACP session. Do the work yourself.")
-    elif cap_sub > 0 and _harness_model:
+    elif _on("delegation") and cap_sub > 0 and _harness_model:
         parts.append(
             f"Delegation: selected harness `{_cur_model}` supports up to {cap_sub} "
             "farm sub-agents. Each farm sub-agent is a separate ACP session with "
@@ -5327,7 +5634,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "session, not Kiro's internal sub-agents. Use `spawn_agents` for "
             "farm delegation and `wait_agents` for reports; do not count Kiro's "
             "internal agents against this limit.")
-    elif cap_sub > 0:
+    elif _on("delegation") and cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
             f"Delegation: selected model `{_cur_model}` has {cap_total} inference "
@@ -5341,16 +5648,22 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "you can verify yourself; do not redo delegated work while waiting; "
             "do not re-derive a report after it arrives; keep spawn counts low "
             "and brief each agent precisely once.")
-    else:
+    elif _on("delegation"):
         parts.append(
             f"Delegation: selected model `{_cur_model}` has no spare inference "
             "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
-    if user:
+    if user and _on("current_user"):
         parts.append(f"Current user: {user}.")
-    catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
-    if catalog:
+    catalog = _context_prompt(
+        ctx, True, True,
+        (item_groups.expand("skills", c.skills)
+         if c.skills is not None else None),
+        (item_groups.expand("mcp", c.mcp_servers)
+         if c.mcp_servers is not None else None))
+    if catalog and _on("tools"):
         parts.append(catalog)
-    parts.append(
+    if _on("memory"):
+      parts.append(
         "Memory is federated. `search_memory` auto-routes to the file brain "
         "(personal facts/preferences), Obsidian notes (docs/research/todos/"
         "admin), and the registered Qdrant code lane. "
@@ -5373,11 +5686,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
                 "secrets or ordinary chat.")
     except Exception:
         pass
-    if c.pinned_docs:
+    if c.pinned_docs and _on("pinned_docs"):
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    if _on("terminal") and c.terminal_enabled and ctx.get("terminal_installed"):
         target = str(ctx.get("terminal_target") or "sandbox")
         shell = "bash"
         if target == "farm":
@@ -5406,7 +5719,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "giant heredocs. Prefer read-only inspection first and avoid "
             "destructive commands unless asked. Save files under artifacts/ only "
             "when the user wants to keep or download them.")
-    if ctx.get("desktop_agent_connected"):
+    if _on("desktop") and ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         parts.append(
             "Desktop agent mode. Workspace: " + ws + ". Read/list/search before "
@@ -5424,8 +5737,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     # only desktop/companion), but without this steer the model defaults to
     # shelling out through run_terminal for everything. Make the file tools
     # the default for code work and reserve the shell for execution.
-    if (ctx.get("desktop_agent_connected") or ctx.get("farm_native")
-            or ctx.get("terminal_installed")):
+    if _on("native_code") and (ctx.get("desktop_agent_connected")
+            or ctx.get("farm_native") or ctx.get("terminal_installed")):
         parts.append(
             "Native code tools (read, list_dir, glob, grep, write, edit, patch, "
             "code_outline/code_symbols/code_references, lsp_*, git_status, "
@@ -5437,18 +5750,25 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "files. Reserve run_terminal for actually running things (builds, "
             "tests, installs, scripts, commands that produce output). Inspect "
             "before editing and report the paths you changed and a short diff.")
-    if ctx.get("vision"):
+    if ctx.get("vision") and _on("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
-    if assistant_name:
+    _mem_mode = str(((_profile or {}).get("memory") or {}).get("mode") or "")
+    _show_assistant_name = _on("assistant_name") and bool(assistant_name) and not (
+        _profile and (str(_profile.get("mode") or "") == "subagent"
+                      or _profile.get("custom") or _profile.get("team")
+                      or _mem_mode == "isolated"))
+    if _show_assistant_name:
         parts.insert(1, f'Your name is "{assistant_name}". When the user asks who '
                         f'you are or what to call you, introduce yourself as '
                         f'{assistant_name}.')
-    if (c.system_prompt or "").strip():
-        parts.append("User instructions:\n" + c.system_prompt.strip())
+    if (c.system_prompt or "").strip() and _on("user_instructions"):
+        parts.append("User instructions:\n" + _render_vars(c.system_prompt.strip()))
     try:
         from farm_addons import memory_brain as _mb
-        _core = _mb.core_get(_owner(request), "MEMORY").strip()
+        _core = ""
+        if _on("core_memory") and not (_profile and str((_profile.get("memory") or {}).get("mode") or "") == "isolated"):
+            _core = _mb.core_get(owner, "MEMORY").strip()
         if _core:
             parts.append(
                 "Current memory (short-term - the user's current "
@@ -5482,6 +5802,12 @@ _TERMINAL_TOOL = {
                             "description": "Shell command to execute"},
                 "cwd": {"type": "string",
                         "description": "Optional working directory"},
+                "machine": {"type": "string",
+                            "description": ("Optional one-call backend override: "
+                                            "'sandbox', 'native' (this computer), "
+                                            "or a companion id/name. "
+                                            "Does not change the session's "
+                                            "selected machine.")},
                 "timeout_seconds": {
                     "type": "integer", "minimum": 1, "maximum": 600,
                     "description": ("Seconds to wait before reporting a "
@@ -7364,11 +7690,16 @@ def _read_spill(owner, args) -> str:
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
     tools, dispatch = [], {}
-    for spec, name in ((_DOCS_LIST_TOOL, "docs_list"),
-                       (_DOCS_SEARCH_TOOL, "docs_search"),
-                       (_DOCS_READ_TOOL, "docs_read")):
-        tools.append(spec)
-        dispatch[name] = {"kind": "docs", "op": name}
+    caps = getattr(c, "agent_capabilities", None)
+    caps = caps if isinstance(caps, dict) else {}
+    def _cap(name):
+        return caps.get(name, True) is not False
+    if _cap("docs"):
+        for spec, name in ((_DOCS_LIST_TOOL, "docs_list"),
+                           (_DOCS_SEARCH_TOOL, "docs_search"),
+                           (_DOCS_READ_TOOL, "docs_read")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "docs", "op": name}
     # Final-review agents submit a verdict instead of using the interactive
     # board tools. Offered only when this agent is bound to a review card.
     if review_card:
@@ -7380,11 +7711,16 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     tools.append(_TODOS_TOOL)
     dispatch["update_todos"] = {"kind": "todos"}
     # Shared run board + contract (Phase 0 coordination).
-    for spec, name in ((_BOARD_POST_TOOL, "board_post"),
-                       (_BOARD_READ_TOOL, "board_read")):
-        tools.append(spec)
-        dispatch[name] = {"kind": "board", "tool": name}
-    if not for_subagent:
+    if _cap("board"):
+        for spec, name in ((_BOARD_POST_TOOL, "board_post"),
+                           (_BOARD_READ_TOOL, "board_read")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "board", "tool": name}
+    # Kanban is opt-in for sub-agents (agents.OPT_IN_CAPABILITIES): only an
+    # agent whose file, group or Tool access toggle grants it gets the
+    # contract and card tools. The main chat has them unless its profile
+    # turns kanban off explicitly.
+    if (caps.get("kanban") is True) if for_subagent else _cap("kanban"):
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
@@ -7408,7 +7744,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     tools.append(_ASK_USER_TOOL)
     dispatch["ask_user"] = {"kind": "ask_user" if not for_subagent
                             else "ask_user_events"}
-    if not for_subagent:
+    if not for_subagent and _cap("automations"):
         for name, desc, props in _AUTOMATION_TOOLS:
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
@@ -7420,12 +7756,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         if _dec_model:
             tools.append(_DECISION_TOOL)
             dispatch["ask_decision"] = {"kind": "decision", "model": _dec_model}
-        for name, desc, props in _SKILL_WRITE_TOOLS:
-            tools.append({"type": "function", "function": {
-                "name": name, "description": desc,
-                "parameters": {"type": "object", "properties": props,
-                               "required": (["slug"] if name in ("skill_update", "skill_delete") else (["path"] if name == "skill_import" else ["name", "description"]))}}})
-            dispatch[name] = {"kind": "skill_write", "tool": name}
+        if _cap("skills"):
+            for name, desc, props in _SKILL_WRITE_TOOLS:
+                tools.append({"type": "function", "function": {
+                    "name": name, "description": desc,
+                    "parameters": {"type": "object", "properties": props,
+                                   "required": (["slug"] if name in ("skill_update", "skill_delete") else (["path"] if name == "skill_import" else ["name", "description"]))}}})
+                dispatch[name] = {"kind": "skill_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "prompt_import",
             "description": "Import existing prompt files from the desktop workspace without rewriting them. Requires user approval. If import reports errors, relay them; do not recreate the prompt unless the user explicitly asks.",
@@ -7456,13 +7793,14 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                             else (["path"] if name == "agent_import"
                                                   else ["name", "description", "body"]))}}})
             dispatch[name] = {"kind": "agent_write", "tool": name}
-        tools.append({"type": "function", "function": {
-            "name": "skill_curate",
-            "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
-            "parameters": {"type": "object", "properties": {
-                "stale_days": {"type": "integer", "minimum": 1, "maximum": 3650}},
-                "required": []}}})
-        dispatch["skill_curate"] = {"kind": "skill_curate"}
+        if _cap("skills"):
+            tools.append({"type": "function", "function": {
+                "name": "skill_curate",
+                "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
+                "parameters": {"type": "object", "properties": {
+                    "stale_days": {"type": "integer", "minimum": 1, "maximum": 3650}},
+                    "required": []}}})
+            dispatch["skill_curate"] = {"kind": "skill_curate"}
         tools.append({"type": "function", "function": {
             "name": "search_sessions",
             "description": "Search this user's saved chat sessions by text and return matching snippets.",
@@ -7471,7 +7809,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
                 "required": ["q"]}}})
         dispatch["search_sessions"] = {"kind": "session_search"}
-    if allow_agents and not for_subagent:
+    if allow_agents and not for_subagent and _cap("subagents"):
         for spec, name in ((_SPAWN_AGENTS_TOOL, "spawn_agents"),
                            (_WAIT_AGENTS_TOOL, "wait_agents"),
                            (_CANCEL_AGENT_TOOL, "cancel_agent")):
@@ -7483,18 +7821,18 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                        (_READ_AGENT_MESSAGES_TOOL, "read_agent_messages")):
         tools.append(spec)
         dispatch[name] = {"kind": "agent_bus", "tool": name}
-    if not for_subagent:
+    if not for_subagent and _cap("machines"):
         tools.append(_MACHINE_LIST_TOOL)
         dispatch["machine_list"] = {"kind": "machine", "op": "list"}
         tools.append(_MACHINE_SELECT_TOOL)
         dispatch["machine_select"] = {"kind": "machine", "op": "select"}
-    if c.terminal_enabled and (companion or farm_native or
-                               ctx.get("terminal_installed")):
+    if _cap("terminal") and c.terminal_enabled and (
+            companion or farm_native or ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
-    if (ctx.get("desktop_agent_connected") or farm_native or
-            ctx.get("terminal_installed")):
+    if _cap("code") and (ctx.get("desktop_agent_connected") or farm_native
+            or ctx.get("terminal_installed")):
         ws = (ctx.get("desktop_agent_workspace") or
               (os.path.expanduser("~") if farm_native else "selected backend home"))
         fs_tools = [
@@ -7631,7 +7969,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                 "Llama-RPC-Farm/src/... also resolve."),
                 "parameters": schema}})
             dispatch[name] = {"kind": "fs", "op": name}
-        plugin_sel = (set(c.plugin_tools)
+        plugin_sel = (set(item_groups.expand("plugins", c.plugin_tools))
                       if getattr(c, "plugin_tools", None) is not None else None)
         for pt in (ctx.get("desktop_plugin_tools") or []):
             pid = re.sub(r"[^A-Za-z0-9_-]+", "_",
@@ -7653,8 +7991,9 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "parameters": schema}})
             dispatch[full] = {"kind": "plugin", "plugin": pid,
                               "tool": tname}
-    if ctx.get("skills"):
-        selected = set(c.skills) if c.skills is not None else None
+    if _cap("skills") and ctx.get("skills"):
+        selected = (set(item_groups.expand("skills", c.skills))
+                    if c.skills is not None else None)
         slugs = [str(x.get("slug")) for x in ctx["skills"]
                  if x.get("slug") and (selected is None or
                                        str(x.get("slug")) in selected)]
@@ -7682,7 +8021,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                     "required": ["slug"]}}})
             dispatch["skill"] = {"kind": "skill", "slugs": slugs}
     # Minimal MCP resources/prompts (tools are already exposed above).
-    if any(row.get("status") == "connected" for row in (ctx.get("mcp") or [])):
+    if _cap("mcp") and any(row.get("status") == "connected"
+                          for row in (ctx.get("mcp") or [])):
         tools.append({"type": "function", "function": {
             "name": "mcp_list_resources",
             "description": "List resources from a connected MCP server.",
@@ -7737,13 +8077,14 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     # Sub-agents may recall scoped context but never write durable memory.
     # Durable promotion is the chat's job (and, later, a gated background
     # consolidation pass); a worker that can save is a poisoning vector.
-    tools.append(_MEMORY_TOOL)
+    if _cap("memory"):
+        tools.append(_MEMORY_TOOL)
     try:
         _allowed_scopes = (access.current_key_record() or {}).get(
             "memory_scopes")
     except Exception:  # noqa: BLE001
         _allowed_scopes = None
-    _agent_mem = getattr(c, "agent_memory", None) or {} if for_subagent else {}
+    _agent_mem = getattr(c, "agent_memory", None) or {}
     dispatch["search_memory"] = {
         "kind": "memory",
         "collection": str(_agent_mem.get("collection") or c.collection or ""),
@@ -7755,13 +8096,15 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         "scopes": _agent_mem.get("read") if for_subagent else None,
         "notes_folder": str(_agent_mem.get("obsidian_folder") or ""),
     }
-    if not for_subagent:
+    if not for_subagent and _cap("memory"):
         tools.append(_MEMORY_SAVE_TOOL)
+        _mw = _agent_mem.get("write") if isinstance(_agent_mem.get("write"), list) else []
         dispatch["save_memory"] = {
             "kind": "memory_save",
-            "collection": c.collection,
+            "collection": str(_agent_mem.get("collection") or c.collection or ""),
             "model": c.embedding_model,
             "allowed_scopes": _allowed_scopes,
+            "scope": str((_mw or [""])[0] or ""),
         }
         if memory_router.notes_available():
             tools.append(_NOTE_SAVE_TOOL)
@@ -7770,8 +8113,9 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             tools.append(_CODE_INDEX_TOOL)
             dispatch["index_codebase"] = {
                 "kind": "code_index", "model": c.embedding_model}
-    sel = set(c.mcp_servers) if c.mcp_servers is not None else None
-    for row in (ctx.get("mcp") or []):
+    sel = (set(item_groups.expand("mcp", c.mcp_servers))
+           if c.mcp_servers is not None else None)
+    for row in ((ctx.get("mcp") or []) if _cap("mcp") else []):
         ns = str(row.get("namespace") or "")
         if not ns or (sel is not None and ns not in sel):
             continue
@@ -8387,31 +8731,40 @@ async def _execute_tool_text(name, args, spec, user, session,
             return ov_err
         if ov_target:
             target, hid, label = ov_target, ov_hid, ov_label
-        if target == "farm":
-            if not _control_identity():
-                return "[error] selected backend is farm-native, but this key is not admin"
-            res = farm_native.run_command(cmd, str(args.get("cwd") or ""),
-                                          timeout)
-            out = str(res.get("output") or "")
-            code = res.get("exit_code")
-            head = f"[backend farm-native]\n"
-            if code is not None:
-                head += f"[exit {code}]\n"
-            return (head + out)[:12000]
+        if target == "companion" and not hid:
+            try:
+                hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
+            except Exception:
+                hid = ""
         if target == "companion":
-            if target == "companion" and not hid:
-                try:
-                    hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
-                except Exception:
-                    hid = ""
             if not companion_harness.connected(owner, hid or None):
                 await companion_harness.wait_connected(owner, hid or None, 8.0)
             if not companion_harness.connected(owner, hid or None):
+                # Never silently run on a different backend: the user selected
+                # this machine, and a surprise Open Terminal/farm execution is
+                # confusing. Report exactly which backend is unresolved.
                 who = label or _terminal_backend_label(owner, store_key)
                 return (f"[error] selected machine backend {who} is offline or "
                         "not resolving. No command was run. Reconnect the "
                         "companion, or use machine_select to choose another "
                         "backend explicitly.")
+        if target == "farm":
+            if not _control_identity():
+                return "[error] selected backend is farm-native, but this key is not admin"
+            # Worker thread: run inline, a long command froze the whole
+            # server (every stream, other tools, health checks) until it ended.
+            res = await asyncio.to_thread(
+                farm_native.run_command, cmd, str(args.get("cwd") or ""),
+                timeout)
+            out = str(res.get("output") or "")
+            code = res.get("exit_code")
+            head = f"[backend {label or 'farm-native'}]\n"
+            if code is not None:
+                head += f"[exit {code}]\n"
+            return (head + out)[:12000]
+        if target == "companion":
+            if not companion_harness.connected(owner, hid or None):
+                return "[error] selected companion is offline; use machine_select to switch"
             cwd = str(args.get("cwd")
                       or companion_harness.workspace(owner, hid or None) or "")
             res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
@@ -8420,6 +8773,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             if not res.get("executed"):
                 return (f"[error] {who}: "
                         f"{res.get('error') or 'companion did not run the command'}")
+            # Non-zero exit is a command result, not a harness failure:
+            # always surface the exit code and output.
             out = str(res.get("output") or "")
             code = res.get("exit_code")
             head = f"[backend {who}]\n"
@@ -8437,7 +8792,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         if owner:
             assistant_events.publish(owner, {"type": "artifacts",
                                              "action": "changed"})
-        return ("[backend sandbox]\n" + _terminal_text(out))[:12000]
+        return ("[backend " + (label or "sandbox") + "]\n"
+                + _terminal_text(out))[:12000]
     if kind == "code_index":
         if not owner:
             return "[error] code-index owner is unavailable"
@@ -8470,8 +8826,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         title = str(args.get("title") or "").strip()
         if not content:
             return "[error] missing memory content"
-        if not _scope_allowed("private:" + str(owner),
-                              spec.get("allowed_scopes")):
+        _scope = str(spec.get("scope") or "").strip() or ("private:" + str(owner))
+        if not _scope_allowed(_scope, spec.get("allowed_scopes")):
             memory_metrics.record_write(owner, ok=False, denied=True)
             return "[error] memory write is not granted for this key"
         started = time.monotonic()
@@ -8484,7 +8840,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 object=str(args.get("object") or ""),
                 api_key=_req_key(request),
                 valid_from=args.get("valid_from"),
-                valid_to=args.get("valid_to"))
+                valid_to=args.get("valid_to"),
+                scope=_scope)
             ok = str(text).startswith("Saved")
             memory_metrics.record_write(
                 owner, ok=ok, error=not ok,
@@ -8532,6 +8889,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 as_of=_memory_ts(args.get("as_of")),
                 request=request,
                 decision_model=str(mem_settings.get("decision_model") or ""),
+                route_model=str(mem_settings.get("memory_route_model") or ""),
+                vectors=mem_settings.get("memory_vectors") is not False,
                 notes_folder=str(spec.get("notes_folder") or ""))
             memory_metrics.record_recall(
                 owner, hits=len(mh), ok=True,
@@ -8580,8 +8939,9 @@ async def _execute_tool_text(name, args, spec, user, session,
         tool = spec.get("tool")
         if tool == "brain_extract":
             from farm_addons import memory_extract
-            return json.dumps(memory_extract.extract(
-                owner, force=True, limit=int(args.get("limit") or 0) or None))
+            return json.dumps(await run_in_threadpool(
+                memory_extract.extract, owner, force=True,
+                limit=int(args.get("limit") or 0) or None))
         if tool == "brain_budget":
             import assistant_budget
             return json.dumps({"limit": assistant_budget.set_limit(
@@ -9111,15 +9471,25 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
         await transport.start(acp.handle_frame)
         await acp.initialize()
         mcp = harness_local.farm_mcp_server(key, chat_id=str(agent.get("parent_chat") or ""))
-        sid = await acp.new_session(cwd, mcp_servers=mcp)
+        _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+        sid = str(_new.get("sessionId") or "")
+        if not sid:
+            raise assistant_acp.AcpError("session/new returned no sessionId")
+        _copts = _new.get("configOptions") or []
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    _copts = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tl = thinking.level_for(settings, model)
+        _alog("agent_thinking agent=%s model=%s level=%s %s",
+              agent.get("id"), model, _tl,
+              await thinking.acp_apply(acp, sid, _tl, _copts))
         try:
             await acp.set_mode(
                 sid, "bypassPermissions" if settings.get("bypass_permissions")
@@ -9189,11 +9559,30 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     else:
         base = _gateway_url("")
         headers = fwd
+    try:
+        _sub_settings = _load_settings(agent.get("owner") or "",
+                                       agent.get("store_key") or "")
+    except Exception:  # noqa: BLE001
+        _sub_settings = {}
+    # The turn's /think override applies only when the sub-agent runs the
+    # same model as the chat; other models use their saved level.
+    _tp_sub = thinking.Plan(
+        str(payload_model),
+        thinking.level_for(_sub_settings, str(model),
+                           getattr(c, "thinking", "")
+                           if str(model) == str(getattr(c, "model", ""))
+                           else ""),
+        _thinking_kind(base, str((provider or {}).get("kind") or "")),
+        str(base))
     c.agent_memory = agent.get("memory") or {}
-    tools, dispatch = _assistant_tool_specs(
-        ctx, c, allow_agents=False, for_subagent=True, companion=companion,
-        farm_native=bool(ctx.get("farm_native")),
-        review_card=str(agent.get("review_card_id") or ""))
+    c.agent_capabilities = agent.get("capabilities") or []
+    if _caps_disable_tools(c.agent_capabilities):
+        tools, dispatch = [], {}
+    else:
+        tools, dispatch = _assistant_tool_specs(
+            ctx, c, allow_agents=False, for_subagent=True, companion=companion,
+            farm_native=bool(ctx.get("farm_native")),
+            review_card=str(agent.get("review_card_id") or ""))
     system = _agent_system_prompt(agent, ctx, c)
     if str(agent.get("profile_system") or "").strip():
         system += ("\n\nAgent profile (" +
@@ -9213,7 +9602,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _agent_task = str(agent.get("task") or "")
     # Soft, escalating "keep going" nudges instead of a hard round cap.
     _soft_at = (_dynamic_round_budget(model, _agent_task)
-                if _max_rounds <= 0 else 0)
+                if (_max_rounds <= 0 and tools) else 0)
     _soft_step = max(15, _soft_at // 2) if _soft_at else 0
     _nudge_level = 0
     _auto_continues = 0
@@ -9293,33 +9682,48 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                             slot["arguments"] += str(fn["arguments"])
 
                 try:
-                    async with client.stream(
-                            "POST", _openai_chat_url(base),
-                            json=payload, headers=headers) as r:
-                        if r.status_code != 200:
-                            body = (await r.aread()).decode("utf-8", "replace")
-                            raise RuntimeError(_model_failure_text(
-                                f"HTTP {r.status_code}: {body[:500]}", model))
-                        ctype = (r.headers.get("content-type") or "").lower()
-                        if "text/event-stream" not in ctype:
-                            ev = json.loads(await r.aread())
-                            choice = (ev.get("choices") or [{}])[0]
-                            await absorb(choice.get("message") or {})
-                        else:
-                            async for line in r.aiter_lines():
-                                t = (line or "").strip()
-                                if not t.startswith("data:"):
+                    # Thinking fallback: a rejected thinking spelling is resent
+                    # with the next rung here, without using a model retry.
+                    while True:
+                        async with client.stream(
+                                "POST", _openai_chat_url(base),
+                                json=_tp_sub.apply(payload),
+                                headers=headers) as r:
+                            if r.status_code != 200:
+                                body = (await r.aread()).decode("utf-8", "replace")
+                                if _tp_sub.step_down(r.status_code, body):
+                                    _alog("thinking_fallback agent=%s model=%s "
+                                          "level=%s now=%s", aid, payload_model,
+                                          _tp_sub.level, _tp_sub.describe(),
+                                          level=logging.WARNING)
+                                    assistant_agents.add_step(
+                                        aid, "retry", "thinking",
+                                        _tp_sub.describe()[:400])
+                                    assistant_agents.reset_live(aid)
                                     continue
-                                data = t[5:].strip()
-                                if data == "[DONE]":
-                                    break
-                                try:
-                                    ev = json.loads(data)
-                                except Exception:
-                                    continue
-                                ch = ev.get("choices") or []
-                                if ch:
-                                    await absorb(ch[0].get("delta") or {})
+                                raise RuntimeError(_model_failure_text(
+                                    f"HTTP {r.status_code}: {body[:500]}", model))
+                            ctype = (r.headers.get("content-type") or "").lower()
+                            if "text/event-stream" not in ctype:
+                                ev = json.loads(await r.aread())
+                                choice = (ev.get("choices") or [{}])[0]
+                                await absorb(choice.get("message") or {})
+                            else:
+                                async for line in r.aiter_lines():
+                                    t = (line or "").strip()
+                                    if not t.startswith("data:"):
+                                        continue
+                                    data = t[5:].strip()
+                                    if data == "[DONE]":
+                                        break
+                                    try:
+                                        ev = json.loads(data)
+                                    except Exception:
+                                        continue
+                                    ch = ev.get("choices") or []
+                                    if ch:
+                                        await absorb(ch[0].get("delta") or {})
+                        break
                     text = "".join(content_parts)
                     reasoning = "".join(reasoning_parts)
                     last_err = None
@@ -9352,7 +9756,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     rounds += 1
                     continue
                 text = (text or "").strip()
-                if _looks_like_premature_stop(text) and _auto_continues < 6:
+                if tools and _looks_like_premature_stop(text) and _auto_continues < 6:
                     # Narrated the next step without calling a tool — keep the
                     # sub-agent going instead of ending it mid-task.
                     _auto_continues += 1
@@ -9590,6 +9994,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 a["profile_system"] = str(prof.get("system") or "")
                 a["agent_rules"] = prof.get("permissions") or []
                 a["memory"] = prof.get("memory") or {}
+                a["capabilities"] = prof.get("capabilities") or []
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
@@ -9814,7 +10219,7 @@ def _board_agent_model(owner: str, key: str, card: dict, prof,
     off: role-specific override -> card model -> role file model -> Chat model.
     """
     settings = _load_settings(owner, key)
-    chat = str(settings.get("chat_model") or "").strip()
+    chat = _effective_chat_model(owner, key, settings)
     if str(explicit or "").strip():
         return str(explicit).strip()
     unified = settings.get("board_unified_model", True) is not False
@@ -9896,6 +10301,7 @@ async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
         a["profile_system"] = str(prof.get("system") or "")
         a["agent_rules"] = prof.get("permissions") or []
         a["memory"] = prof.get("memory") or {}
+        a["capabilities"] = prof.get("capabilities") or []
     try:
         a["max_identical"] = int(
             board_settings.get("max_identical_steps") or 6)
@@ -9968,8 +10374,8 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
     board_settings = assistant_board.get_settings(
         owner, str(card.get("chat_id") or ""))
     unified = settings.get("board_unified_model", True) is not False
-    model = str((settings.get("chat_model") if unified else
-                 (settings.get("planner_model") or settings.get("chat_model")))
+    _eff = _effective_chat_model(owner, key, settings)
+    model = str((_eff if unified else (settings.get("planner_model") or _eff))
                 or card.get("assignee_model") or "")
     available = []
     try:
@@ -10017,7 +10423,7 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
         size_threshold=int(board_settings.get("size_threshold") or 6000))
     subs = dec.validate_subtasks(subs, cfgobj)
     fallback_model = str(card.get("assignee_model") or
-                         settings.get("chat_model") or "")
+                         _effective_chat_model(owner, key, settings) or "")
     for item in subs:
         m = str(item.get("model") or "")
         ok = False
@@ -10163,6 +10569,7 @@ def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
     rev["profile_system"] = str(prof.get("system") or "")
     rev["agent_rules"] = prof.get("permissions") or []
     rev["memory"] = prof.get("memory") or {}
+    rev["capabilities"] = prof.get("capabilities") or []
     rev["max_rounds"] = 0  # unlimited; review agent applies soft nudges
     assistant_agents.spawn(
         rev, lambda ag, ctx=ctx: _run_review_agent(
@@ -10372,9 +10779,11 @@ def _convo_with_tools(msgs):
 
 
 def _turn_path(owner: str, chat_id: str) -> str:
-    return os.path.join(runtime_paths.data_dir(), "config", "assistant",
-                        "turns", _safe_part(owner),
-                        _safe_part(chat_id) + ".json")
+    base = os.path.normpath(os.path.join(runtime_paths.data_dir(), "config", "assistant", "turns"))
+    path = os.path.normpath(os.path.join(base, _safe_part(owner), _safe_part(chat_id) + ".json"))
+    if not path.startswith(base + os.sep):
+        raise ValueError("turn path outside the turns folder")
+    return path
 
 
 def _journal_turn(owner: str, chat_id: str, model: str, convo,
@@ -10445,6 +10854,22 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "headers": dict(fwd)}] + list(fallbacks or []))
         _ti = 0
         req_headers = dict(fwd)
+        # Thinking control: one ladder per (model, base) for this turn, so a
+        # rejected spelling is not retried on later tool rounds.
+        _tplans: dict = {}
+
+        def _tplan(settings_):
+            tid = (str(getattr(c, "model", "") or model) if _ti == 0
+                   else str(_targets[_ti].get("id") or model))
+            k = (tid, str(base))
+            if k not in _tplans:
+                _tplans[k] = thinking.Plan(
+                    str(model),
+                    thinking.level_for(settings_, tid,
+                                       getattr(c, "thinking", "")),
+                    _thinking_kind(base, provider_kind if _ti == 0 else ""),
+                    str(base))
+            return _tplans[k]
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -10508,6 +10933,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "user",
                                   "content": "[agent coordination]\n"
                                   + assistant_agents.format_messages(_bus_msgs)})
+                if _steer_key[1]:
+                    for _st in _steer_drain(_steer_key):
+                        convo.append({"role": "user", "content": _st["text"]})
+                        _alog("steer_injected chat=%s round=%d",
+                              _steer_key[1], rounds)
+                        await q.put(("event", {"user_injected": {
+                            "id": _st["id"], "text": _st["text"]}}))
                 latest_user = _latest_user_text(convo)
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
@@ -10535,8 +10967,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 _tsettings = _load_settings(_owner(request),
                                             _store_key(request))
                 payload = {"model": model, "messages": convo,
-                           "tools": round_tools, "tool_choice": "auto",
                            "stream": True}
+                if round_tools:
+                    payload["tools"] = round_tools
+                    payload["tool_choice"] = "auto"
                 _pcmode = _prompt_cache_mode(_tsettings)
                 if _pcmode != "off" and (provider_kind in ("", "local")
                                          or base == _gateway_url("")):
@@ -10550,6 +10984,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     payload["tools"] = _strict_tools(round_tools)
                 if int(getattr(c, "max_tokens", 0) or 0) > 0:
                     payload["max_tokens"] = int(c.max_tokens)
+                _tp = _tplan(_tsettings)
+                payload = _tp.apply(payload)
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
@@ -10609,6 +11045,17 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                     "message") or body[:500]
                             except Exception:
                                 detail = body[:500] or str(r.status_code)
+                            if (not emitted
+                                    and _tp.step_down(r.status_code, detail)):
+                                _alog("thinking_fallback model=%s level=%s "
+                                      "status=%s now=%s error=%s", model,
+                                      _tp.level, r.status_code,
+                                      _tp.describe(), str(detail)[:200],
+                                      level=logging.WARNING)
+                                await q.put(("event", {"thinking_info": {
+                                    "level": _tp.level, "model": str(model),
+                                    "status": _tp.describe()}}))
+                                continue
                             if (_is_quota_error(r.status_code, detail)
                                     and _ti + 1 < len(_targets) and not emitted):
                                 _prev = _targets[_ti]["id"]
@@ -10824,7 +11271,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                   rounds, len(_pending_todos))
                             final = ""
                             continue
-                        if ((_looks_like_premature_stop(final)
+                        if tools and ((_looks_like_premature_stop(final)
                              or (_did_tools and _short_unfinished(final)))
                                 and _auto_continues < 8):
                             # The model narrated the next step instead of doing
@@ -11052,10 +11499,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "failed" if final_status_msg else "done", final)
         await q.put(("done", (final, content_streamed, final_status_msg)))
 
+    _steer_key = (_owner(request), str(getattr(c, "chat_id", "") or ""))
+
+    async def _run_live(q):
+        if _steer_key[1]:
+            _steer_open(_steer_key)
+        try:
+            await _run(q)
+        finally:
+            if _steer_key[1]:
+                _steer_close(_steer_key)
+
     async def _stream():
         yield ": connected\n\n"
         q: asyncio.Queue = asyncio.Queue()
-        task = asyncio.create_task(_run(q))
+        task = asyncio.create_task(_run_live(q))
         # Closing the client connection (Stop) must also close the upstream
         # HTTP stream; Ollama has no cancel endpoint, so the TCP close is the
         # terminate signal that stops cloud generation.
@@ -11391,13 +11849,19 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
-                sid = await acp.new_session(cwd, mcp_servers=mcp)
+                _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+                sid = str(_new.get("sessionId") or "")
+                if not sid:
+                    raise assistant_acp.AcpError(
+                        "session/new returned no sessionId")
             except Exception:
                 await transport.close()
                 raise
             entry = {"definition": backend_id, "transport": transport,
                      "acp": acp, "session_id": sid, "cwd": cwd,
-                     "used": time.time()}
+                     "used": time.time(),
+                     "config_options": _new.get("configOptions") or [],
+                     "thinking_state": {}}
             _LOCAL_ACP[(owner, session_key)] = entry
             is_new = True
             if c.chat_id:
@@ -11415,12 +11879,26 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             pass
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    entry["config_options"] = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tmodel = "harness:" + backend_id + (
+            (":" + harness_model) if harness_model else "")
+        _tl = thinking.level_for(settings, _tmodel,
+                                 getattr(c, "thinking", ""))
+        _tstat = await thinking.acp_apply(
+            acp, sid, _tl, entry.get("config_options") or [],
+            entry.setdefault("thinking_state", {}))
+        _alog("backend_local_thinking backend=%s model=%s level=%s %s",
+              backend_id, harness_model or "-", _tl, _tstat)
+        if _tl != "default" and ("default" in _tstat
+                                 or "failed" in _tstat):
+            yield _sse({"thinking_info": {"level": _tl, "status": _tstat}})
         q: asyncio.Queue = asyncio.Queue()
         try:
             from farm_addons import tool_events as _tool_events
@@ -11841,6 +12319,13 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                         + "User: " + last_user)
                                        if new_session else last_user),
                               "harness_model": _hm,
+                              # Companions that know thinking control apply
+                              # it to the agent; older ones ignore the key.
+                              "thinking": thinking.level_for(
+                                  settings,
+                                  "harness:" + backend_id
+                                  + ((":" + _hm) if _hm else ""),
+                                  getattr(c, "thinking", "")),
                               "permission_mode": ("bypassPermissions"
                                                   if settings.get("bypass_permissions")
                                                   else "default")}}
@@ -12121,31 +12606,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     settings = _load_settings(owner, store_key)
     # Continue mode: when enabled, the ordered list overrides the default
     # chat model. Its first resolvable entry becomes the primary model and
-    # the remaining entries are the quota fallback chain.
+    # the remaining entries are the quota fallback chain. Only a handoff turn
+    # (_harness_handoff) sets continue_turn, which forbids delegation; the
+    # primary turn may spawn sub-agents like any other.
     try:
-        if (_setting_bool(settings.get("continue_mode"))
-                and not _CM_DISABLE.get()
-                and not getattr(c, "no_continue", False)):
-            c.continue_turn = True
-            _order = settings.get("continue_order")
-            if isinstance(_order, list):
-                _cloud_ok = False
-                try:
-                    _cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
-                except Exception:
-                    _cloud_ok = False
-                for _mid in _order:
-                    _mid = str(_mid or "").strip()
-                    if not _mid:
-                        continue
-                    if _mid.startswith("prov:") and not _provider_for_model(
-                            owner, store_key, _mid):
-                        continue
-                    if _mid.startswith("ollama:") and not _cloud_ok:
-                        continue
-                    c.model = _mid
-                    _alog("continue_primary model=%s", _mid)
-                    break
+        if not getattr(c, "no_continue", False):
+            _primary = _continue_primary(owner, store_key, settings)
+            if _primary:
+                c.model = _primary
+                _alog("continue_primary model=%s", _primary)
     except Exception:
         pass
     if (_setting_bool(settings.get("continue_mode"))
@@ -12206,9 +12675,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     elif c.decision_model not in _dec_allowed:
         c.decision_model = ""
     mcp_cmds = _mcp_prompt_commands(
-        ctx, c.mcp_servers if c.mcp_servers is not None else None)
+        ctx, (item_groups.expand("mcp", c.mcp_servers)
+              if c.mcp_servers is not None else None))
     prompt_cmds = _prompt_commands(
-        ctx, c.prompts if c.prompts is not None else None)
+        ctx, (item_groups.expand("prompts", c.prompts)
+              if c.prompts is not None else None))
     cmd = None
     if c.messages:
         last = c.messages[-1]
@@ -12258,12 +12729,22 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
 
     profile = _agent_profile(
         owner, store_key,
-        c.agent or str(settings.get("agent_profile") or "") or "build",
-        extra=(plugin_catalog.get("agents") or []) if companion_mode else [])
+        c.agent or str(settings.get("agent_profile") or "") or "developer",
+        extra=(plugin_catalog.get("agents") or []) if companion_mode else [],
+        include_team=True)
     if not profile:
-        profile = _agent_profile(owner, store_key, "build")
+        profile = _agent_profile(owner, store_key, "developer",
+                                 include_team=True)
     if profile and profile.get("model"):
         c.model = str(profile["model"])
+    _pmem = (profile or {}).get("memory") or {}
+    c.agent_memory = _pmem if str(_pmem.get("mode") or "") == "isolated" else {}
+    c.prompt_sections = (profile or {}).get("prompt_sections") or {}
+    c.agent_capabilities = (profile or {}).get("capabilities") or []
+    if not int(getattr(c, "max_tokens", 0) or 0):
+        _style_cap = _style_max_tokens((profile or {}).get("style"))
+        if _style_cap:
+            c.max_tokens = _style_cap
     provider = _provider_for_model(
         owner, store_key, c.model,
         extra=plugin_catalog.get("providers") or [])
@@ -12474,6 +12955,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     companion = (_terminal == "companion") and companion_harness.connected(owner)
     farm_native_ok = (_control_identity() and _terminal == "farm")
     ctx["farm_native"] = farm_native_ok
+    if _caps_disable_tools(getattr(c, "agent_capabilities", None)):
+        c.tools_enabled = False
     if getattr(c, "tools_enabled", True):
         tools, dispatch = _assistant_tool_specs(
             ctx, c, companion=companion, farm_native=farm_native_ok)
@@ -12506,6 +12989,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         "messages": _normalize_system_first(msgs),
         "stream": True,
     }
+    if int(getattr(c, "max_tokens", 0) or 0) > 0:
+        _plain_payload["max_tokens"] = int(c.max_tokens)
     _pcmode = _prompt_cache_mode(_settings)
     _pkind = (str(provider.get("kind") or "openai") if provider
               else ("ollama" if cloud else "local"))
@@ -12530,14 +13015,26 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                     read=(_cmt if _cmt > 0 else None),
                                     write=60.0, pool=60.0)
             _ti = 0
+            _tplans: dict = {}
             try:
                 while _ti < len(_plain_targets):
                     _t = _plain_targets[_ti]
                     _sent = False
+                    _tk = (str(_t["id"]), str(_t["base"]))
+                    if _tk not in _tplans:
+                        _tplans[_tk] = thinking.Plan(
+                            str(_t["model"]),
+                            thinking.level_for(_settings, str(_t["id"]),
+                                               getattr(c, "thinking", "")),
+                            _thinking_kind(_t["base"],
+                                           _pkind if _ti == 0 else ""),
+                            str(_t["base"]))
+                    _tp = _tplans[_tk]
                     async with httpx.AsyncClient(timeout=timeout) as client:
                         async with client.stream(
                                 "POST", _openai_chat_url(_t["base"]),
-                                json=dict(_plain_payload, model=_t["model"]),
+                                json=_tp.apply(dict(_plain_payload,
+                                                    model=_t["model"])),
                                 headers=_t["headers"]) as up:
                             if up.status_code != 200:
                                 body = (await up.aread()).decode()[:2000]
@@ -12546,6 +13043,18 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                         "error", {}).get("message", body)
                                 except Exception:
                                     detail = body or f"upstream {up.status_code}"
+                                if (not _sent and _tp.step_down(
+                                        up.status_code, str(detail))):
+                                    _alog("thinking_fallback model=%s "
+                                          "level=%s status=%s now=%s",
+                                          _t["model"], _tp.level,
+                                          up.status_code, _tp.describe(),
+                                          level=logging.WARNING)
+                                    await q.put(("event", {"thinking_info": {
+                                        "level": _tp.level,
+                                        "model": str(_t["id"]),
+                                        "status": _tp.describe()}}))
+                                    continue
                                 if (_is_quota_error(up.status_code, detail)
                                         and not _sent
                                         and _ti + 1 < len(_plain_targets)):
@@ -14088,6 +14597,56 @@ async def memory_clear(k: MemoryNameIn, request: Request):
     return {"ok": True, "deleted": deleted}
 
 
+@router.post("/api/assistant/memory/brain/wipe")
+async def memory_brain_wipe(request: Request):
+    from farm_addons import memory_brain
+    try:
+        res = await run_in_threadpool(memory_brain.wipe, _owner(request))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"brain wipe failed: {e}")
+    return res
+
+
+@router.post("/api/assistant/memory/qdrant/wipe")
+async def memory_qdrant_wipe(request: Request):
+    available, reason = _memory_state()
+    if not available:
+        raise HTTPException(503, f"memory is disabled: {reason}")
+    allow = access.request_qdrant_allow(request)
+    try:
+        names = qdrant.collections()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"could not list collections: {e}")
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    cleared = {}
+    for name in names:
+        try:
+            cleared[name] = await run_in_threadpool(_clear_points, name)
+        except Exception as e:  # noqa: BLE001
+            cleared[name] = f"error: {e}"
+    return {"ok": True, "collections": cleared}
+
+
+@router.post("/api/assistant/memory/obsidian/wipe")
+async def memory_obsidian_wipe(request: Request):
+    try:
+        rec = access.current_key_record() or {}
+        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
+    except Exception:  # noqa: BLE001
+        admin = False
+    if not admin:
+        raise HTTPException(403, "admin required to wipe the shared Obsidian vault")
+    from farm_addons import obsidian
+    try:
+        res = await run_in_threadpool(obsidian.wipe_notes)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"obsidian wipe failed: {e}")
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "obsidian wipe failed")
+    return res
+
+
 @router.post("/api/assistant/memory/delete")
 async def memory_delete(k: MemoryNameIn, request: Request):
     available, reason = _memory_state()
@@ -14293,7 +14852,8 @@ async def brain_status(request: Request):
     except Exception:  # noqa: BLE001
         extraction = {}
     extraction["model"] = str(settings.get("extract_model")
-                              or settings.get("chat_model") or "")
+                              or _effective_chat_model(
+                                  owner, _store_key(request), settings) or "")
     try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
@@ -14303,11 +14863,30 @@ async def brain_status(request: Request):
         admin = False
     base = ["private:" + owner, "org:" + owner]
     scopes = [s for s in base if _scope_allowed(s, allowed)]
+    try:
+        prof = _agent_profile(
+            owner, _store_key(request),
+            str(settings.get("agent_profile") or ""),
+            include_team=True) or {}
+        mp = prof.get("memory") or {}
+    except Exception:
+        prof, mp = {}, {}
     return {"memory": memory_brain.stats(owner),
             "budget": assistant_budget.usage(owner),
             "decisions": assistant_decisions.list_open(owner),
             "learning": assistant_learning.auto_scan(owner)[:20],
             "scopes": scopes,
+            "memory_profile": {
+                "id": str(prof.get("id") or ""),
+                "name": str(prof.get("name") or ""),
+                "style": str(prof.get("style") or ""),
+                "mode": str(mp.get("mode") or "shared"),
+                "collection": str(mp.get("collection") or ""),
+                "scope": str(mp.get("scope") or ""),
+                "read": list(mp.get("read") or []),
+                "write": list(mp.get("write") or []),
+                "obsidian_folder": str(mp.get("obsidian_folder") or ""),
+            },
             "collection": str(settings.get("collection") or ""),
             "embedding_model": str(settings.get("embedding_model") or ""),
             "retrieval": {"graph": bool(settings.get("memory_graph")),
@@ -14593,7 +15172,7 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
         raise HTTPException(400, "the companion workspace uses the desktop browser")
     if tgt == "sandbox":
         return await _sandbox_repo_files(_login_name(request), path)
-    if not _control_identity() and tgt != "farm":
+    if tgt == "farm" and not _control_identity():
         raise HTTPException(403, "farm workspace browsing requires farm-native admin")
     workspace_set = bool(ws and os.path.isdir(ws))
     if not workspace_set:
@@ -14767,7 +15346,7 @@ async def brain_extract(request: Request):
     from farm_addons import memory_extract
     owner = _owner(request)
     started = time.monotonic()
-    result = memory_extract.extract(owner, force=True)
+    result = await run_in_threadpool(memory_extract.extract, owner, force=True)
     memory_metrics.record_extract(
         owner, ok=not bool(result.get("error")),
         facts=int(result.get("facts") or 0),

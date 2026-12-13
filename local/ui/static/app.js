@@ -365,6 +365,9 @@ function setAccessKey(k) {
 }
 
 async function api(method, url, body, signal) {
+  // this service's paths only: the launch key below must never go to another origin
+  if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\"))
+    throw new Error(`api: not a Harness path: ${url}`);
   // no-store: Firefox heuristically caches API GETs. Agent/engine version
   // probes then stick on stale values (e.g. "Agent on latest" forever,
   // disabled button that appears to do nothing after a release).
@@ -377,7 +380,7 @@ async function api(method, url, body, signal) {
   if (signal) opts.signal = signal;
   let res;
   try {
-    res = await fetch(url, opts);
+    res = await fetch(location.origin + url, opts);
   } catch (e) {
     if (_isNetworkError(e)) _farmScheduleReconnect();
     throw e;
@@ -5282,7 +5285,9 @@ on("#flags-mode-text", "click", () => setFlagsMode("text"));
 function addFlagRow(key = "", value = "") {
   const row = document.createElement("div");
   row.className = "flag-row";
-  row.innerHTML = `<input class="flag-key" placeholder="ctx-size" value="${key}"><input class="flag-value" placeholder="200000" value="${value}"><button type="button" class="small danger">x</button>`;
+  row.innerHTML = `<input class="flag-key" placeholder="ctx-size"><input class="flag-value" placeholder="200000"><button type="button" class="small danger">x</button>`;
+  row.querySelector(".flag-key").value = key;
+  row.querySelector(".flag-value").value = value;
   row.querySelector("button").onclick = () => row.remove();
   $("#flags-container").appendChild(row);
 }

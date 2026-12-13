@@ -1514,3 +1514,24 @@ def test_style_max_tokens_caps_roleplay():
     assert assistant._style_max_tokens("roleplay") == 512
     assert assistant._style_max_tokens("writing") == 1024
     assert assistant._style_max_tokens("general") == 0
+
+
+def test_farm_browsing_needs_admin_even_with_a_saved_farm_target(monkeypatch, tmp_path):
+    import asyncio
+    from fastapi import HTTPException
+    monkeypatch.setattr(assistant, "_owner", lambda r: "u")
+    monkeypatch.setattr(assistant, "_store_key", lambda r: "")
+    monkeypatch.setattr(assistant, "_repo_workspace", lambda *a: str(tmp_path))
+    monkeypatch.setattr(assistant, "_terminal_target", lambda *a: "farm")
+    monkeypatch.setattr(assistant, "_control_identity", lambda: False)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(assistant.repo_files(object(), chat_id="c", path=""))
+    assert e.value.status_code == 403
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    out = asyncio.run(assistant.repo_files(object(), chat_id="c", path=""))
+    assert out["type"] == "dir"
+
+
+def test_turn_path_stays_in_the_turns_folder():
+    p = assistant._turn_path("../../etc", "../passwd")
+    assert "/config/assistant/turns/" in p.replace("\\", "/") and ".." not in p

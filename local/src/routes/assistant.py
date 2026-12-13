@@ -5597,6 +5597,12 @@ _TERMINAL_TOOL = {
                             "description": "Shell command to execute"},
                 "cwd": {"type": "string",
                         "description": "Optional working directory"},
+                "machine": {"type": "string",
+                            "description": ("Optional one-call backend override: "
+                                            "'sandbox', 'native' (this computer), "
+                                            "or a companion id/name. "
+                                            "Does not change the session's "
+                                            "selected machine.")},
                 "timeout_seconds": {
                     "type": "integer", "minimum": 1, "maximum": 600,
                     "description": ("Seconds to wait before reporting a "
@@ -8519,6 +8525,23 @@ async def _execute_tool_text(name, args, spec, user, session,
             return ov_err
         if ov_target:
             target, hid, label = ov_target, ov_hid, ov_label
+        if target == "companion" and not hid:
+            try:
+                hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
+            except Exception:
+                hid = ""
+        if target == "companion":
+            if not companion_harness.connected(owner, hid or None):
+                await companion_harness.wait_connected(owner, hid or None, 8.0)
+            if not companion_harness.connected(owner, hid or None):
+                # Never silently run on a different backend: the user selected
+                # this machine, and a surprise Open Terminal/farm execution is
+                # confusing. Report exactly which backend is unresolved.
+                who = label or _terminal_backend_label(owner, store_key)
+                return (f"[error] selected machine backend {who} is offline or "
+                        "not resolving. No command was run. Reconnect the "
+                        "companion, or use machine_select to choose another "
+                        "backend explicitly.")
         if target == "farm":
             if not _control_identity():
                 return "[error] selected backend is farm-native, but this key is not admin"
@@ -8526,24 +8549,13 @@ async def _execute_tool_text(name, args, spec, user, session,
                                           timeout)
             out = str(res.get("output") or "")
             code = res.get("exit_code")
-            head = f"[backend farm-native]\n"
+            head = f"[backend {label or 'farm-native'}]\n"
             if code is not None:
                 head += f"[exit {code}]\n"
             return (head + out)[:12000]
         if target == "companion":
-            if target == "companion" and not hid:
-                try:
-                    hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
-                except Exception:
-                    hid = ""
             if not companion_harness.connected(owner, hid or None):
-                await companion_harness.wait_connected(owner, hid or None, 8.0)
-            if not companion_harness.connected(owner, hid or None):
-                who = label or _terminal_backend_label(owner, store_key)
-                return (f"[error] selected machine backend {who} is offline or "
-                        "not resolving. No command was run. Reconnect the "
-                        "companion, or use machine_select to choose another "
-                        "backend explicitly.")
+                return "[error] selected companion is offline; use machine_select to switch"
             cwd = str(args.get("cwd")
                       or companion_harness.workspace(owner, hid or None) or "")
             res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
@@ -8552,6 +8564,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             if not res.get("executed"):
                 return (f"[error] {who}: "
                         f"{res.get('error') or 'companion did not run the command'}")
+            # Non-zero exit is a command result, not a harness failure:
+            # always surface the exit code and output.
             out = str(res.get("output") or "")
             code = res.get("exit_code")
             head = f"[backend {who}]\n"
@@ -8569,7 +8583,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         if owner:
             assistant_events.publish(owner, {"type": "artifacts",
                                              "action": "changed"})
-        return ("[backend sandbox]\n" + _terminal_text(out))[:12000]
+        return ("[backend " + (label or "sandbox") + "]\n"
+                + _terminal_text(out))[:12000]
     if kind == "code_index":
         if not owner:
             return "[error] code-index owner is unavailable"
@@ -10512,9 +10527,11 @@ def _convo_with_tools(msgs):
 
 
 def _turn_path(owner: str, chat_id: str) -> str:
-    return os.path.join(runtime_paths.data_dir(), "config", "assistant",
-                        "turns", _safe_part(owner),
-                        _safe_part(chat_id) + ".json")
+    base = os.path.normpath(os.path.join(runtime_paths.data_dir(), "config", "assistant", "turns"))
+    path = os.path.normpath(os.path.join(base, _safe_part(owner), _safe_part(chat_id) + ".json"))
+    if not path.startswith(base + os.sep):
+        raise ValueError("turn path outside the turns folder")
+    return path
 
 
 def _journal_turn(owner: str, chat_id: str, model: str, convo,
@@ -14820,7 +14837,7 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
         raise HTTPException(400, "the companion workspace uses the desktop browser")
     if tgt == "sandbox":
         return await _sandbox_repo_files(_login_name(request), path)
-    if not _control_identity() and tgt != "farm":
+    if tgt == "farm" and not _control_identity():
         raise HTTPException(403, "farm workspace browsing requires farm-native admin")
     workspace_set = bool(ws and os.path.isdir(ws))
     if not workspace_set:

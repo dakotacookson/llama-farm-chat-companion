@@ -43,7 +43,7 @@
     </div>
     <nav aria-label="sections">
       <div class="nav-sec">
-        <button data-tab="assistant" class="active" title="Harness — chat, vision, voice, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Harness</span></button>
+        <button data-tab="assistant" class="active" title="Harness — chat, vision, voice, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span id="asst-nav-label">Harness</span></button>
       </div>
       <div class="nav-sec" hidden>
         <button data-tab="addons-mcp" title="MCP servers: tools and integrations"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
@@ -588,7 +588,7 @@
               </div>
               <div class="row" id="addons-agent-capabilities" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="hw-chip active" data-capability="board"><span class="chip-name">Board</span></button>
-                <button type="button" class="hw-chip active" data-capability="kanban"><span class="chip-name">Kanban</span></button>
+                <button type="button" class="hw-chip" data-capability="kanban" title="Sub-agents only: board cards, dispatch and the run contract. Off unless this agent's file (capabilities: [kanban]), a group or this switch turns it on. The main chat always has them."><span class="chip-name">Kanban (sub-agent)</span></button>
                 <button type="button" class="hw-chip active" data-capability="automations"><span class="chip-name">Automations</span></button>
                 <button type="button" class="hw-chip active" data-capability="subagents"><span class="chip-name">Sub-agents</span></button>
                 <button type="button" class="hw-chip active" data-capability="memory"><span class="chip-name">Memory</span></button>
@@ -1125,6 +1125,7 @@
         </div>
         <span id="asst-machine-chip" class="asst-machine-chip" title="Current machine"><i class="fa-solid fa-laptop"></i><span>This computer</span></span>
         <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-resume" hidden title="Resume the interrupted turn"><i class="fa-solid fa-play"></i> Resume</button>
         <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
       </div>
@@ -1281,6 +1282,10 @@
                   </div>
                   <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Retry while offline</option></select></label>
                   <div class="row" style="gap:8px">
+                    <label>Deliver <select id="asst-auto-deliver"><option value="inbox">Inbox notification</option><option value="chat">Post into a chat</option><option value="ask">Ask me (question)</option></select></label>
+                    <label>Chat ID <input id="asst-auto-chatid" placeholder="current chat if empty"></label>
+                  </div>
+                  <div class="row" style="gap:8px">
                     <label>Max output tokens <input id="asst-auto-tokens" type="number" min="0" step="1024" value="0" title="0 = the model's default. This limits generated output, not the context window; the context window follows the model's real size."></label>
                   </div>
                   <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>
@@ -1299,8 +1304,11 @@
                 <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
                   <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
                   <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                  <button type="button" class="small" id="asst-code-index"><i class="fa-solid fa-database"></i> Index now</button>
+                  <label class="hw-chip" title="Reindex this git workspace shortly after edits"><input type="checkbox" id="asst-repo-auto"><span class="chip-name">auto-reindex</span></label>
                   <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
                 </div>
+                <div id="asst-index-status" class="hint" style="margin-top:6px"></div>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
                 <div class="hint" style="margin-top:6px">Status and Diff only work when the companion workspace is a Git repository. Browse works for any folder. These are desktop-workspace tools; the Open Terminal sandbox uses its own files and Artifacts.</div>
               </div>
@@ -1354,6 +1362,23 @@
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint asst-thinking-wrap asst-chat-model-wrap" title="Model for this chat. Default uses the Chat model from settings; Continue mode picks the model itself while it is on.">
+                <i class="fa-solid fa-microchip"></i>
+                <select id="asst-chat-model" aria-label="Model for this chat">
+                  <option value="">Default</option>
+                </select>
+              </label>
+              <label class="hint asst-thinking-wrap" title="Thinking for the selected model. Default sends nothing; a level the model rejects falls back to its own default.">
+                <i class="fa-solid fa-brain"></i>
+                <select id="asst-thinking" aria-label="Thinking level for the selected model">
+                  <option value="default">Model default</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                </select>
+              </label>
               <span class="hint" style="opacity:.65">Type / for commands</span>
               <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
                 <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
@@ -1534,9 +1559,13 @@
                     <label>Extraction model
                       <select id="asst-extract-model"><option value="">Same as chat</option></select>
                     </label>
+                    <label title="Asked which memory lane to search when the keyword router is unsure. Off: keyword routing only, no extra model load.">Memory routing model
+                      <select id="asst-memory-route-model"><option value="">Off (keyword routing)</option></select>
+                    </label>
                     <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
                       <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <label class="hw-chip" title="Embed brain records with the embedding model and blend meaning matches with the word search"><input type="checkbox" id="asst-memory-vectors" checked><span class="chip-name">vector recall</span></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                       <button type="button" class="small" id="asst-embed-download" hidden title="On-device embeddings for document memory (~23 MB)"><i class="fa-solid fa-download"></i> Download local embedding model</button>
@@ -1550,6 +1579,15 @@
                       <label class="check"><input type="checkbox" id="asst-auto-dream"> Auto-dream consolidation</label>
                       <label class="check"><input type="checkbox" id="lcm-enabled"> LCM enabled</label>
                       <span id="asst-extract-status" class="hint"></span>
+                    </div>
+                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <label>Dream model <select id="asst-dream-model"><option value="">Same as extraction/chat</option></select></label>
+                      <label>Every <input id="asst-dream-interval" type="number" min="1" max="168" step="1" style="width:80px"> h</label>
+                    </div>
+                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <button type="button" class="small" id="asst-dream-now"><i class="fa-solid fa-wand-magic-sparkles"></i> Dream now</button>
+                      <button type="button" class="small danger" id="asst-dream-reset"><i class="fa-solid fa-trash"></i> Reset dream memory</button>
+                      <span id="asst-dream-status" class="hint"></span>
                     </div>
                     <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
                   </div>
@@ -1567,6 +1605,36 @@
                   <h3>Generation</h3>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Thinking (all models)
+                    <select id="asst-thinking-level">
+                      <option value="default">Model default (send nothing)</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Used for every model without its own level (set per model with the brain picker under the message box, or /think). Local models get chat-template thinking flags, API models reasoning effort, Claude/Codex harnesses their own effort option. If a model rejects a level, the farm retries with the next spelling and finally the model's own default.</p>
+                  <label>Prompt caching
+                    <select id="asst-prompt-cache">
+                      <option value="auto">Auto (local + OpenAI)</option>
+                      <option value="on">Always where supported</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <label class="asst-tool" style="margin:6px 0">
+                    <input type="checkbox" id="asst-strict-tools">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Strict tool JSON (OpenAI)</span><span class="asst-tool-desc">Send schema-compatible tools with strict:true so arguments are valid JSON. Tools with optional parameters are left unchanged.</span></span>
+                  </label>
+                  <label>Parallel tool calls
+                    <select id="asst-parallel-tools">
+                      <option value="auto">Auto (cloud &amp; providers)</option>
+                      <option value="on">Always</option>
+                      <option value="off">Never (sequential)</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Independent read-only tool calls run together when the model supports it. Local models default to sequential because many only handle one call at a time.</p>
                   <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
                   <label class="asst-tool" style="margin:8px 0; border:1px solid var(--border-soft); border-radius:8px; padding:8px; background:var(--inset)">
                     <input type="checkbox" id="asst-code-mode">

@@ -195,6 +195,45 @@ def _terminal_target(owner: str, key: str = "") -> str:
     return t if t in ("sandbox", "farm", "companion") else "sandbox"
 
 
+def _native_shell(ctx: dict) -> str:
+    """'farm' or 'companion' when the chat's selected machine has its own
+    shell, else ''. Selecting such a machine is the user's choice of where
+    commands run, so it gives the chat run_terminal there even when the
+    Open Terminal sandbox toggle is off, and it must never start or use the
+    sandbox instead."""
+    t = str((ctx or {}).get("terminal_target") or "sandbox")
+    if t == "farm" and ((ctx or {}).get("farm_native")
+                        or (ctx or {}).get("farm_native_admin")):
+        return "farm"
+    if t == "companion" and (ctx or {}).get("desktop_agent_connected"):
+        return "companion"
+    return ""
+
+
+def _skill_run_note(slug: str, files: list, shell: str) -> str:
+    """Tell the model where a skill's scripts live and where they can run.
+    The store is on the farm host, so only the farm-native shell can run
+    them in place; any other backend does not have these files."""
+    if not any(str(f).startswith("scripts/") for f in files or []):
+        return ""
+    base = os.path.join(skills.store_dir(), slug)
+    if shell == "farm":
+        return ("\n\nRun this skill's scripts on the farm host with "
+                f"run_terminal from the skill folder: cwd={base} (paths in "
+                "the instructions such as scripts/x.sh are relative to it).")
+    where = {"companion": "the companion machine",
+             "sandbox": "the Open Terminal sandbox"}.get(shell, "")
+    if where:
+        return ("\n\nThis skill's scripts live on the farm host at " + base +
+                f"; {where} does not have them. To run them, call "
+                "machine_select with machine='farm' (admin only) and use "
+                "run_terminal there, or ask the user. Do not recreate the "
+                f"scripts on {where}.")
+    return ("\n\nThis skill's scripts live on the farm host at " + base +
+            ". This chat has no shell; ask the user to select the farm "
+            "machine to run them.")
+
+
 def _terminal_backend_label(owner: str, key: str = "") -> str:
     target = _terminal_target(owner, key)
     if target == "farm":
@@ -5690,8 +5729,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
-    if _on("terminal") and c.terminal_enabled and ctx.get("terminal_installed"):
-        target = str(ctx.get("terminal_target") or "sandbox")
+    if _on("terminal") and (_native_shell(ctx) or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
+        target = _native_shell(ctx) or "sandbox"
         shell = "bash"
         if target == "farm":
             osname = platform.system()
@@ -5719,6 +5759,18 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "giant heredocs. Prefer read-only inspection first and avoid "
             "destructive commands unless asked. Save files under artifacts/ only "
             "when the user wants to keep or download them.")
+        if target == "farm":
+            try:
+                sdir = skills.store_dir()
+            except Exception:
+                sdir = ""
+            if sdir:
+                parts.append(
+                    "Farm Skills store on this host: " + sdir + " (each skill is "
+                    "<slug>/SKILL.md plus optional scripts/). When the user names "
+                    "a skill, read its SKILL.md (or use the skill tool) and run "
+                    "its scripts here with run_terminal, cwd=" + sdir + "/<slug>. "
+                    "Never copy them to or run them on another backend.")
     if _on("desktop") and ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         parts.append(
@@ -7243,9 +7295,9 @@ def _terminal_timeout(args: dict) -> int:
 def _terminal_text(out: dict) -> str:
     r = out.get("result") if isinstance(out, dict) else out
     if isinstance(r, str):
-        return r[:12000]
+        return r[:_TOOL_RAW_CAP]
     if not isinstance(r, dict):
-        return str(r)[:12000]
+        return str(r)[:_TOOL_RAW_CAP]
     lines = []
     for item in (r.get("output") or []):
         if isinstance(item, str):
@@ -7259,7 +7311,7 @@ def _terminal_text(out: dict) -> str:
     if status in (408, 504):
         head += " [timeout]"
     tail = "\n[output truncated]" if r.get("truncated") else ""
-    return (head + "\n" + body + tail)[:12000]
+    return (head + "\n" + body + tail)[:_TOOL_RAW_CAP]
 
 
 _BOARD_VERDICT_TOOL = {
@@ -7565,6 +7617,14 @@ _PARALLEL_SAFE_TOOLS = {
     "mcp_get_prompt", "mcp_server_instructions",
 }
 _SPILL_AT = 8000
+# Safety ceiling for a tool's raw result. Big results are not cut to fit the
+# context here: _spill_show stores the whole text and shows the model its head
+# and tail plus an id for read_tool_output. (A 12 KB cut before the spill used
+# to throw the rest away, so the "full output" was never full.)
+_TOOL_RAW_CAP = 2_000_000
+# read_tool_output slices are returned as asked (never spilled again), so
+# bound one slice to keep the context sane.
+_SPILL_SLICE_MAX = 60000
 _SPILL_HEAD = 3000
 _SPILL_TAIL = 2000
 
@@ -7650,7 +7710,9 @@ def _spill_tool_output(owner, chat_id, name, text) -> dict:
 
 def _spill_show(owner, chat_id, name, text):
     text = str(text or "")
-    if len(text) <= _SPILL_AT:
+    # A read_tool_output slice is already bounded (_SPILL_SLICE_MAX):
+    # spilling it again would hide all but its head and tail.
+    if len(text) <= _SPILL_AT or name == "read_tool_output":
         return text, {}
     meta = _spill_tool_output(owner, chat_id, name, text)
     if not meta:
@@ -7677,7 +7739,7 @@ def _read_spill(owner, args) -> str:
         return "[error] tool output not found or expired"
     try:
         off = max(0, int(args.get("offset") or 0))
-        lim = max(1, min(200000, int(args.get("limit") or 20000)))
+        lim = max(1, min(_SPILL_SLICE_MAX, int(args.get("limit") or 20000)))
     except (TypeError, ValueError):
         off, lim = 0, 20000
     chunk = text[off:off + lim]
@@ -7826,8 +7888,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         dispatch["machine_list"] = {"kind": "machine", "op": "list"}
         tools.append(_MACHINE_SELECT_TOOL)
         dispatch["machine_select"] = {"kind": "machine", "op": "select"}
-    if _cap("terminal") and c.terminal_enabled and (
-            companion or farm_native or ctx.get("terminal_installed")):
+    if _cap("terminal") and (companion or farm_native or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
@@ -7836,9 +7898,21 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         ws = (ctx.get("desktop_agent_workspace") or
               (os.path.expanduser("~") if farm_native else "selected backend home"))
         fs_tools = [
-            ("read", "Read a UTF-8 or binary file from the selected backend.",
+            ("read", "Read a file from the selected backend, in chunks for "
+             "large files. Text: pass start_line/max_lines to stream a line "
+             "range (works on files of any size; lines come numbered); keep "
+             "calling with start_line=next_line until there is no next_line. "
+             "Bytes: offset/max_bytes, then offset=next_offset.",
              {"type": "object", "properties": {
-                 "path": {"type": "string", "description": "Workspace-relative path"}},
+                 "path": {"type": "string", "description": "Workspace-relative path"},
+                 "start_line": {"type": "integer", "minimum": 1,
+                                "description": "First line to return (1-based)"},
+                 "max_lines": {"type": "integer", "minimum": 1, "maximum": 2000,
+                               "description": "Lines to return (default 500)"},
+                 "offset": {"type": "integer", "minimum": 0,
+                            "description": "Byte offset to start at (default 0)"},
+                 "max_bytes": {"type": "integer", "minimum": 1, "maximum": 200000,
+                               "description": "Bytes to read (default and max 200000)"}},
               "required": ["path"]}),
             ("list_dir", "List files and directories on the selected backend.",
              {"type": "object", "properties": {
@@ -8019,7 +8093,12 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                     "slug": {"type": "string", "enum": slugs},
                     "path": {"type": "string"}},
                     "required": ["slug"]}}})
-            dispatch["skill"] = {"kind": "skill", "slugs": slugs}
+            dispatch["skill"] = {"kind": "skill", "slugs": slugs,
+                                 "shell": ("farm" if farm_native else
+                                           "companion" if companion else
+                                           "sandbox" if (c.terminal_enabled and
+                                                         ctx.get("terminal_installed"))
+                                           else "")}
     # Minimal MCP resources/prompts (tools are already exposed above).
     if _cap("mcp") and any(row.get("status") == "connected"
                           for row in (ctx.get("mcp") or [])):
@@ -8148,7 +8227,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string"},
             "offset": {"type": "integer", "minimum": 0},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 200000}},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 60000,
+                      "description": "Chars to return (default 20000)"}},
             "required": ["id"]}}})
     dispatch["read_tool_output"] = {"kind": "spill"}
     return tools, dispatch
@@ -8162,9 +8242,9 @@ def _mcp_result_text(result) -> str:
         content = result.get("content")
     if content is None:
         try:
-            return json.dumps(result, default=str)[:12000]
+            return json.dumps(result, default=str)[:_TOOL_RAW_CAP]
         except Exception:
-            return str(result)[:12000]
+            return str(result)[:_TOOL_RAW_CAP]
     parts = []
     for item in content:
         if isinstance(item, dict):
@@ -8178,7 +8258,7 @@ def _mcp_result_text(result) -> str:
                 parts.append(json.dumps(item, default=str))
             except Exception:
                 parts.append(str(item))
-    return "\n".join(parts)[:12000]
+    return "\n".join(parts)[:_TOOL_RAW_CAP]
 
 
 async def _desktop_zip_tree(owner: str, path: str) -> bytes:
@@ -8272,10 +8352,17 @@ async def _execute_dispatch_tool(name, args, spec, *, request, owner,
     if kind == "ask_user":
         return await _ask_user(args, user, q) if q is not None else (
             "[error] ask_user is unavailable here")
-    return await _execute_tool_text(
+    if kind == "spill":
+        return _read_spill(owner, args)
+    text = await _execute_tool_text(
         name, args, spec, user, session, "",
         owner=owner, companion=companion, permission_q=q,
         store_key=key, agent_rules=agent_rules, request=request)
+    # Harness agents calling farm tools over MCP get the same spill: whole
+    # output stored, head and tail shown, read_tool_output pages it.
+    if isinstance(text, str):
+        text, _ = _spill_show(owner, session, name, text)
+    return text
 
 
 async def _execute_tool_text(name, args, spec, user, session,
@@ -8308,7 +8395,7 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             rows = _search_sessions(owner, store_key, str(args.get("q") or ""),
                                     int(args.get("limit") or 20))
-            return json.dumps({"results": rows}, indent=2)[:20000]
+            return json.dumps({"results": rows}, indent=2)[:_TOOL_RAW_CAP]
         except Exception as e:
             return f"[error] session search failed: {e}"
     if kind == "skill_curate":
@@ -8324,7 +8411,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     data["proposals"] = [p for p in data.get("proposals", [])
                                          if all(x in allow for x in p.get("slugs", []))]
                     data["count"] = len(data["proposals"])
-            return json.dumps(data, indent=2)[:20000]
+            return json.dumps(data, indent=2)[:_TOOL_RAW_CAP]
         except Exception as e:
             return f"[error] skill curation failed: {e}"
     if kind == "skill_write":
@@ -8529,7 +8616,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         return (f"Skill {slug} ({meta.get('name') or slug}):\n"
                 + (body or info["content"])[:120000]
                 + ("\n\nSupporting files: " + ", ".join(files[:40])
-                   if files else ""))
+                   if files else "")
+                + _skill_run_note(slug, files, str(spec.get("shell") or "")))
     if kind == "mcp_info":
         data = spec.get("instructions") or {}
         ns = str(args.get("server") or "").strip()
@@ -8540,7 +8628,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             if not text:
                 return f"MCP server {ns} has no additional instructions."
             return f"MCP server {ns} instructions:\n{text}"
-        return json.dumps(data, indent=2)[:12000]
+        return json.dumps(data, indent=2)[:_TOOL_RAW_CAP]
     if kind == "mcp_resource":
         ns = str(args.get("server") or "")
         if ns not in (spec.get("servers") or []):
@@ -8551,12 +8639,12 @@ async def _execute_tool_text(name, args, spec, user, session,
         if spec.get("op") == "list":
             return json.dumps([getattr(x, "__dict__", str(x))
                                for x in (conn.resources or [])],
-                              default=str)[:12000]
+                              default=str)[:_TOOL_RAW_CAP]
         uri = str(args.get("uri") or "")
         if not uri:
             return "[error] uri is required"
         res = await mcp_manager.read_resource(conn.id, uri)
-        return json.dumps(res, default=str)[:12000]
+        return json.dumps(res, default=str)[:_TOOL_RAW_CAP]
     if kind == "mcp_prompt":
         ns = str(args.get("server") or "")
         if ns not in (spec.get("servers") or []):
@@ -8567,13 +8655,13 @@ async def _execute_tool_text(name, args, spec, user, session,
         if spec.get("op") == "list":
             return json.dumps([getattr(x, "__dict__", str(x))
                                for x in (conn.prompts or [])],
-                              default=str)[:12000]
+                              default=str)[:_TOOL_RAW_CAP]
         name = str(args.get("name") or "")
         if not name:
             return "[error] prompt name is required"
         res = await mcp_manager.get_prompt(conn.id, name,
                                            args.get("arguments") or {})
-        return json.dumps(res, default=str)[:12000]
+        return json.dumps(res, default=str)[:_TOOL_RAW_CAP]
     if kind == "plugin":
         if not owner or not companion_harness.workspace(owner):
             return "[error] desktop plugin host is not available"
@@ -8587,11 +8675,11 @@ async def _execute_tool_text(name, args, spec, user, session,
         if isinstance(data, dict) and data.get("error"):
             return "[error] " + str(data.get("error"))
         if isinstance(data, dict) and "content" in data:
-            return str(data.get("content"))[:12000]
+            return str(data.get("content"))[:_TOOL_RAW_CAP]
         try:
-            return json.dumps(data, ensure_ascii=False)[:12000]
+            return json.dumps(data, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception:
-            return str(data)[:12000]
+            return str(data)[:_TOOL_RAW_CAP]
     if kind == "machine":
         import json as _json
         try:
@@ -8615,7 +8703,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     })
                 return _json.dumps({"terminal_target": _terminal_target(owner, store_key),
                                     "selected": companion_harness.selected(owner) or "none",
-                                    "machines": rows}, indent=2)[:12000]
+                                    "machines": rows}, indent=2)[:_TOOL_RAW_CAP]
             want = str(args.get("machine") or "").strip()
             if not want:
                 return "[error] machine is required"
@@ -8713,7 +8801,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             data = await fs_call(
                 spec.get("op") or name, fs_args, target=target, owner=owner,
                 hid=hid, user=user, session=session)
-            return json.dumps(data, ensure_ascii=False)[:12000]
+            return json.dumps(data, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
             return f"[error] {target} file {spec.get('op') or name} failed: {e}"
     if kind == "terminal":
@@ -8761,7 +8849,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             head = f"[backend {label or 'farm-native'}]\n"
             if code is not None:
                 head += f"[exit {code}]\n"
-            return (head + out)[:12000]
+            return (head + out)[:_TOOL_RAW_CAP]
         if target == "companion":
             if not companion_harness.connected(owner, hid or None):
                 return "[error] selected companion is offline; use machine_select to switch"
@@ -8783,7 +8871,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             if owner:
                 assistant_events.publish(owner, {"type": "artifacts",
                                                  "action": "changed"})
-            return (head + out)[:12000]
+            return (head + out)[:_TOOL_RAW_CAP]
         if terminal_err:
             return f"[error] terminal unavailable: {terminal_err}"
         out = await run_in_threadpool(
@@ -8793,7 +8881,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             assistant_events.publish(owner, {"type": "artifacts",
                                              "action": "changed"})
         return ("[backend " + (label or "sandbox") + "]\n"
-                + _terminal_text(out))[:12000]
+                + _terminal_text(out))[:_TOOL_RAW_CAP]
     if kind == "code_index":
         if not owner:
             return "[error] code-index owner is unavailable"
@@ -8805,7 +8893,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             res = await memory_code.index_codebase(
                 owner, workspace, str(args.get("collection") or ""),
                 str(spec.get("model") or ""), api_key=_req_key(request))
-            return json.dumps(res, ensure_ascii=False)[:12000]
+            return json.dumps(res, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
             return f"[error] code index failed: {e}"
     if kind == "note_save":
@@ -8968,7 +9056,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     str(spec.get("tool") or ""), args)
                 if isinstance(out, list):
                     return "".join(str(getattr(x, "text", "") or "")
-                                   for x in out)[:12000]
+                                   for x in out)[:_TOOL_RAW_CAP]
                 return _mcp_result_text(out)
             out = await mcp_manager.call_tool(
                 spec["server_id"], spec["tool"], args)
@@ -9311,9 +9399,14 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
             "editing. Post progress/blocked/done. Propose contract changes as "
             "`proposal`; only the orchestrator applies them. Do not edit files "
             "outside your agreed scope.")
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    _agent_shell = ("farm" if ctx.get("farm_native") else
+                    "companion" if _native_shell(ctx) == "companion" else "")
+    if _agent_shell or (c.terminal_enabled and ctx.get("terminal_installed")):
+        where = {"farm": "the farm host (native shell, the farm service user)",
+                 "companion": "the user's companion machine (native shell)"}.get(
+                     _agent_shell, "the user's Open Terminal sandbox")
         parts.append(
-            "You have run_terminal in the user's sandbox. Use it for real "
+            "You have run_terminal on " + where + ". Use it for real "
             "execution and install missing tools if needed. Keep tool-call "
             "arguments small: avoid huge multi-line heredocs (their quotes "
             "can break JSON); write files in short chunks or with a compact "
@@ -9591,7 +9684,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     convo = [{"role": "system", "content": system},
              {"role": "user", "content": agent.get("task") or ""}]
     terminal_err = ""
-    if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
+    if ((not companion) and not ctx.get("farm_native")
+            and c.terminal_enabled and ctx.get("terminal_installed")):
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     _cfg_rounds, _cfg_same = _loop_limits(agent.get("owner") or "",
@@ -9847,12 +9941,19 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                         agent.get("owner") or "", args, user)
                 elif spec.get("kind") == "board_verdict":
                     text_out = _handle_board_verdict(agent, args)
+                elif spec.get("kind") == "spill":
+                    text_out = _read_spill(agent.get("owner") or "", args)
                 else:
                     text_out = await _execute_tool_text(
                         name, args, spec, user, session, terminal_err,
                         owner=agent.get("owner") or "", companion=companion,
                         store_key=agent.get("store_key") or "",
                         agent_rules=agent.get("agent_rules") or [])
+                # Big results are stored whole; the sub-agent sees head and
+                # tail plus an id for read_tool_output (as the main chat does).
+                text_out, _ = _spill_show(
+                    agent.get("owner") or "",
+                    str(agent.get("parent_chat") or ""), name, text_out)
                 assistant_agents.add_step(aid, "tool_result", name, text_out)
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
@@ -10891,7 +10992,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         content_streamed = False
         terminal_err = ""
         ask_used = False
-        if terminal_enabled and not companion:
+        if (terminal_enabled and not companion
+                and not (ctx or {}).get("farm_native")):
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)

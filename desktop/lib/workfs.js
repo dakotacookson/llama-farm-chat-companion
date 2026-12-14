@@ -53,20 +53,93 @@ function listDir(root, rel = "", limit = 500) {
   return { entries: rows, truncated: rows.length >= limit };
 }
 
-function readFile(root, rel, maxBytes = MAX_READ) {
+const MAX_LINES = 2000;
+const MAX_LINE_CHARS = 4000;
+
+// Stream a 1-based line range in 64 KB chunks: never loads the whole file, so
+// agents can walk files of any size. Returns nextLine while lines remain.
+function readLines(file, st, startLine, maxLines, maxBytes) {
+  const start = Math.max(1, Number(startLine) || 1);
+  const count = Math.max(1, Math.min(Number(maxLines) || 500, MAX_LINES));
+  const budget = Math.max(1, Math.min(Number(maxBytes) || MAX_READ, MAX_READ));
+  const fd = fs.openSync(file, "r");
+  try {
+    const head = Buffer.alloc(Math.min(8192, st.size));
+    fs.readSync(fd, head, 0, head.length, 0);
+    if (head.includes(0)) throw new Error("binary file: use read with offset/max_bytes");
+    const out = [];
+    const CAP = MAX_LINE_CHARS * 4; // bytes kept of one line (rest counted)
+    let lineNo = 0, used = 0, more = false, last = start - 1, pos = 0;
+    let carry = [], carryKept = 0, carryLen = 0;
+    const take = (buf, trueLen) => {
+      lineNo += 1;
+      if (lineNo < start) return true;
+      if (out.length >= count || used >= budget) { more = true; return false; }
+      let text = buf.toString("utf-8").replace(/\r$/, "");
+      if (trueLen > CAP || text.length > MAX_LINE_CHARS) {
+        text = text.slice(0, MAX_LINE_CHARS) + ` …[line cut, ${trueLen} bytes]`;
+      }
+      out.push(`${lineNo}\t${text}`);
+      used += text.length + 1;
+      last = lineNo;
+      return true;
+    };
+    const keep = (seg) => {
+      carryLen += seg.length;
+      if (carryKept < CAP && seg.length) {
+        const part = seg.subarray(0, CAP - carryKept);
+        carry.push(Buffer.from(part));
+        carryKept += part.length;
+      }
+    };
+    const chunk = Buffer.alloc(65536);
+    let going = true;
+    while (going) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      const data = chunk.subarray(0, n);
+      let from = 0, i;
+      while ((i = data.indexOf(10, from)) >= 0) {
+        keep(data.subarray(from, i));
+        const ok = take(Buffer.concat(carry), carryLen);
+        carry = []; carryKept = 0; carryLen = 0;
+        from = i + 1;
+        if (!ok) { going = false; break; }
+      }
+      if (going) keep(data.subarray(from));
+    }
+    if (going && carryLen) take(Buffer.concat(carry), carryLen);
+    const res = { start_line: start, end_line: last, content: out.join("\n"),
+      truncated: more };
+    if (more) res.next_line = last + 1;
+    return res;
+  } finally { fs.closeSync(fd); }
+}
+
+function readFile(root, rel, maxBytes = MAX_READ, opts = {}) {
   const file = safePath(root, rel);
   const st = fs.statSync(file);
   if (!st.isFile()) throw new Error("not a file");
-  const take = Math.min(st.size, maxBytes);
+  if (opts && (opts.startLine || opts.maxLines)) {
+    return { path: relOf(root, file), size: st.size,
+      ...readLines(file, st, opts.startLine, opts.maxLines, maxBytes) };
+  }
+  const offset = Math.max(0, Math.min(Number(opts && opts.offset) || 0, st.size));
+  const take = Math.max(0, Math.min(st.size - offset,
+    Math.min(Number(maxBytes) || MAX_READ, MAX_READ)));
   const buf = Buffer.alloc(take);
   const fd = fs.openSync(file, "r");
-  try { fs.readSync(fd, buf, 0, take, 0); } finally { fs.closeSync(fd); }
+  try { fs.readSync(fd, buf, 0, take, offset); } finally { fs.closeSync(fd); }
   const binary = buf.includes(0);
-  return {
-    path: relOf(root, file), size: st.size, truncated: st.size > take,
+  const end = offset + take;
+  const res = {
+    path: relOf(root, file), size: st.size, offset, truncated: st.size > end,
     encoding: binary ? "base64" : "utf-8",
     content: buf.toString(binary ? "base64" : "utf-8"),
   };
+  if (st.size > end) res.next_offset = end;
+  return res;
 }
 
 function globToRegex(pattern) {

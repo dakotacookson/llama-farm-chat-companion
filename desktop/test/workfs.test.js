@@ -77,3 +77,33 @@ test("code outline/symbols/references", () => {
   const refs = w.codeReferences(d, "build").matches;
   assert.ok(refs.some(m => m.path === "src/b.py" && m.line === 4));
 });
+
+test("readFile streams line ranges and byte offsets for big files", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "workfs-lines-"));
+  let body = "";
+  for (let i = 1; i <= 2500; i++) body += `line ${i}\n`;
+  fs.writeFileSync(path.join(d, "big.log"), body);
+  const seen = [];
+  let start = 1;
+  for (;;) {
+    const r = w.readFile(d, "big.log", undefined, { startLine: start, maxLines: 1000 });
+    seen.push(...r.content.split("\n"));
+    if (!r.next_line) break;
+    start = r.next_line;
+  }
+  assert.equal(seen.length, 2500);
+  assert.equal(seen[0], "1\tline 1");
+  assert.equal(seen[2499], "2500\tline 2500");
+  fs.writeFileSync(path.join(d, "min.json"), "x".repeat(50000) + "\nok\n");
+  const m = w.readFile(d, "min.json", undefined, { startLine: 1 });
+  const [first, second] = m.content.split("\n");
+  assert.match(first, /line cut, 50000 bytes/);
+  assert.equal(second, "2\tok");
+  fs.writeFileSync(path.join(d, "b.txt"), "abcdefghij");
+  const b1 = w.readFile(d, "b.txt", 4);
+  assert.equal(b1.content, "abcd");
+  assert.equal(b1.next_offset, 4);
+  const b2 = w.readFile(d, "b.txt", undefined, { offset: 8 });
+  assert.equal(b2.content, "ij");
+  assert.equal(b2.next_offset, undefined);
+});

@@ -545,7 +545,9 @@ async function runFsJob(job) {
   const withSnap = (data) => Object.assign({}, data || {}, snapshot ? { snapshot } : {});
   let result;
   switch (op) {
-    case 'read': result = workfs.readFile(root, a.path, a.max_bytes); break;
+    case 'read': result = workfs.readFile(root, a.path, a.max_bytes, {
+      offset: a.offset, startLine: a.start_line, maxLines: a.max_lines,
+    }); break;
     case 'list_dir': result = workfs.listDir(root, a.path || '', a.limit); break;
     case 'glob': result = workfs.globFiles(root, a.pattern, a.limit); break;
     case 'grep': result = workfs.grepFiles(root, a.pattern, a); break;

@@ -112,6 +112,6 @@
     "url": "https://github.com/dakotacookson/llama-farm-chat-companion.git"
   },
   "dependencies": {
-    "ws": "^8.23.2"
+    "ws": "^8.23.3"
   }
 }

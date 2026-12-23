@@ -299,6 +299,12 @@ default Electron icon or the old chat-bubble SVG.
   `CompanionUtil.ssoBrowserUrl` on Android). After sign-in the farm turns the
   browser session into a one-time pairing link (`/companion/pair?code=…`), and
   the app asks the user to confirm it as for any pairing link.
-- Farm side: `routes/assistant.py` `companion_sso_done`. Keep the start path,
-  `next` value and pairing link shape in sync with it.
+- The apps open the farm with `?companion=1&sso=browser` (`companionFarmUrl`,
+  `CompanionUtil.companionUrl`); `sso=browser` tells the farm login page to
+  show the SSO buttons (older apps get a "sign in in your browser, then pair"
+  hint instead, because they would send the provider page out without the
+  farm's state cookie).
+- Farm side: `routes/assistant.py` `companion_sso_done` and the login page's
+  `_loginRenderSso`. Keep the start path, `next` value, `sso=browser` flag and
+  pairing link shape in sync with it.
 - Local mode has no sign-in of any kind; never port this there.

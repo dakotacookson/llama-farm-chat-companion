@@ -26,7 +26,9 @@ function originOf(url) {
 function companionFarmUrl(base) {
   const b = normalizeUrl(base);
   if (!b) return '';
-  return b + '/?companion=1';
+  // sso=browser: this app opens SSO in the browser and pairs back (see
+  // ssoBrowserUrl), so the farm shows its SSO buttons instead of a hint.
+  return b + '/?companion=1&sso=browser';
 }
 
 function sessionCookieFrom(res) {

@@ -33,9 +33,9 @@ test('sessionCookieFrom returns null when absent', () => {
 });
 
 test('companionFarmUrl adds the companion boot flag', () => {
-  assert.equal(companionFarmUrl('https://farm.example.com'), 'https://farm.example.com/?companion=1');
-  assert.equal(companionFarmUrl('https://farm.example.com/base/'), 'https://farm.example.com/base/?companion=1');
-  assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1');
+  assert.equal(companionFarmUrl('https://farm.example.com'), 'https://farm.example.com/?companion=1&sso=browser');
+  assert.equal(companionFarmUrl('https://farm.example.com/base/'), 'https://farm.example.com/base/?companion=1&sso=browser');
+  assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1&sso=browser');
   assert.equal(companionFarmUrl(''), '');
 });
 

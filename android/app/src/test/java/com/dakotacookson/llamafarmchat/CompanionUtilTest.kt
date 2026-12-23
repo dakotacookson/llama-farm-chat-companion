@@ -56,11 +56,11 @@ class CompanionUtilTest {
     }
 
     @Test fun companionUrlStartsOnHarness() {
-        assertEquals("https://farm.example.com/?companion=1",
+        assertEquals("https://farm.example.com/?companion=1&sso=browser",
             CompanionUtil.companionUrl("https://farm.example.com"))
-        assertEquals("https://farm.example.com/base/?companion=1",
+        assertEquals("https://farm.example.com/base/?companion=1&sso=browser",
             CompanionUtil.companionUrl("https://farm.example.com/base/"))
-        assertEquals("http://localhost:8199/?companion=1",
+        assertEquals("http://localhost:8199/?companion=1&sso=browser",
             CompanionUtil.companionUrl("http://localhost:8199"))
     }
 

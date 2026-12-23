@@ -60,7 +60,7 @@ object CompanionUtil {
     /** Farm URL with the companion boot flag so it starts on the Harness. */
     fun companionUrl(serverUrl: String): String {
         val base = normalizeUrl(serverUrl).trimEnd('/')
-        return if (base.isEmpty()) "" else "$base/?companion=1"
+        return if (base.isEmpty()) "" else "$base/?companion=1&sso=browser"
     }
 
     /** scheme://host[:port] of a normalized URL, or "" when invalid. */

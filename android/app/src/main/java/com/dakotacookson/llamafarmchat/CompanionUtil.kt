@@ -84,6 +84,31 @@ object CompanionUtil {
         return if (c.isNotEmpty() && originOf(c) == originOf(confirmed)) c else confirmed
     }
 
+    private val ssoStart = Regex("^/api/auth/sso/[a-z0-9][a-z0-9-]{0,31}/start$")
+
+    /**
+     * Single sign-on cannot finish inside the WebView (providers refuse
+     * embedded views; other sites open in the browser, so the sign-in cookie
+     * lands there). A farm "Sign in with ..." link opens in the browser with
+     * next=/companion/sso-done instead: after sign-in the farm hands the key
+     * back through a one-time pairing link the app asks to confirm. Returns
+     * that browser URL, or "" when [url] is not the farm's SSO start link.
+     */
+    fun ssoBrowserUrl(base: String, url: String): String {
+        val origin = originOf(base)
+        if (origin.isEmpty()) return ""
+        return try {
+            val u = URI(url).normalize()
+            val scheme = u.scheme?.lowercase(Locale.ROOT) ?: return ""
+            val host = u.host?.lowercase(Locale.ROOT) ?: return ""
+            val port = if (u.port > 0) ":${u.port}" else ""
+            if ("$scheme://$host$port" != origin) return ""
+            val path = u.rawPath ?: return ""
+            if (!ssoStart.matches(path)) return ""
+            "$origin$path?next=%2Fcompanion%2Fsso-done"
+        } catch (_: Exception) { "" }
+    }
+
     fun isLoopbackHost(host: String): Boolean {
         val h = host.trim('[', ']').lowercase(Locale.ROOT)
         return h == "localhost" || h == "127.0.0.1" || h == "::1"

@@ -268,6 +268,13 @@ HTTPS URL, one-time pairing code, and TLS fingerprint. The companion exchanges
 the code, stores the returned key, pins the certificate, and opens the paired
 farm. If the app is not installed, the pairing page offers the download.
 
+### Single sign-on
+
+If the farm has single sign-on, its **Sign in with …** button opens in your
+web browser (sign-in providers do not allow sign-in inside apps). After you
+sign in, the browser offers to open the companion with a one-time pairing
+link; confirm it and the app signs in as you. Local mode has no sign-in.
+
 ## Connect
 
 1. Make sure the farm is reachable on the LAN/VPN, for example Tailscale

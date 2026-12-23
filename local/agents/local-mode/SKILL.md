@@ -33,7 +33,11 @@ The local GUI and local TUI are meant to run with no internet and no farm.
 **Do not add online features to local mode.** That means no:
 
 - farm sign-in, pairing, sync, or "connect this to my farm" in local mode
-  (switching to farm mode is the only bridge, and it restarts the app);
+  (switching to farm mode is the only bridge, and it restarts the app).
+  The pairing, SSO and TLS routes copied from the farm stay in the code only
+  so farm ports apply cleanly; `standalone.py` removes them at runtime. Farm
+  sign-in features such as the companion SSO hand-off
+  (`/companion/sso-done`) are never ported here;
 - SSO, accounts, telemetry, cloud storage, remote fleets/machines, peers,
   LAN/VPN/Tailscale URLs, or anything that listens beyond 127.0.0.1;
 - features that only work online. Things that *need* the internet once, like

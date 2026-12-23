@@ -289,3 +289,22 @@ default Electron icon or the old chat-bubble SVG.
   verified normally (not pinned); a self-signed farm cert is pinned only after
   the user confirms its fingerprint (desktop `confirmFirstCertificate`,
   Android `confirmFingerprint`).
+
+## 2026-12-23 single sign-on in farm mode
+
+- SSO cannot finish inside the app: providers refuse embedded views, and the
+  app sends other sites to the system browser. A farm "Sign in with …" link
+  (`/api/auth/sso/<id>/start`) is opened in the browser instead with
+  `next=/companion/sso-done` (`ssoBrowserUrl` in `desktop/lib/util.js`,
+  `CompanionUtil.ssoBrowserUrl` on Android). After sign-in the farm turns the
+  browser session into a one-time pairing link (`/companion/pair?code=…`), and
+  the app asks the user to confirm it as for any pairing link.
+- The apps open the farm with `?companion=1&sso=browser` (`companionFarmUrl`,
+  `CompanionUtil.companionUrl`); `sso=browser` tells the farm login page to
+  show the SSO buttons (older apps get a "sign in in your browser, then pair"
+  hint instead, because they would send the provider page out without the
+  farm's state cookie).
+- Farm side: `routes/assistant.py` `companion_sso_done` and the login page's
+  `_loginRenderSso`. Keep the start path, `next` value, `sso=browser` flag and
+  pairing link shape in sync with it.
+- Local mode has no sign-in of any kind; never port this there.

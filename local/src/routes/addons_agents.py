@@ -1,6 +1,6 @@
 """Farm Addons: private custom agents (/api/addons/agents/*). No catalog."""
 import json
-import os
+import logging
 import re
 
 import pydantic
@@ -10,6 +10,7 @@ import access
 import assistant_team
 from farm_addons import agents, agent_groups, plain_http
 from routes import agents_host
+from safe_paths import under
 
 router = APIRouter()
 
@@ -290,7 +291,7 @@ async def get_agent(slug: str, r: Request):
         if not actor["admin"]:
             raise HTTPException(404, "not found")
         text = ""
-        path = os.path.join(str(agents._builtin_dir()), slug + ".md")
+        path = under(str(agents._builtin_dir()), slug + ".md")
         try:
             text = open(path, encoding="utf-8").read()
         except OSError:
@@ -322,7 +323,7 @@ async def get_agent(slug: str, r: Request):
     if not rec:
         raise HTTPException(404, "not found")
     try:
-        text = open(os.path.join(agents.store_dir(), slug + ".md"),
+        text = open(under(agents.store_dir(), slug + ".md"),
                     encoding="utf-8").read()
     except OSError:
         raise HTTPException(404, "not found")
@@ -371,8 +372,9 @@ async def agent_access(slug: str, r: Request):
         specs, _ = A._assistant_tool_specs(ctx, c, allow_agents=False,
                                            for_subagent=True)
         actual = sorted({t["function"]["name"] for t in specs})
-    except Exception as e:  # noqa: BLE001
-        actual = [f"probe failed: {e}"]
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("agent tool probe failed: %s", slug)
+        actual = ["probe failed (see server log)"]
     return {"slug": slug, "capabilities": caps, "actual_tools": actual,
             "tools": [{"capability": cap,
                        "enabled": caps.get(cap, True) is not False,

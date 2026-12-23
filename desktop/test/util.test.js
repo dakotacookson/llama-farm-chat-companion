@@ -33,9 +33,9 @@ test('sessionCookieFrom returns null when absent', () => {
 });
 
 test('companionFarmUrl adds the companion boot flag', () => {
-  assert.equal(companionFarmUrl('https://farm.example.com'), 'https://farm.example.com/?companion=1');
-  assert.equal(companionFarmUrl('https://farm.example.com/base/'), 'https://farm.example.com/base/?companion=1');
-  assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1');
+  assert.equal(companionFarmUrl('https://farm.example.com'), 'https://farm.example.com/?companion=1&sso=browser');
+  assert.equal(companionFarmUrl('https://farm.example.com/base/'), 'https://farm.example.com/base/?companion=1&sso=browser');
+  assert.equal(companionFarmUrl('http://localhost:8199'), 'http://localhost:8199/?companion=1&sso=browser');
   assert.equal(companionFarmUrl(''), '');
 });
 
@@ -59,4 +59,19 @@ test('sameOriginUrl refuses a pair exchange that moves to another origin', () =>
   assert.equal(sameOriginUrl(base, 'https://evil.example:8199'), base);
   assert.equal(sameOriginUrl(base, 'http://farm.lan:8199'), base);
   assert.equal(sameOriginUrl(base, undefined), base);
+});
+
+test('ssoBrowserUrl sends the farm SSO start link to the browser with the hand-off page', () => {
+  const { ssoBrowserUrl } = require('../lib/util');
+  const base = 'https://farm.example:8199';
+  assert.equal(
+    ssoBrowserUrl(base, 'https://farm.example:8199/api/auth/sso/google/start?next=%2F'),
+    'https://farm.example:8199/api/auth/sso/google/start?next=%2Fcompanion%2Fsso-done');
+  // other farm pages, other sites and look-alike paths are left alone
+  assert.equal(ssoBrowserUrl(base, 'https://farm.example:8199/api/auth/sso/google/callback'), '');
+  assert.equal(ssoBrowserUrl(base, 'https://farm.example:8199/'), '');
+  assert.equal(ssoBrowserUrl(base, 'https://evil.example/api/auth/sso/google/start'), '');
+  assert.equal(ssoBrowserUrl(base, 'https://farm.example:8199/api/auth/sso/../x/start'), '');
+  assert.equal(ssoBrowserUrl('', 'https://farm.example:8199/api/auth/sso/google/start'), '');
+  assert.equal(ssoBrowserUrl(base, 'not a url'), '');
 });

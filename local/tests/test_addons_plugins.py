@@ -79,7 +79,10 @@ def test_plugin_install_path_and_bundle_files(monkeypatch, tmp_path):
     src.mkdir()
     (src / "plugin.json").write_text(json.dumps({"id": "pathplug", "name": "Path", "format": "opencode"}))
     (src / "index.js").write_text("module.exports = { setup() {} };")
-    # local installs only read from the allowed roots (home, data, stores)
+    # local installs only read from the allowed roots (home, data, stores); the
+    # temp folder can sit inside home (Windows, macOS), so name other roots
+    monkeypatch.setattr(plugins_store, "local_import_roots",
+                        lambda: [str(tmp_path / "elsewhere")])
     with pytest.raises(ValueError):
         plugins_store.install_path(str(src))
     monkeypatch.setattr(plugins_store, "local_import_roots", lambda: [str(tmp_path)])

@@ -1,0 +1,34 @@
+name: farm drift
+
+# Reports how far local/ (the local mode) has drifted from the farm it mirrors:
+# farm changes not yet ported, 3-way conflicts, files held for review.
+# Informational: it never fails a build. Run scripts/farm-sync.py locally to port.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths: ["local/**", "scripts/farm-sync.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: dakotacookson/Llama-RPC-Farm
+          ref: staging
+          path: farm
+          fetch-depth: 0
+      - name: Drift report
+        run: |
+          {
+            echo '## local/ vs farm staging'
+            echo '```'
+            python3 scripts/farm-sync.py check --farm farm --to HEAD || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

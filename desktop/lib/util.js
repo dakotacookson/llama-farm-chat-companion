@@ -26,7 +26,9 @@ function originOf(url) {
 function companionFarmUrl(base) {
   const b = normalizeUrl(base);
   if (!b) return '';
-  return b + '/?companion=1';
+  // sso=browser: this app opens SSO in the browser and pairs back (see
+  // ssoBrowserUrl), so the farm shows its SSO buttons instead of a hint.
+  return b + '/?companion=1&sso=browser';
 }
 
 function sessionCookieFrom(res) {
@@ -76,7 +78,28 @@ function sameOriginUrl(confirmedBase, candidate) {
   return c && originOf(c) === originOf(confirmedBase) ? c : confirmedBase;
 }
 
+// Single sign-on cannot finish inside the app: providers refuse embedded
+// views, and the app sends other sites to the system browser, so the
+// sign-in cookie would land in the browser. A farm "Sign in with ..." link
+// is opened in the browser instead, with next=/companion/sso-done: after
+// sign-in the farm hands the session's key back through a one-time
+// pairing link, which the app asks the user to confirm. Returns that
+// browser URL, or '' when `url` is not the farm's SSO start link.
+const SSO_START_RE = /^\/api\/auth\/sso\/[a-z0-9][a-z0-9-]{0,31}\/start$/;
+function ssoBrowserUrl(base, url) {
+  try {
+    const b = new URL(normalizeUrl(base));
+    const u = new URL(String(url || ''));
+    if (u.origin !== b.origin || !SSO_START_RE.test(u.pathname)) return '';
+    const out = new URL(u.pathname, b.origin + '/');
+    out.searchParams.set('next', '/companion/sso-done');
+    return out.toString();
+  } catch (_) {
+    return '';
+  }
+}
+
 module.exports = {
   normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace,
-  pairLinkTarget, sameOriginUrl,
+  pairLinkTarget, sameOriginUrl, ssoBrowserUrl,
 };

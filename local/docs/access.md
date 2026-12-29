@@ -129,28 +129,6 @@ Known gap: the Cascade engine (`llama-cascade-server`) does not implement
 models. Use a stock llama.cpp model for Claude Code, or an OpenAI-protocol
 client for Cascade models.
 
-#### HTTPS over Tailscale
-
-The gateway serves plain HTTP. On a tailnet, `tailscale serve` puts a real
-HTTPS address (Let's Encrypt certificate) in front of it without touching
-the farm. Enable HTTPS certificates for the tailnet in the Tailscale admin
-console (DNS → HTTPS Certificates, with MagicDNS on), then on the master:
-
-```bash
-tailscale serve --bg --https=443 http://localhost:8090
-tailscale serve status          # https://<host>.<tailnet>.ts.net -> :8090
-tailscale serve --https=443 off # undo
-```
-
-Clients then use `https://<host>.<tailnet>.ts.net` (no port; add `/v1` for
-OpenAI-style clients). Access keys are still enforced: requests arrive from
-`127.0.0.1` but carry no implicit trust. The address is tailnet-only (this
-is `serve`, not `funnel`). If your tailnet policy limits which ports a user
-or shared device may reach, allow `tcp:443` on the master for them. A
-client that sends `https://` to `:8090` gets a dropped connection
-(.NET/PowerShell: "the underlying connection was closed"); the farm log
-shows `Invalid HTTP request received`.
-
 ```bash
 curl http://<master-ip>:8090/v1/models -H "Authorization: Bearer sk-farm-XXXX"
 ```

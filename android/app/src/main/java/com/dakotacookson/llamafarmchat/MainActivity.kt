@@ -372,6 +372,11 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val target = request?.url ?: return false
                 if (target.scheme != "http" && target.scheme != "https") return true
+                val sso = CompanionUtil.ssoBrowserUrl(Prefs.serverUrl, target.toString())
+                if (sso.isNotEmpty()) {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sso)))
+                    return true
+                }
                 val baseHost = Uri.parse(Prefs.serverUrl).host
                 if (baseHost != null && target.host != null && target.host != baseHost) {
                     startActivity(Intent(Intent.ACTION_VIEW, target))

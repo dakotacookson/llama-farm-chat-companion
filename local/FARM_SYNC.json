@@ -1,0 +1,31 @@
+{
+  "farm_repo": "https://github.com/dakotacookson/Llama-RPC-Farm",
+  "base": "9c7c7337674d7176e045f09ddf95fa68c958f327",
+  "base_note": "farm staging as of the 2026-12-23 hand sync (PR #130); scripts/farm-sync.py moves it",
+  "paths": [
+    "src",
+    "tui",
+    "ui",
+    "tests"
+  ],
+  "never_port": [
+    "src/sso.py",
+    "src/routes/sso.py",
+    "tests/test_sso*",
+    "src/fleet_sync.py",
+    "src/farm_addons/endpoints.py",
+    "src/routes/endpoints.py",
+    "tests/test_endpoints*",
+    "tests/test_addons_endpoints*"
+  ],
+  "never_port_note": "farm-only features: sign-in/SSO and remote access never come to local mode",
+  "review": [
+    "src/farm_addons/asgi.py",
+    "src/routes/addons_status.py",
+    "src/farm_addons/config.py",
+    "ui/static/app.js",
+    "ui/templates/index.html",
+    "tests/test_farm_addons.py"
+  ],
+  "review_note": "shared files where farm changes often carry farm-only features (remote access, sign-in) mixed with fixes local needs: never copied automatically, listed for a hand port"
+}

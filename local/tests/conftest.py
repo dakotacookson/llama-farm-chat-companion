@@ -54,6 +54,21 @@ def _isolate_farm_addons(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_home(request, tmp_path_factory, monkeypatch):
+    """Point HOME at a throwaway dir for every test (ported from the farm, 2026-12-29).
+    llama-swap's config and scripts live under ~/.config/llama-swap; any route that ends in
+    a swap push would otherwise overwrite the developer's LIVE config. On the farm one did:
+    an empty model list went live and llama-swap unloaded every model.
+    tests/installer is exempt: it reads HOME once at import and runs on a fake filesystem."""
+    if f"{os.sep}installer{os.sep}" in str(request.node.fspath):
+        return
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_access_settings(monkeypatch, tmp_path):
     """Never let tests read the developer's live config/settings.yaml.
 

@@ -56,11 +56,11 @@ class CompanionUtilTest {
     }
 
     @Test fun companionUrlStartsOnHarness() {
-        assertEquals("https://farm.example.com/?companion=1",
+        assertEquals("https://farm.example.com/?companion=1&sso=browser",
             CompanionUtil.companionUrl("https://farm.example.com"))
-        assertEquals("https://farm.example.com/base/?companion=1",
+        assertEquals("https://farm.example.com/base/?companion=1&sso=browser",
             CompanionUtil.companionUrl("https://farm.example.com/base/"))
-        assertEquals("http://localhost:8199/?companion=1",
+        assertEquals("http://localhost:8199/?companion=1&sso=browser",
             CompanionUtil.companionUrl("http://localhost:8199"))
     }
 
@@ -74,5 +74,15 @@ class CompanionUtilTest {
         assertEquals("https://farm.lan:8199/x", CompanionUtil.sameOriginUrl(base, "https://farm.lan:8199/x"))
         assertEquals(base, CompanionUtil.sameOriginUrl(base, "https://evil.example:8199"))
         assertEquals(base, CompanionUtil.sameOriginUrl(base, ""))
+    }
+
+    @Test fun ssoStartOpensInTheBrowserWithTheHandOffPage() {
+        val base = "https://farm.lan:8199"
+        assertEquals("https://farm.lan:8199/api/auth/sso/google/start?next=%2Fcompanion%2Fsso-done",
+            CompanionUtil.ssoBrowserUrl(base, "https://farm.lan:8199/api/auth/sso/google/start?next=%2F"))
+        assertEquals("", CompanionUtil.ssoBrowserUrl(base, "https://farm.lan:8199/api/auth/sso/google/callback"))
+        assertEquals("", CompanionUtil.ssoBrowserUrl(base, "https://evil.example/api/auth/sso/google/start"))
+        assertEquals("", CompanionUtil.ssoBrowserUrl(base, "https://farm.lan:8199/api/auth/sso/../x/start"))
+        assertEquals("", CompanionUtil.ssoBrowserUrl("", "https://farm.lan:8199/api/auth/sso/google/start"))
     }
 }

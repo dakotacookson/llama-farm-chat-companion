@@ -98,8 +98,9 @@ def _model_rpc_port(model_id, peer_name, group="", base=RPC_PORT_BASE):
     per-peer backend groups ("gpu" / "cpu") so a peer running TWO
     servers (accelerators + RAM) gets two stable, distinct ports."""
     import hashlib
+    # a stable spread of ports, not security: the values must never change
     h = int(hashlib.md5(
-        f"{model_id}\0{peer_name}\0{group}".encode()).hexdigest(), 16)
+        f"{model_id}\0{peer_name}\0{group}".encode(), usedforsecurity=False).hexdigest(), 16)
     return base + (h % RPC_PORT_RANGE)
 
 
@@ -116,7 +117,7 @@ def local_port_for(model_id, peer_name):
     out the same port, and is bounded (never spins forever if the range
     is exhausted)."""
     base = LOCAL_PORT_BASE
-    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode()).hexdigest(), 16)
+    h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode(), usedforsecurity=False).hexdigest(), 16)
     with _LOCAL_PORT_LOCK:
         taken = {t.get("_local_port_of") for t in _LOCAL_PORT_REGISTRY}
         port = base + (h % RPC_PORT_RANGE)
@@ -1534,13 +1535,15 @@ def build_llama_command(model_cfg, servers, master_name=None):
     master, peers = _split_servers(servers, master_name)
     flags = model_cfg.get("flags", {})
     # Visualizer ground truth: llama-server only logs the verbose
-    # "http: streamed chunk" lines that drive the upstream fallback
-    # (single-node/single-GPU models have no cross-device sched events)
-    # when -v is on. Always inject unless the model already sets them.
+    # "http: streamed chunk" and scheduler lines the Visualizer and Live
+    # Logs read when -v is on. -v also writes every request and reply in
+    # full to the model server's log file, so it is added only in logged
+    # mode (the mode those tabs need); performance mode hides those tabs
+    # and launches without it. A model that sets -v itself keeps it.
     def _flag_set(*names):
         return any(k.lstrip("-") in names for k in flags)
     injected = {}
-    if not _flag_set("v", "verbose"):
+    if not _flag_set("v", "verbose") and not perf_mode.enabled():
         injected["-v"] = True
     if not _flag_set("log-timestamps"):
         injected["log-timestamps"] = True

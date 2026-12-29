@@ -13,7 +13,7 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 const {
   normalizeUrl, originOf, companionFarmUrl, sessionCookieFrom, effectiveWorkspace,
-  pairLinkTarget, sameOriginUrl,
+  pairLinkTarget, sameOriginUrl, ssoBrowserUrl,
 } = require('./lib/util');
 const workfs = require('./lib/workfs');
 const { LspManager, installHint } = require('./lib/lsp');
@@ -559,13 +559,22 @@ function removeFarmView() {
   farmViewDetached = false;
   if (accentTimer) { clearInterval(accentTimer); accentTimer = null; }
 }
+// A farm SSO button goes to the system browser (see ssoBrowserUrl).
+function ssoToBrowser(url) {
+  const target = ssoBrowserUrl(readConfig().url, url);
+  if (!target) return false;
+  safeExternal(target);
+  return true;
+}
 function wireFarm(wc) {
   wc.setWindowOpenHandler(({ url }) => {
+    if (ssoToBrowser(url)) return { action: 'deny' };
     if (isFarmUrl(url)) return { action: 'allow' };
     safeExternal(url);
     return { action: 'deny' };
   });
   const guard = (event, url) => {
+    if (ssoToBrowser(url)) { event.preventDefault(); return; }
     if (isFarmUrl(url)) return;
     event.preventDefault();
     safeExternal(url);

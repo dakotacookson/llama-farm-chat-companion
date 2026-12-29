@@ -27,6 +27,7 @@ import path_resolver
 import stats_collector
 import agent_client
 from runtime_paths import data_dir
+from safe_paths import under
 
 
 def _generated_dir():
@@ -379,7 +380,11 @@ def estimate(base_path, servers, device_order="", target_os="linux",
 
 # ---------------- live verify (background job, few loads) ----------------
 _JOBS = {}
-_JOB_LOCK = threading.Lock()
+# Re-entrant: helpers that take it (job_status -> _job) are also called by
+# code that already holds it (start_tune returning the running job's
+# status). With a plain Lock that second acquire hung the thread forever
+# and, through the status route, the whole web app.
+_JOB_LOCK = threading.RLock()
 # One live Tune at a time per farm process: concurrent tunes contend for
 # the same GPUs and corrupt each other's measurements. Different models
 # can still be tuned sequentially.
@@ -402,14 +407,21 @@ def job_status(model_id):
     return {k: v for k, v in j.items() if k != "thread"}
 
 
-def _wait_healthy(port, timeout_s=900, interval_s=3):
+def _wait_healthy(port, timeout_s=900, interval_s=3, proc=None, model_id=None):
     """Port-open is NOT enough: llama-server binds the port while still
     loading weights (health -> 503 'Loading model'). Poll /health until
-    status ok so the bench never runs against a loading server."""
+    status ok so the bench never runs against a loading server.
+    proc: the server process; when it exits (e.g. out of memory while
+    allocating the KV cache) stop at once instead of polling a dead port
+    until the timeout. model_id: stop too when that tune is cancelled."""
     import urllib.error
     t0 = time.time()
     last = "no response yet"
     while time.time() - t0 < timeout_s:
+        if proc is not None and proc.poll() is not None:
+            return False, f"server exited during load (code {proc.returncode}); last: {last}"
+        if model_id is not None and _cancelled(model_id):
+            return False, "tune cancelled during load"
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/health", timeout=10) as r:
@@ -485,7 +497,13 @@ def _local_file_cache(model_id, *raw_paths, target_os="linux",
                 continue
             if os.path.exists(_o) and not _o.startswith(cache_dir):
                 try:
-                    _sizes[_o] = os.path.getsize(_o)
+                    _sz = os.path.getsize(_o)
+                    _d = os.path.join(cache_dir, os.path.basename(_o))
+                    # a copy already in the cache (an earlier or cancelled
+                    # tune) needs no new space: counting it again made a
+                    # re-tune of the same model load over the network
+                    if not (os.path.exists(_d) and os.path.getsize(_d) == _sz):
+                        _sizes[_o] = _sz
                 except OSError:
                     pass
         if _sizes:
@@ -885,7 +903,7 @@ def _fit_print(model_id, base_path, extra_args=None, target_os="linux"):
 def _seed_path(model_id):
     safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in model_id)
     os.makedirs(cfg.MODELS_DIR, exist_ok=True)
-    return os.path.join(cfg.MODELS_DIR, f"{safe}.seed")
+    return under(cfg.MODELS_DIR, f"{safe}.seed")
 
 
 def snapshot_seed(model_id):
@@ -977,7 +995,8 @@ def _hw_fingerprint(trial):
         trial.get("tensor_split_mode") or "",
         trial.get("tensor_split") or "",
     ]
-    return _hl.md5("|".join(parts).encode()).hexdigest()[:10]
+    # a lookup key for tune history, not security; changing it would orphan saved history
+    return _hl.md5("|".join(parts).encode(), usedforsecurity=False).hexdigest()[:10]
 
 
 # Dimensions that caused the 5→24 tok/s incident when they drifted.
@@ -1507,7 +1526,8 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                     pass
                 _log(model_id, f"  load FAILED: {dead_tail[-300:]}")
                 return False, {"ok": False, "error": "load failed"}
-            healthy, hinfo = _wait_healthy(port, timeout_s=900)
+            healthy, hinfo = _wait_healthy(port, timeout_s=900, proc=proc,
+                                           model_id=model_id)
             if not healthy:
                 tail = ""
                 try:

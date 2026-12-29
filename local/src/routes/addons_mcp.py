@@ -14,6 +14,8 @@ import access
 from farm_addons import config, deps, registry, runtimes, updates
 from farm_addons.aggregator import tool_is_destructive
 from farm_addons.manager import manager
+from public_errors import public_error
+from safe_paths import under
 
 router = APIRouter()
 
@@ -38,7 +40,7 @@ async def _autoconfig(server, force=False):
             config.save_server(server)
             return True
     except Exception as e:
-        server["dep_error"] = str(e)[:300]
+        server["dep_error"] = public_error(e, "dependency setup failed")
         config.save_server(server)
     return False
 
@@ -304,7 +306,10 @@ async def server_tools(server_id: str):
 @router.get("/api/addons/mcp/servers/{server_id}/logs")
 async def server_logs(server_id: str, lines: int = 200):
     safe = re.sub(r"[^A-Za-z0-9_-]", "", server_id)
-    path = os.path.join(config.logs_dir(), "mcp", f"{safe}.log")
+    try:
+        path = under(os.path.join(config.logs_dir(), "mcp"), f"{safe}.log")
+    except ValueError:
+        return {"lines": []}
     if not os.path.exists(path):
         return {"lines": []}
     try:
@@ -452,7 +457,7 @@ async def registry_stream(q: str = "", refresh: bool = False):
             disk = None if results else registry.load_disk_catalog(
                 allow_stale=True)
             if not disk:
-                yield emit({"event": "error", "error": str(e)})
+                yield emit({"event": "error", "error": public_error(e, "catalog fetch failed")})
                 return
             res = disk.get("results") or []
             for i in range(0, len(res), 2000):
